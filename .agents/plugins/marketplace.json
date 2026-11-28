@@ -1,0 +1,12 @@
+{
+  "name": "stepwitness",
+  "interface": { "displayName": "StepWitness · 端到端业务验证" },
+  "plugins": [
+    {
+      "name": "stepwitness",
+      "source": { "source": "local", "path": "./plugins/stepwitness" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

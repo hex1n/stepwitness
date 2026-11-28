@@ -1,0 +1,86 @@
+---
+name: verify
+description: >
+  Plan, execute and present source-backed acceptance scenarios: E2E / 端到端,
+  integration or regression tests against a deployed or running system. Use
+  for scenario planning, running or continuing a plan/report, or writing the
+  project's verification
+  harness: how to launch, check, drive, and observe the running system
+  (本地怎么跑起来 / 验证环境说明).
+---
+
+# StepWitness · 端到端业务验证
+
+Arguments: `[plan | run | harness] [feature, plan, or report]`.
+
+An explicit leading, unquoted `plan`, `run` or `harness` selects that mode
+even if later prose suggests another. Quoted names and paths are operands.
+Otherwise infer the mode from the request. State the mode and starting point.
+
+- **Plan** — design scenarios and coverage in [PLAN.md](plan/PLAN.md). Deliver the plan without executing it.
+- **Harness** — write or refresh the project's verification recipes and prove them using [AUTHORING.md](harness/AUTHORING.md).
+- **Run** — verify the requested outcome or continue an earlier run, as below.
+
+## Choose the entry before choosing a script
+
+When asked to choose a workflow, select a project user journey and explain why.
+Establish the actor, action, expected outcome and its authority. For an explicit
+HTTP/RPC contract use that interface. For a business feature, trace the user's
+entry through the project harness, upstream clients, roles, menus and routes,
+including separate front ends. For page interactions use [BROWSER-FLOWS.md](run/BROWSER-FLOWS.md).
+Credit existing scripts for the steps they exercise. Keep outstanding page checks open.
+
+Use the requested environment. If unspecified, choose the cheapest target exposing the required boundary.
+Local services can verify backend outcomes. Local or deployed pages can verify
+user journeys. For local runs, [reuse, start or build the intended target](run/RUN.md#local-builds).
+Respect the user's permissions and data constraints through readbacks.
+
+## Select the run
+
+A named plan or report takes precedence; report a missing named file. Otherwise
+resolve the feature from the request and conversation and use the newest applicable
+plan or report under `.scratch/{feature}/e2e/`. Check its outcome, entry and scope
+before reuse. For an unspecified continuation, select the newest across features,
+name it and ask about a tie.
+
+- **Existing plan:** execute the selected cases using [RUN.md](run/RUN.md).
+  **Prior report:** start with [CONTINUE.md](run/CONTINUE.md), preserving IDs,
+  historical evidence and still-open obligations.
+- **Direct run:** when the scope is bounded and the entry, expected result, sample
+  and observation can be established from the request or project, run it in this
+  context. Reuse a suitable runner if present. A first run needs neither a
+  separate plan file nor a planning handoff.
+- **Quick regression of a change:** keep the requested cases. Within that scope
+  run the main business outcome and the highest-risk changed edge supported by
+  the diff, contract or a known failure. One case may prove both. State why that
+  edge matters and which relevant cases remain unrun. A narrowly specified
+  check keeps its original boundary.
+- **Formal coverage:** when a migration or whole-feature regression needs
+  coverage reconciliation, dependent journeys need planning, or an execution
+  handoff is requested, use [PLAN.md](plan/PLAN.md) and its run-mode handoff.
+  Clarify unresolved business expectations or record a gap before judging them.
+
+## Direct execution and result
+
+Use the project's verification recipes. When the run first uses an undocumented
+target or entry, [record its proven recipe](run/RUN.md#new-targets-and-entries)
+in the project harness. Before business writes, stateful setup, asynchronous work
+or cleanup, apply the relevant [execution rules](run/STATEFUL-EXECUTION.md), including
+shared-target write authorization, data ownership and lifecycle. Require explicit instructions
+for restricted environments. An unavailable entry blocks only its dependent claims.
+
+Perform the authorized action and compare the actual outcome with the contract.
+For old/new parity use the [comparison verdict and counts](run/RUN.md#migration-comparisons).
+Read back committed effects or await the promised final state when appropriate.
+When correctness depends on which records are affected, [verify the selection](run/STATEFUL-EXECUTION.md#selection-scope).
+For each claim keep the entry and target/build evidence, expected and actual
+result, status and replay command or steps. When repeatable regression is requested,
+[replay the retained checks](run/RUN.md#execution-stage). Record findings using
+[ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
+
+Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
+`.scratch/{feature}/e2e/runs/{stamp}/` (or the requested location). Include the
+source of the expectation, evidence, remaining work and any retained data.
+An observed mismatch fails; missing capability blocks; inadequate evidence
+after execution leaves the claim unverified. Link the report in the user's
+language with status counts, business impact and uncovered scope.

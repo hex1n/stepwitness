@@ -1,0 +1,12 @@
+{
+  "name": "stepwitness",
+  "owner": { "name": "hex1n" },
+  "metadata": { "description": "StepWitness · 端到端业务验证" },
+  "plugins": [
+    {
+      "name": "stepwitness",
+      "source": "./plugins/stepwitness",
+      "description": "StepWitness · 端到端业务验证。Plan, run and resume end-to-end acceptance scenarios."
+    }
+  ]
+}
