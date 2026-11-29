@@ -1,19 +1,26 @@
 # Verify a user journey
 
-Start at the actor's normal entry on the intended target. Map in-scope navigation,
-controls and outcomes to scenarios or gaps. Exercise the menu when entry or visibility matters.
+Start at the actor's normal entry on the intended target. Map requested actions to
+outcomes or gaps. On an open-ended check, follow a consequential next action or
+view when it changes the outcome of the same business task. Use the page or
+contract to verify what the actor can then do or see. Exercise the menu when
+entry or visibility matters.
 Reuse a project test that drives those controls and exposes the required evidence.
 Otherwise use an available browser tool. After navigation or a dialog change, locate
 controls on the live page or a fresh accessibility snapshot.
 
-Use the controls and gestures the actor uses, with the filter or page state the workflow requires.
-For fields rendered after an action, drive it once. Assert on a live locator in the active
-view, e.g. `await expect(detailCode).toHaveText(selectedCode)`. With a polling driver,
-put both the UI read and the business comparison inside each attempt, on local and deployed
-targets alike. A successful response or visible heading can precede the record's arrival.
-Bound the wait and capture the last visible identity and matching traffic on failure.
-For persistence, read back the same record after processing.
-For a targeted edit or filter, [check a non-target too](STATEFUL-EXECUTION.md#selection-scope).
+Use the actor’s controls, gestures and relevant page state. Capture any needed starting
+values as observations. Gate the action only on the controls and inputs it needs. Drive
+it once and assert the resulting view first. For a filter, keep waits and assertions
+about the unfiltered rows in a separate check whenever the filter can still be submitted.
+For asynchronously rendered fields, retry the live UI read and business comparison
+together until the expected record appears or the bound expires. On failure
+capture the last visible identity and matching traffic.
+When users can change the selection while an earlier read is pending, exercise
+that sequence. After earlier reads settle or are cancelled, check that the visible
+content still belongs to the final selection. Keep the ordinary sequence as a control.
+Read back persisted changes after processing. For targeted edits or filters,
+[check a non-target too](STATEFUL-EXECUTION.md#selection-scope).
 
 When the result depends on who sees it, follow the same record across roles.
 Use a separate signed-in browser context per role or verify the identity after

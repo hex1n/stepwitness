@@ -5,11 +5,12 @@ understand and repeat them. Prefer the project's existing harness or adapter. Pr
 fixes require their own authorization. Record defects in local issue files linked
 from the report; this workflow never creates issues on a remote tracker.
 
-Keep reusable checks in the project's runner under `docs/verify/scenarios/{feature}/`
-or its established location. Select the target separately from the business expectation.
-One runner can replay several stable IDs from a fresh process. A known defect should fail the corresponding
-assertion while independent checks still run. Record the invocation and outcome.
-Reproducible steps suffice for one-time checks.
+For a requested rerun, keep the checks and invocation in the project's runner under
+`docs/verify/scenarios/{feature}/` or its established location. From a fresh process,
+replay stable IDs through the project entry with a supplied target and replaceable
+samples. Keep expected results independent of the target and prior run files. A
+known defect must fail its assertion while independent IDs still run. Record the
+invocation and verdicts. For one-time checks, keep reproducible steps.
 On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
 as restart on the target that owns them. Adding tests to project suites,
@@ -146,10 +147,12 @@ the response cannot supply its own expected value. For persistent writes, read t
 required committed state before cleanup; for async effects, observe the completion
 predicate. Acceptance alone cannot prove those outcomes. A rejection promising
 unchanged state also requires that invariant checked by a before/after or other
-independent probe, even when the error response is correct. An absence claim — no write, no
-log line, no event — is proven by the probe that would have found it and that probe's
-empty result, retained like any other observation. A path established as read-only
-needs no invented datastore or zero-write probe unless requested or a write risk exists.
+independent probe, even when the error response is correct. When asked whether an action writes, report the observed effect. Treat a write as a
+failure only when it violates an established expectation. For absence claims, retain
+the probe, its reach and its result. Equal fields before and after establish equality
+at those observations. Statement tracing can detect same-value writes. Exercise a risky read
+with populated results on an authorized target and hold it on a read-only target.
+Established read-only paths need no extra datastore probe unless requested.
 For a claim about which records changed or matched, use the
 [selection scope check](STATEFUL-EXECUTION.md#selection-scope).
 

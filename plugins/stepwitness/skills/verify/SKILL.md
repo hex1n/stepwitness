@@ -71,7 +71,8 @@ for restricted environments. An unavailable entry blocks only its dependent clai
 
 Perform the authorized action and compare the actual outcome with the contract.
 For old/new parity use the [comparison verdict and counts](run/RUN.md#migration-comparisons).
-Read back committed effects or await the promised final state when appropriate.
+Read back committed effects or await the promised final state when appropriate. For possible
+side effects, [match the probe to the claim](run/RUN.md#3-execute-observe-and-classify).
 When correctness depends on which records are affected, [verify the selection](run/STATEFUL-EXECUTION.md#selection-scope).
 For each claim keep the entry and target/build evidence, expected and actual
 result, status and replay command or steps. When repeatable regression is requested,
