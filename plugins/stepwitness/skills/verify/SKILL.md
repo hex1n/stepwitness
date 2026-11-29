@@ -1,12 +1,12 @@
 ---
 name: verify
 description: >
-  Plan, execute and present source-backed acceptance scenarios: E2E / 端到端,
+  Plan, execute and present source-backed acceptance scenarios: E2E,
   integration or regression tests against a deployed or running system. Use
   for scenario planning, running or continuing a plan/report, or writing the
-  project's verification
-  harness: how to launch, check, drive, and observe the running system
-  (本地怎么跑起来 / 验证环境说明).
+  project's verification harness: how to launch, check, drive, and observe the
+  running system.
+  中文：验收、验一下改动、本地验证、去测试环境把流程走一遍、只验这个接口、快速回归、端到端测试、出验收计划、按报告续跑、本地怎么跑起来、验证环境说明。
 ---
 
 # StepWitness · 端到端业务验证
