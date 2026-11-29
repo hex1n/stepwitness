@@ -5,12 +5,15 @@ understand and repeat them. Prefer the project's existing harness or adapter. Pr
 fixes require their own authorization. Record defects in local issue files linked
 from the report; this workflow never creates issues on a remote tracker.
 
-For a requested rerun, keep the checks and invocation in the project's runner under
-`docs/verify/scenarios/{feature}/` or its established location. From a fresh process,
-replay stable IDs through the project entry with a supplied target and replaceable
-samples. Keep expected results independent of the target and prior run files. A
-known defect must fail its assertion while independent IDs still run. Record the
-invocation and verdicts. For one-time checks, keep reproducible steps.
+For a stable business expectation or defect reproduction, reuse the project's check
+or keep the smallest executable assertion in its established location (default
+`docs/verify/scenarios/{feature}/`). Use that entry for the initial verification.
+Keep the invocation discoverable in the project. Supply the target and sample through
+arguments or project fixtures so the same scenario IDs accept new valid samples without
+editing the check. Take sample-specific expectations from that independent input.
+A known defect fails its assertion while independent IDs still run.
+For current-state lookups, manual-only steps, or an explicit one-time or no-script
+request, record the command or steps and observation.
 On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
 as restart on the target that owns them. Adding tests to project suites,

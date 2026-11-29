@@ -69,14 +69,16 @@ or cleanup, apply the relevant [execution rules](run/STATEFUL-EXECUTION.md), inc
 shared-target write authorization, data ownership and lifecycle. Require explicit instructions
 for restricted environments. An unavailable entry blocks only its dependent claims.
 
+For a stable business expectation or defect reproduction, [use a repeatable project
+check on the first run](run/RUN.md#execution-stage). For a current-state lookup or
+an explicit one-time or no-script request, keep the command or steps in the report.
 Perform the authorized action and compare the actual outcome with the contract.
 For old/new parity use the [comparison verdict and counts](run/RUN.md#migration-comparisons).
 Read back committed effects or await the promised final state when appropriate. For possible
 side effects, [match the probe to the claim](run/RUN.md#3-execute-observe-and-classify).
 When correctness depends on which records are affected, [verify the selection](run/STATEFUL-EXECUTION.md#selection-scope).
 For each claim keep the entry and target/build evidence, expected and actual
-result, status and replay command or steps. When repeatable regression is requested,
-[replay the retained checks](run/RUN.md#execution-stage). Record findings using
+result, status and invocation or steps. Record findings using
 [ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
 
 Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
