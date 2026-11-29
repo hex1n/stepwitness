@@ -1,0 +1,25 @@
+name: selfcheck
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selfcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Markdown links and anchors
+        run: python3 ci/check_links.py
+      - name: Plugin manifests
+        run: python3 ci/check_manifests.py
+      - name: Ignore-rule regression
+        run: bash ci/check_ignore_rules.sh
