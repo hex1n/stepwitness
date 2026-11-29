@@ -120,7 +120,10 @@ Executable checks that runs keep for stable business expectations live in
 elsewhere. `features/` describes how a feature is reached and judged;
 `scenarios/` holds the files that replay it. Each check calls the Drive recipe and
 the Evidence state read, takes its target and sample as arguments, and names the
-scenario IDs it asserts. The feature file lists its checks and their invocation.
+scenario IDs it asserts. Name it so the project's test commands do not collect it,
+for example `{scenario}.check.mjs` where `node --test` collects `*.test.mjs`; a check
+they would collect joins the suite under
+[RUN.md's authority rule](../run/RUN.md#execution-stage). The feature file lists its checks and their invocation.
 Harness mode writes no checks of its own; runs add them.
 
 ## 4. Prove the harness

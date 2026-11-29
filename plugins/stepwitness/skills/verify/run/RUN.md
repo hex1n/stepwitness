@@ -20,11 +20,17 @@ On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
 as restart on the target that owns them.
 
-Writing or updating that check under `docs/verify/` is part of the requested
-verification and needs no separate grant. It stays an uncommitted working-tree
-change, and the report lists each file written. Adding tests to the project's own
-suites (its source test trees or CI configuration), committing code and fixing
-products each require the corresponding authority.
+Name and place a kept check so the project's existing test commands do not
+collect it. Read their collection rules before writing: the runner's defaults (a
+bare `node --test`, for example, collects `*.test.mjs`, `*_test.js` and files under
+a `test/` directory anywhere outside `node_modules`), its configuration, or a
+listing such as `pytest --collect-only` or `jest --listTests`. A check outside every
+collection is part of the requested verification and needs no separate grant; it
+stays an uncommitted working-tree change, and the report lists each file written
+and its invocation. A check those commands would collect joins the project's
+suite. Adding to a suite, whether by collection, its source test trees or its CI
+configuration, committing code and fixing products each require the corresponding
+authority.
 
 Use the user's requested language, otherwise the plan's language, then the prior
 report's, then the user's prompt. Localize headings and prose; preserve IDs, commands,
@@ -110,11 +116,14 @@ Record these facts as work proceeds in
 ### Keep run output out of git
 
 Reports and attachments carry environment addresses, record identifiers and raw
-output that do not belong in the project's history. Before writing the first file
-of a run directory inside the repository, check it with
-`git check-ignore -q <run-dir>`. If git does not ignore it, add the output root
-(`.scratch/` by default) to the project's `.gitignore` and name that change in the
-report. Output outside the repository needs no check.
+output that do not belong in the project's history. When the run directory sits
+inside the repository, make its first file a `.gitignore` containing `*`. It is the
+deepest ignore file on the path, so a parent rule that re-includes the directory or
+the report cannot override it, and the project's own ignore files and the rest of
+the output root stay untouched. After writing the report, run
+`git check-ignore -q` on the report and each attachment. A file still not ignored
+is a blocker the report and the reply name; never call that output safe. Output
+outside the repository needs no check.
 
 ### Scenario-tree inheritance
 
