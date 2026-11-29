@@ -1,0 +1,50 @@
+{
+  "next_order": 6,
+  "orders": {
+    "ORD-0001": {
+      "coupon": null,
+      "id": "ORD-0001",
+      "qty": 2,
+      "sku": "PEN",
+      "total": "3.98"
+    },
+    "ORD-0002": {
+      "coupon": null,
+      "id": "ORD-0002",
+      "qty": 3,
+      "sku": "BOOK",
+      "total": "37.50"
+    },
+    "ORD-0003": {
+      "coupon": "SAVE10",
+      "id": "ORD-0003",
+      "qty": 3,
+      "sku": "PEN",
+      "total": "5.37"
+    },
+    "ORD-0004": {
+      "coupon": null,
+      "id": "ORD-0004",
+      "qty": 1,
+      "sku": "PEN",
+      "total": "1.99"
+    },
+    "ORD-0005": {
+      "coupon": "SAVE10",
+      "id": "ORD-0005",
+      "qty": 5,
+      "sku": "PEN",
+      "total": "8.96"
+    }
+  },
+  "products": {
+    "BOOK": {
+      "price": "12.50",
+      "stock": 0
+    },
+    "PEN": {
+      "price": "1.99",
+      "stock": 7
+    }
+  }
+}

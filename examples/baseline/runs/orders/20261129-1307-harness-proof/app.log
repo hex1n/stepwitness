@@ -1,0 +1,5 @@
+demo-app listening on http://127.0.0.1:39591 data=/tmp/stepwitness-demo-data.jldWwc/store.json
+GET /health -> 200
+GET /health -> 200
+POST /orders -> 201
+GET /orders/ORD-0001 -> 200

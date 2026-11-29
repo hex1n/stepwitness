@@ -1,0 +1,79 @@
+[
+  {
+    "id": "SC-01.B2",
+    "status": "failed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 201,
+        "actual": 400,
+        "ok": false
+      },
+      {
+        "assert": "response fields",
+        "expected": {
+          "id": "ORD-0001",
+          "sku": "PEN",
+          "qty": 10,
+          "coupon": null,
+          "total": "19.90"
+        },
+        "actual": {
+          "id": null,
+          "sku": null,
+          "qty": null,
+          "coupon": null,
+          "total": null
+        },
+        "ok": false
+      },
+      {
+        "assert": "stored order == 201 body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": null,
+        "ok": false
+      },
+      {
+        "assert": "GET /orders/{id} == 201 body",
+        "expected": [
+          200,
+          {
+            "error": "INVALID_QTY"
+          }
+        ],
+        "actual": [
+          null,
+          null
+        ],
+        "ok": false
+      },
+      {
+        "assert": "stock",
+        "expected": 10,
+        "actual": 20,
+        "ok": false
+      },
+      {
+        "assert": "order count",
+        "expected": 1,
+        "actual": 0,
+        "ok": false
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 10
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ],
+      "id": null
+    }
+  }
+]

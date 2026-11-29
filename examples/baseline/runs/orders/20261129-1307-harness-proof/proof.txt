@@ -1,0 +1,35 @@
+$ env -i HOME=$HOME PATH=$PATH bash -lc ...  # fresh shell
+## Launch
+$ .stepwitness/harness/launch.sh .stepwitness/runs/orders/20261129-1307-harness-proof
+BASE=http://127.0.0.1:39591 DATA=/tmp/stepwitness-demo-data.jldWwc PID=3114 LOG=.stepwitness/runs/orders/20261129-1307-harness-proof/app.log
+startup_to_ready_seconds=0.26
+
+## Doctor
+$ curl -fsS $BASE/health
+{"status": "ok", "data": "/tmp/stepwitness-demo-data.jldWwc/store.json"}
+$ python3 .stepwitness/harness/demo.py state --data-dir $DATA stock PEN
+20
+$ git rev-parse HEAD; git status --short examples/demo-app
+a21432746880f111d54a06e6c45ade811d3f356c
+?? examples/demo-app/
+
+## Drive: place order (feature orders)
+$ python3 .stepwitness/harness/demo.py drive --base $BASE POST /orders {"sku":"PEN","qty":2}
+{"status": 201, "body": {"id": "ORD-0001", "sku": "PEN", "qty": 2, "coupon": null, "total": "3.98"}}
+business_request_seconds=0.129
+
+## Evidence
+$ python3 .stepwitness/harness/demo.py state --data-dir $DATA stock PEN
+18
+$ python3 .stepwitness/harness/demo.py state --data-dir $DATA order ORD-0001
+{"coupon": null, "id": "ORD-0001", "qty": 2, "sku": "PEN", "total": "3.98"}
+$ python3 .stepwitness/harness/demo.py drive --base $BASE GET /orders/ORD-0001
+{"status": 200, "body": {"coupon": null, "id": "ORD-0001", "qty": 2, "sku": "PEN", "total": "3.98"}}
+
+## Cleanup
+$ .stepwitness/harness/cleanup.sh $PID $DATA
+stopped 3114, removed /tmp/stepwitness-demo-data.jldWwc
+$ test -f .stepwitness/runs/orders/20261129-1307-harness-proof/app.log && tail -n 3 .stepwitness/runs/orders/20261129-1307-harness-proof/app.log
+GET /health -> 200
+POST /orders -> 201
+GET /orders/ORD-0001 -> 200

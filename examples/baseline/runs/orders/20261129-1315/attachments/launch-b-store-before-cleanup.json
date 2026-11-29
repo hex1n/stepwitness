@@ -1,0 +1,14 @@
+{
+  "next_order": 1,
+  "orders": {},
+  "products": {
+    "BOOK": {
+      "price": "12.50",
+      "stock": 3
+    },
+    "PEN": {
+      "price": "1.99",
+      "stock": 20
+    }
+  }
+}

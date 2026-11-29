@@ -1,0 +1,61 @@
+## Pins
+c18b909954da320c6cef4ee057da7d3a969cfbf66e1f41ffdb27d9d759060e4b  .stepwitness/plans/orders/20261129-orders-e2e-test-plan.md
+ed36562b23a7acc989563899107e45ac0fa77df824ab4fdd064ece212ef58ea0  examples/demo-app/app.py
+fd772da5ea9f376431eeee1b31acf8b9a6971e31879ccce03aff952840936534  examples/demo-app/REQUIREMENTS.md
+c7462fbcbb5329500197cea4c7f97dbe613216f01dc521b08db82de0132597c5  .stepwitness/scenarios/orders/check_orders.py
+1f7f95589a91c7254d0aedc8b56d18fa246d39a8836ef621eba66c95d378549a  .stepwitness/scenarios/orders/sample-seed.json
+159ea766cd3be63b7830fbfebb2cec014042dacc198b94e791e4863a942b43c9  .stepwitness/harness/demo.py
+HEAD a21432746880f111d54a06e6c45ade811d3f356c
+?? examples/demo-app/
+Python 3.13.18
+
+## Launch A
+BASE=http://127.0.0.1:55251 DATA=/tmp/stepwitness-demo-data.zkpxh4 PID=3772 LOG=.stepwitness/runs/orders/20261129-1315/launch-a/app.log
+{"status": "ok", "data": "/tmp/stepwitness-demo-data.zkpxh4/store.json"}
+$ python3 .stepwitness/scenarios/orders/check_orders.py --base $BASE --data-dir $DATA --json .stepwitness/runs/orders/20261129-1315/attachments/launch-a-results.json
+SC-01 passed
+SC-02.1 passed
+SC-02.1.B1 passed
+SC-02.1.B2 passed
+SC-02.1.B3 passed
+SC-02.1.B4 passed
+SC-02.1.B5 passed
+SC-02.1.B6 passed
+SC-02.2 passed
+SC-04.1 passed
+SC-04.2 passed
+SC-02.4 passed
+SC-03 passed
+SC-02.3 failed
+    stock unchanged: expected {'PEN': 18, 'BOOK': 0}, actual {'PEN': 16, 'BOOK': 0}
+SC-01.B1 passed
+SC-01.B3 passed
+SC-01.B4 passed
+exit=1
+$ python3 .stepwitness/scenarios/orders/check_orders.py ... --ids SC-02.1.D1,SC-02.4.D,SC-04.1.D,SC-04.2.D
+SC-02.1.D1 blocked  (held: plan NEEDS-DECISION, no trigger run)
+SC-02.4.D blocked  (held: plan NEEDS-DECISION, no trigger run)
+SC-04.1.D blocked  (held: plan NEEDS-DECISION, no trigger run)
+SC-04.2.D blocked  (held: plan NEEDS-DECISION, no trigger run)
+exit=0
+
+## Launch B
+BASE=http://127.0.0.1:53299 DATA=/tmp/stepwitness-demo-data.CWW3f1 PID=3816 LOG=.stepwitness/runs/orders/20261129-1315/launch-b/app.log
+$ python3 .stepwitness/scenarios/orders/check_orders.py --base $BASE --data-dir $DATA --ids SC-01.B2 --json .stepwitness/runs/orders/20261129-1315/attachments/launch-b-results.json
+SC-01.B2 failed
+    status: expected 201, actual 400
+    response fields: expected {'id': 'ORD-0001', 'sku': 'PEN', 'qty': 10, 'coupon': None, 'total': '19.90'}, actual {'id': None, 'sku': None, 'qty': None, 'coupon': None, 'total': None}
+    stored order == 201 body: expected {'error': 'INVALID_QTY'}, actual None
+    GET /orders/{id} == 201 body: expected (200, {'error': 'INVALID_QTY'}), actual (None, None)
+    stock: expected 10, actual 20
+    order count: expected 1, actual 0
+exit=1
+
+## Cleanup
+stopped 3772, removed /tmp/stepwitness-demo-data.zkpxh4
+stopped 3816, removed /tmp/stepwitness-demo-data.CWW3f1
+$ independent check
+absent /tmp/stepwitness-demo-data.zkpxh4
+absent /tmp/stepwitness-demo-data.CWW3f1
+not running 3772
+not running 3816

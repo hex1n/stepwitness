@@ -23,3 +23,5 @@ jobs:
         run: python3 ci/check_manifests.py
       - name: Ignore-rule regression
         run: bash ci/check_ignore_rules.sh
+      - name: Example baseline (structure and replay)
+        run: python3 ci/check_example.py

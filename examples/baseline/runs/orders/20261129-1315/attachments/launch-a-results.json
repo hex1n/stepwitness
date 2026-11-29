@@ -1,0 +1,1136 @@
+[
+  {
+    "id": "SC-01",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 201,
+        "actual": 201,
+        "ok": true
+      },
+      {
+        "assert": "response fields",
+        "expected": {
+          "id": "ORD-0001",
+          "sku": "PEN",
+          "qty": 2,
+          "coupon": null,
+          "total": "3.98"
+        },
+        "actual": {
+          "id": "ORD-0001",
+          "sku": "PEN",
+          "qty": 2,
+          "coupon": null,
+          "total": "3.98"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stored order == 201 body",
+        "expected": {
+          "id": "ORD-0001",
+          "sku": "PEN",
+          "qty": 2,
+          "coupon": null,
+          "total": "3.98"
+        },
+        "actual": {
+          "coupon": null,
+          "id": "ORD-0001",
+          "qty": 2,
+          "sku": "PEN",
+          "total": "3.98"
+        },
+        "ok": true
+      },
+      {
+        "assert": "GET /orders/{id} == 201 body",
+        "expected": [
+          200,
+          {
+            "id": "ORD-0001",
+            "sku": "PEN",
+            "qty": 2,
+            "coupon": null,
+            "total": "3.98"
+          }
+        ],
+        "actual": [
+          200,
+          {
+            "coupon": null,
+            "id": "ORD-0001",
+            "qty": 2,
+            "sku": "PEN",
+            "total": "3.98"
+          }
+        ],
+        "ok": true
+      },
+      {
+        "assert": "stock",
+        "expected": 18,
+        "actual": 18,
+        "ok": true
+      },
+      {
+        "assert": "order count",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 2
+      },
+      "response": [
+        201,
+        {
+          "id": "ORD-0001",
+          "sku": "PEN",
+          "qty": 2,
+          "coupon": null,
+          "total": "3.98"
+        }
+      ],
+      "id": "ORD-0001"
+    }
+  },
+  {
+    "id": "SC-02.1",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 0
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.1.B1",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 11
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.1.B2",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": "2"
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.1.B3",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 2.5
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.1.B4",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN"
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.1.B5",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": -1
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.1.B6",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_QTY"
+        },
+        "actual": {
+          "error": "INVALID_QTY"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": true
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.2",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 409,
+        "actual": 409,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "OUT_OF_STOCK",
+          "available": 3
+        },
+        "actual": {
+          "error": "OUT_OF_STOCK",
+          "available": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "BOOK",
+        "qty": 4
+      },
+      "response": [
+        409,
+        {
+          "error": "OUT_OF_STOCK",
+          "available": 3
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-04.1",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status is 4xx",
+        "expected": true,
+        "actual": true,
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "BOOK",
+        "qty": 11
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_QTY"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-04.2",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status is 4xx",
+        "expected": true,
+        "actual": true,
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "BOOK",
+        "qty": 4,
+        "coupon": "BOGUS"
+      },
+      "response": [
+        409,
+        {
+          "error": "OUT_OF_STOCK",
+          "available": 3
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-02.4",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status is 4xx",
+        "expected": true,
+        "actual": true,
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "actual": {
+          "PEN": 18,
+          "BOOK": 3
+        },
+        "ok": true
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 1,
+        "actual": 1,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "NOPE",
+        "qty": 1
+      },
+      "response": [
+        404,
+        {
+          "error": "UNKNOWN_SKU"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-03",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "precondition BOOK stock",
+        "expected": 3,
+        "actual": 3,
+        "ok": true
+      },
+      {
+        "assert": "first order status",
+        "expected": 201,
+        "actual": 201,
+        "ok": true
+      },
+      {
+        "assert": "first order total",
+        "expected": "37.50",
+        "actual": "37.50",
+        "ok": true
+      },
+      {
+        "assert": "second order",
+        "expected": [
+          409,
+          {
+            "error": "OUT_OF_STOCK",
+            "available": 0
+          }
+        ],
+        "actual": [
+          409,
+          {
+            "error": "OUT_OF_STOCK",
+            "available": 0
+          }
+        ],
+        "ok": true
+      },
+      {
+        "assert": "final BOOK stock",
+        "expected": 0,
+        "actual": 0,
+        "ok": true
+      },
+      {
+        "assert": "PEN stock unchanged",
+        "expected": 18,
+        "actual": 18,
+        "ok": true
+      },
+      {
+        "assert": "order count",
+        "expected": 2,
+        "actual": 2,
+        "ok": true
+      },
+      {
+        "assert": "first order id",
+        "expected": "ORD-0002",
+        "actual": "ORD-0002",
+        "ok": true
+      },
+      {
+        "assert": "first order stored == 201 body",
+        "expected": {
+          "id": "ORD-0002",
+          "sku": "BOOK",
+          "qty": 3,
+          "coupon": null,
+          "total": "37.50"
+        },
+        "actual": {
+          "coupon": null,
+          "id": "ORD-0002",
+          "qty": 3,
+          "sku": "BOOK",
+          "total": "37.50"
+        },
+        "ok": true
+      },
+      {
+        "assert": "GET first order == 201 body",
+        "expected": [
+          200,
+          {
+            "id": "ORD-0002",
+            "sku": "BOOK",
+            "qty": 3,
+            "coupon": null,
+            "total": "37.50"
+          }
+        ],
+        "actual": [
+          200,
+          {
+            "coupon": null,
+            "id": "ORD-0002",
+            "qty": 3,
+            "sku": "BOOK",
+            "total": "37.50"
+          }
+        ],
+        "ok": true
+      }
+    ],
+    "trace": {
+      "responses": [
+        [
+          201,
+          {
+            "id": "ORD-0002",
+            "sku": "BOOK",
+            "qty": 3,
+            "coupon": null,
+            "total": "37.50"
+          }
+        ],
+        [
+          409,
+          {
+            "error": "OUT_OF_STOCK",
+            "available": 0
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "id": "SC-02.3",
+    "status": "failed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 400,
+        "actual": 400,
+        "ok": true
+      },
+      {
+        "assert": "body",
+        "expected": {
+          "error": "INVALID_COUPON"
+        },
+        "actual": {
+          "error": "INVALID_COUPON"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stock unchanged",
+        "expected": {
+          "PEN": 18,
+          "BOOK": 0
+        },
+        "actual": {
+          "PEN": 16,
+          "BOOK": 0
+        },
+        "ok": false
+      },
+      {
+        "assert": "order count unchanged",
+        "expected": 2,
+        "actual": 2,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 2,
+        "coupon": "BOGUS"
+      },
+      "response": [
+        400,
+        {
+          "error": "INVALID_COUPON"
+        }
+      ]
+    }
+  },
+  {
+    "id": "SC-01.B1",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 201,
+        "actual": 201,
+        "ok": true
+      },
+      {
+        "assert": "response fields",
+        "expected": {
+          "id": "ORD-0003",
+          "sku": "PEN",
+          "qty": 3,
+          "coupon": "SAVE10",
+          "total": "5.37"
+        },
+        "actual": {
+          "id": "ORD-0003",
+          "sku": "PEN",
+          "qty": 3,
+          "coupon": "SAVE10",
+          "total": "5.37"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stored order == 201 body",
+        "expected": {
+          "id": "ORD-0003",
+          "sku": "PEN",
+          "qty": 3,
+          "coupon": "SAVE10",
+          "total": "5.37"
+        },
+        "actual": {
+          "coupon": "SAVE10",
+          "id": "ORD-0003",
+          "qty": 3,
+          "sku": "PEN",
+          "total": "5.37"
+        },
+        "ok": true
+      },
+      {
+        "assert": "GET /orders/{id} == 201 body",
+        "expected": [
+          200,
+          {
+            "id": "ORD-0003",
+            "sku": "PEN",
+            "qty": 3,
+            "coupon": "SAVE10",
+            "total": "5.37"
+          }
+        ],
+        "actual": [
+          200,
+          {
+            "coupon": "SAVE10",
+            "id": "ORD-0003",
+            "qty": 3,
+            "sku": "PEN",
+            "total": "5.37"
+          }
+        ],
+        "ok": true
+      },
+      {
+        "assert": "stock",
+        "expected": 13,
+        "actual": 13,
+        "ok": true
+      },
+      {
+        "assert": "order count",
+        "expected": 3,
+        "actual": 3,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 3,
+        "coupon": "SAVE10"
+      },
+      "response": [
+        201,
+        {
+          "id": "ORD-0003",
+          "sku": "PEN",
+          "qty": 3,
+          "coupon": "SAVE10",
+          "total": "5.37"
+        }
+      ],
+      "id": "ORD-0003"
+    }
+  },
+  {
+    "id": "SC-01.B3",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 201,
+        "actual": 201,
+        "ok": true
+      },
+      {
+        "assert": "response fields",
+        "expected": {
+          "id": "ORD-0004",
+          "sku": "PEN",
+          "qty": 1,
+          "coupon": null,
+          "total": "1.99"
+        },
+        "actual": {
+          "id": "ORD-0004",
+          "sku": "PEN",
+          "qty": 1,
+          "coupon": null,
+          "total": "1.99"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stored order == 201 body",
+        "expected": {
+          "id": "ORD-0004",
+          "sku": "PEN",
+          "qty": 1,
+          "coupon": null,
+          "total": "1.99"
+        },
+        "actual": {
+          "coupon": null,
+          "id": "ORD-0004",
+          "qty": 1,
+          "sku": "PEN",
+          "total": "1.99"
+        },
+        "ok": true
+      },
+      {
+        "assert": "GET /orders/{id} == 201 body",
+        "expected": [
+          200,
+          {
+            "id": "ORD-0004",
+            "sku": "PEN",
+            "qty": 1,
+            "coupon": null,
+            "total": "1.99"
+          }
+        ],
+        "actual": [
+          200,
+          {
+            "coupon": null,
+            "id": "ORD-0004",
+            "qty": 1,
+            "sku": "PEN",
+            "total": "1.99"
+          }
+        ],
+        "ok": true
+      },
+      {
+        "assert": "stock",
+        "expected": 12,
+        "actual": 12,
+        "ok": true
+      },
+      {
+        "assert": "order count",
+        "expected": 4,
+        "actual": 4,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 1
+      },
+      "response": [
+        201,
+        {
+          "id": "ORD-0004",
+          "sku": "PEN",
+          "qty": 1,
+          "coupon": null,
+          "total": "1.99"
+        }
+      ],
+      "id": "ORD-0004"
+    }
+  },
+  {
+    "id": "SC-01.B4",
+    "status": "passed",
+    "assertions": [
+      {
+        "assert": "status",
+        "expected": 201,
+        "actual": 201,
+        "ok": true
+      },
+      {
+        "assert": "response fields",
+        "expected": {
+          "id": "ORD-0005",
+          "sku": "PEN",
+          "qty": 5,
+          "coupon": "SAVE10",
+          "total": "8.96"
+        },
+        "actual": {
+          "id": "ORD-0005",
+          "sku": "PEN",
+          "qty": 5,
+          "coupon": "SAVE10",
+          "total": "8.96"
+        },
+        "ok": true
+      },
+      {
+        "assert": "stored order == 201 body",
+        "expected": {
+          "id": "ORD-0005",
+          "sku": "PEN",
+          "qty": 5,
+          "coupon": "SAVE10",
+          "total": "8.96"
+        },
+        "actual": {
+          "coupon": "SAVE10",
+          "id": "ORD-0005",
+          "qty": 5,
+          "sku": "PEN",
+          "total": "8.96"
+        },
+        "ok": true
+      },
+      {
+        "assert": "GET /orders/{id} == 201 body",
+        "expected": [
+          200,
+          {
+            "id": "ORD-0005",
+            "sku": "PEN",
+            "qty": 5,
+            "coupon": "SAVE10",
+            "total": "8.96"
+          }
+        ],
+        "actual": [
+          200,
+          {
+            "coupon": "SAVE10",
+            "id": "ORD-0005",
+            "qty": 5,
+            "sku": "PEN",
+            "total": "8.96"
+          }
+        ],
+        "ok": true
+      },
+      {
+        "assert": "stock",
+        "expected": 7,
+        "actual": 7,
+        "ok": true
+      },
+      {
+        "assert": "order count",
+        "expected": 5,
+        "actual": 5,
+        "ok": true
+      }
+    ],
+    "trace": {
+      "request": {
+        "sku": "PEN",
+        "qty": 5,
+        "coupon": "SAVE10"
+      },
+      "response": [
+        201,
+        {
+          "id": "ORD-0005",
+          "sku": "PEN",
+          "qty": 5,
+          "coupon": "SAVE10",
+          "total": "8.96"
+        }
+      ],
+      "id": "ORD-0005"
+    }
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "_source": "examples/demo-app/REQUIREMENTS.md r1, seed data paragraph",
+  "products": {
+    "PEN": {"price": "1.99", "stock": 20},
+    "BOOK": {"price": "12.50", "stock": 3}
+  },
+  "coupons": {"SAVE10": "0.10"},
+  "max_qty": 10
+}
