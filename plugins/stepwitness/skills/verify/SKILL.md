@@ -46,12 +46,25 @@ in the local harness. Changing a tracked project file, adding to its test suites
 and committing each need the user's authority. Plans and reports from earlier
 versions under `.scratch/{feature}/e2e/` stay readable at their paths.
 
-A user-requested output path outside `.stepwitness/` follows the same rule by the
-work tree that holds it, which can be another repository: when
-`git -C <dir> rev-parse --is-inside-work-tree` succeeds, make the directory's first
-file a `.gitignore` containing `*`, and after writing check the report and each
-attachment with `git -C <dir> check-ignore -q <file>`. A file still not ignored is a
-blocker; never call that output safe. Output outside every work tree needs no check.
+A user-requested output path outside `.stepwitness/` is judged by the work tree
+that holds it, which can be another repository; output outside every work tree
+(`git -C <dir> rev-parse --is-inside-work-tree` fails) needs no check. Inside one:
+
+- **A directory this run creates** (a fresh run directory): make its first file a
+  `.gitignore` containing `*`.
+- **A file in an existing directory** (for example a plan the user asked for at
+  `docs/acceptance.md`): never write or overwrite a `.gitignore` there, since that
+  would hide its neighbours or change a tracked file. Append the file's path,
+  relative to that repository's root and starting with `/`, to its local exclude
+  file, found with
+  `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude`. That
+  file is never committed; the report names the line so the user can remove it.
+
+After writing, check the report, the plan and each attachment with
+`git -C <dir> check-ignore -q <file>`. A file still not ignored, for example one a
+project rule re-includes, is a blocker the report and the reply name: tell the
+user the file would enter Git and leave the choice to them. Never call that output
+safe.
 
 Cleaning old runs deletes only inside `runs/`; scenarios, plans and the harness
 stay. `git clean -fdX` or `-fdx` removes the whole ignored workspace, local checks

@@ -32,7 +32,7 @@ StepWitness 新生成的文件都留在本机的 `.stepwitness/` 里，不进项
 | `plans/<feature>/` | 验收计划 |
 | `runs/<feature>/<stamp>/` | 每次运行的报告、截图、日志和样本 |
 
-目录里自带一个只写 `*` 的 `.gitignore`，项目根目录的 `.gitignore` 不用改。项目已经提交过的验证文档（比如 `docs/verify/`）只读复用，要改会先问你。报告指定写到别处时，只要那里在某个 Git 仓库里，运行目录同样自带忽略规则。下次把报告路径交给 `run`，就能接着验证未完成的步骤。清理旧运行记录只删 `runs/`，用例和计划都保留；但 `git clean -fdX` 会把整个 `.stepwitness/` 连同本地用例一起删掉。
+目录里自带一个只写 `*` 的 `.gitignore`，项目根目录的 `.gitignore` 不用改。项目已经提交过的验证文档（比如 `docs/verify/`）只读复用，要改会先问你。报告或计划指定写到别处时，只要那里在某个 Git 仓库里，新建的运行目录同样自带忽略规则；写进已有目录的单个文件（比如 `docs/acceptance.md`）不会动那里的 `.gitignore`，只在本机的 `.git/info/exclude` 里加一行，删掉即可恢复。下次把报告路径交给 `run`，就能接着验证未完成的步骤。清理旧运行记录只删 `runs/`，用例和计划都保留；但 `git clean -fdX` 会把整个 `.stepwitness/` 连同本地用例一起删掉。
 
 ## 用户级安装
 
