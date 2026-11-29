@@ -116,14 +116,21 @@ Record these facts as work proceeds in
 ### Keep run output out of git
 
 Reports and attachments carry environment addresses, record identifiers and raw
-output that do not belong in the project's history. When the run directory sits
-inside the repository, make its first file a `.gitignore` containing `*`. It is the
-deepest ignore file on the path, so a parent rule that re-includes the directory or
-the report cannot override it, and the project's own ignore files and the rest of
-the output root stay untouched. After writing the report, run
-`git check-ignore -q` on the report and each attachment. A file still not ignored
-is a blocker the report and the reply name; never call that output safe. Output
-outside the repository needs no check.
+output that do not belong in any repository's history. Judge by the work tree that
+holds the run directory, not by the project under test: an output path can sit in
+another repository. Create the directory, then run
+`git -C <run-dir> rev-parse --is-inside-work-tree`. Inside any work tree, make the
+directory's first file a `.gitignore` containing `*`. It is the deepest ignore file
+on the path, so a parent rule that re-includes the directory or the report cannot
+override it, and that repository's own ignore files and the rest of the output root
+stay untouched. After writing the report, run
+`git -C <run-dir> check-ignore -q <file>` on the report and each attachment, so the
+check runs in the repository that holds them. A file still not ignored is a blocker
+the report and the reply name; never call that output safe. Output outside every
+work tree needs no check.
+
+Skip the ignore file only when the user says the repository holding the output is
+meant to keep reports. Record that instruction and the repository in the report.
 
 ### Scenario-tree inheritance
 
