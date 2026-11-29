@@ -21,30 +21,93 @@ Otherwise infer the mode from the request. State the mode and starting point.
 - **Harness** — write or refresh the project's verification recipes and prove them using [AUTHORING.md](harness/AUTHORING.md).
 - **Run** — verify the requested outcome or continue an earlier run, as below.
 
-## Local workspace
+Three models define what a verdict means, which actions need consent, and where
+artifacts live; the other documents cite them instead of restating them. Write in
+the user's requested language, else the plan's, prior report's or harness's, else
+the prompt's, and pass it to any delegate; keep IDs, commands, paths, status
+tokens and raw evidence verbatim.
 
-Everything this skill creates in a project stays on this machine, out of the
-project's Git, in `.stepwitness/` at the repository root:
+## Verdict model
 
-| Path | Holds |
+A verdict has two independent axes: the expectation's source and the execution
+result. A scenario with no approving document still runs; its source caps what
+its result means.
+
+| Expectation source | Meaning |
 |---|---|
-| `.stepwitness/.gitignore` | One line, `*`, written when the directory is created. |
-| `harness/HARNESS.md`, `harness/features/` | The verification recipes harness mode writes. |
-| `scenarios/{feature}/` | Replayable checks, kept by feature across sessions. |
-| `plans/{feature}/` | Plans, `{yyyymmdd}-{feature}-e2e-test-plan.md`. |
-| `runs/{feature}/{yyyymmdd-hhmm}/` | One run each: report, screenshots, logs, samples. |
+| `specified` | An approved requirement, decision, contract or user direction, at a pinned revision. |
+| `derived` | Unapproved but independent of the path under test: a constant, other module or older revision read as intent, a reference, invariant or calculation, named. |
+| `observed` | Only current behavior, or a baseline recorded with the check on its first run; no-error included. |
 
-The ignore file inside `.stepwitness/` is the deepest one on its path, so a parent
-rule that re-includes the directory cannot override it, and the project's own
-ignore files stay untouched. After creating or extending the workspace, run
-`git add --dry-run -A -- .stepwitness` from the repository root; any path it would
-add is a blocker the report and the reply name.
+| Execution result | Meaning |
+|---|---|
+| `passed` | Triggered and observed; every expected result held. |
+| `failed` | A valid observation contradicts an expected result. |
+| `blocked` | A capability, grant, fixture or deciding observation was missing; say whether the trigger ran. |
+| `skipped` | Deliberately not run, with the reason. |
 
-Reuse a check or recipe the project already keeps, including a committed harness
-such as `docs/verify/`: read it as project fact and record new or corrected recipes
-in the local harness. Changing a tracked project file, adding to its test suites
-and committing each need the user's authority. Plans and reports from earlier
-versions under `.scratch/{feature}/e2e/` stay readable at their paths.
+| Conclusion | `specified` | `derived` | `observed` |
+|---|---|---|---|
+| `passed` | Outcome confirmed | Consistent with the derivation; correctness unconfirmed | Behavior characterized; correctness unknown |
+| `failed` | Defect | Deviation for the owner to confirm | Changed from the recorded behavior |
+
+`blocked` and `skipped` conclude nothing. The response under test never supplies
+its own expected value, and agreement with current code never raises a source. An
+open business question sits beside the source with the owner who can answer it;
+it never holds a scenario. In older plans, ledgers and reports, `NEEDS-DECISION`
+on a scenario or row reads as such a question, Oracle `implicit` as `observed`, and
+result `unverified` as `blocked`. Likewise a harness claim is `verified YYYY-MM-DD` only
+while its run record opens on this machine and its scripts live in the repository
+or workspace; otherwise it reads `derived from source`, naming what is missing.
+
+## Permission model
+
+Every side effect passes one gate. Before a level's first action, read the
+project's instructions (AGENTS.md, CLAUDE.md, CONTRIBUTING, a committed harness):
+they can only tighten a default; only the user's own words loosen one, for the
+levels and targets named. Without a grant the dependent scenarios are `blocked`,
+cause `permission`; ask once, naming level, action and target.
+
+| Level | Covers | Default |
+|---|---|---|
+| Read | This machine's files, logs and local read-only probes | Allowed |
+| Local write | `.stepwitness/`, temporary files, what the run owns | Allowed; tracked files, suites, CI, commits and product fixes need a grant |
+| Install / download | Toolchains, packages, images, project dependencies | Grant |
+| External network | Remote probes, shared environments, third-party services | Reads on the user's named target allowed; else a grant; restricted staging or production needs explicit instructions |
+| Start services | Application, databases, containers, local migrations | Allowed on data the run owns, else a grant; a migration on a shared schema is a business data write |
+| Business data write | Creating or changing records | Allowed on owned data; a shared target needs a grant for target and effect ([ownership](run/STATEFUL-EXECUTION.md#business-data-and-ownership)) |
+
+No grant sends private coordinates (internal artifact names, hosts, credentials)
+or company data outside the organization (public mirrors, registries, third-party
+services): before downloading, read the resolver configuration (Maven mirrors,
+`.npmrc`, pip index), then build offline or keep private groups off public mirrors. An unreachable private artifact is a blocker; a stand-in for it is
+recorded as [AUTHORING.md](harness/AUTHORING.md#1-interview-the-repository) says.
+
+## Artifact model
+
+Everything this skill creates stays out of Git, in `.stepwitness/` at the
+repository root.
+
+| Artifact | Path under `.stepwitness/` | Lifetime |
+|---|---|---|
+| Ignore file | `.gitignore`, one line `*`, written with the directory | As long as the workspace |
+| Harness | `harness/HARNESS.md`, `harness/features/`, the scripts they run | Long-lived; refreshed by harness mode |
+| Scenario checks | `scenarios/{feature}/` | Long-lived templates: target and sample are arguments; requests and fixture eligibility are referenced separately |
+| Plans | `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | Long-lived until superseded |
+| Runs | `runs/{feature}/{yyyymmdd-hhmm}/` in UTC, optional `-{slug}`, next free `-2`; featureless harness proofs under `runs/_harness/{yyyymmdd-hhmm}/` | Disposable: report `{yyyymmdd}-{feature}-e2e-test-report.md`, issues, logs; immutable, deletable any time unless a harness claim links it |
+
+A lost machine or recycled container loses long-lived artifacts and linked
+proofs. Unless `.stepwitness/backup.txt` names a location, ask once for one inside
+the organization (or none) and record it there; an empty workspace first asks
+whether one holds a copy to restore. Copy there on delivery. Artifacts depend
+only on files in the repository or workspace.
+
+The deepest ignore file wins, so no parent rule re-includes the workspace and the
+project's ignore files stay untouched. After creating or extending it, run
+`git add --dry-run -A -- .stepwitness` at the repository root; any path listed is
+a blocker the report and reply name. A committed harness (such as `docs/verify/`)
+is project fact; recipes it lacks go to the local harness. Earlier versions' files
+under `.scratch/{feature}/e2e/` stay readable.
 
 A user-requested output path outside `.stepwitness/` is judged by the work tree
 that holds it, which can be another repository; output outside every work tree
@@ -53,36 +116,28 @@ that holds it, which can be another repository; output outside every work tree
 - **A directory this run creates** (a fresh run directory): make its first file a
   `.gitignore` containing `*`.
 - **A file in an existing directory** (for example a plan the user asked for at
-  `docs/acceptance.md`): never write or overwrite a `.gitignore` there, since that
-  would hide its neighbours or change a tracked file. Append the file's path,
-  relative to that repository's root and starting with `/`, to its local exclude
-  file, found with
-  `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude`. That
-  file is never committed; the report names the line so the user can remove it.
+  `docs/acceptance.md`): never write or overwrite a `.gitignore` there. Append the
+  file's path, relative to that repository's root and starting with `/`, to the
+  exclude file `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude`
+  names; the report names the line so the user can remove it.
 
-After writing, check the report, the plan and each attachment with
-`git -C <dir> check-ignore -q <file>`. A file still not ignored, for example one a
-project rule re-includes, is a blocker the report and the reply name: tell the
-user the file would enter Git and leave the choice to them. Never call that output
-safe.
-
-Cleaning old runs deletes only inside `runs/`; scenarios, plans and the harness
-stay. `git clean -fdX` or `-fdx` removes the whole ignored workspace, local checks
-included; say so when the user asks how to clean the project.
+Then check each written file with `git -C <dir> check-ignore -q <file>`. One still
+not ignored (a project rule re-includes it) is a blocker the report and reply
+name; never call it safe. Cleaning old runs deletes only unlinked ones inside
+`runs/`; `git clean -fdX` or `-fdx` removes the whole workspace, checks included.
 
 ## Choose the entry before choosing a script
 
 When asked to choose a workflow, select a project user journey and explain why.
-Establish the actor, action, expected outcome and its authority. For an explicit
+Establish the actor, action, expected outcome and its source. For an explicit
 HTTP/RPC contract use that interface. For a business feature, trace the user's
 entry through the project harness, upstream clients, roles, menus and routes,
 including separate front ends. For page interactions use [BROWSER-FLOWS.md](run/BROWSER-FLOWS.md).
 Credit existing scripts for the steps they exercise. Keep outstanding page checks open.
 
-Use the requested environment. If unspecified, choose the cheapest target exposing the required boundary.
-Local services can verify backend outcomes. Local or deployed pages can verify
+Use the requested environment, else the cheapest target exposing the required
+boundary: local services verify backend outcomes, local or deployed pages verify
 user journeys. For local runs, [reuse, start or build the intended target](run/RUN.md#local-builds).
-Respect the user's permissions and data constraints through readbacks.
 
 ## Select the run
 
@@ -96,9 +151,8 @@ name it and ask about a tie.
   **Prior report:** start with [CONTINUE.md](run/CONTINUE.md), preserving IDs,
   historical evidence and still-open obligations.
 - **Direct run:** when the scope is bounded and the entry, expected result, sample
-  and observation can be established from the request or project, run it in this
-  context. Reuse a suitable runner if present. A first run needs neither a
-  separate plan file nor a planning handoff.
+  and observation can be established from the request or project, run it here,
+  reusing a suitable runner; a first run needs no plan file or handoff.
 - **Quick regression of a change:** keep the requested cases. Within that scope
   run the main business outcome and the highest-risk changed edge supported by
   the diff, contract or a known failure. One case may prove both. State why that
@@ -107,33 +161,23 @@ name it and ask about a tie.
 - **Formal coverage:** when a migration or whole-feature regression needs
   coverage reconciliation, dependent journeys need planning, or an execution
   handoff is requested, use [PLAN.md](plan/PLAN.md) and its run-mode handoff.
-  Clarify unresolved business expectations or record a gap before judging them.
 
 ## Direct execution and result
 
-Use the project's verification recipes. When the run first uses an undocumented
-target or entry, [record its proven recipe](run/RUN.md#new-targets-and-entries)
-in the project harness. Before business writes, stateful setup, asynchronous work
-or cleanup, apply the relevant [execution rules](run/STATEFUL-EXECUTION.md), including
-shared-target write authorization, data ownership and lifecycle. Require explicit instructions
-for restricted environments. An unavailable entry blocks only its dependent claims.
+Use the project's verification recipes; [record a proven recipe](run/RUN.md#new-targets-and-entries)
+for a target or entry the harness lacks. Before writes, stateful setup, async work
+or cleanup, apply the [permission model](#permission-model) and the
+[execution rules](run/STATEFUL-EXECUTION.md). An unavailable entry blocks only its
+dependent claims.
 
-For a stable business expectation or defect reproduction, [use a repeatable project
-check on the first run](run/RUN.md#execution-stage). For a current-state lookup or
-an explicit one-time or no-script request, keep the command or steps in the report.
-Perform the authorized action and compare the actual outcome with the contract.
+For a stable business expectation or defect reproduction, [use a repeatable
+check on the first run](run/RUN.md#execution-stage); for a current-state lookup or
+an explicit one-time request, keep the command or steps in the report.
 For old/new parity use the [comparison verdict and counts](run/RUN.md#migration-comparisons).
-Read back committed effects or await the promised final state when appropriate. For possible
+Read back committed effects or await the promised final state. For possible
 side effects, [match the probe to the claim](run/RUN.md#3-execute-observe-and-classify).
 When correctness depends on which records are affected, [verify the selection](run/STATEFUL-EXECUTION.md#selection-scope).
-For each claim keep the entry and target/build evidence, expected and actual
-result, status and invocation or steps. Record findings using
-[ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
-
-Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
-`.stepwitness/runs/{feature}/{stamp}/` (or the requested location, under the
-[same ignore rule](#local-workspace)). Include the
-source of the expectation, evidence, remaining work and any retained data.
-An observed mismatch fails; missing capability blocks; inadequate evidence
-after execution leaves the claim unverified. Link the report in the user's
-language with status counts, business impact and uncovered scope.
+Keep per claim the entry, target/build evidence, expected and actual result,
+source, execution result and invocation. Record findings using
+[ISSUES.md](run/ISSUES.md), and write and deliver the report as
+[REPORTING.md](run/REPORTING.md) says.

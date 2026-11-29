@@ -11,37 +11,35 @@ Verify the schema/fields actually used and the tool paths/versions the run's she
 loads. Omit irrelevant capabilities. After changing configuration, services, fixtures, or deployment, recheck readiness and prove
 the next response or state reflects the new setup.
 
-In local scope, repair reversible setup issues: start declared services/workers/stubs,
-resolve ports and declared dependencies, use temporary configuration, and run required
-migrations/seeds. Retain the actual commands and changes. Downloads/cache failures
+In local scope, repair reversible setup issues at the levels the
+[permission model](../SKILL.md#permission-model) allows: start declared
+services/workers/stubs, resolve ports and declared dependencies, use temporary
+configuration, and run required migrations/seeds. Retain the actual commands and changes. Downloads/cache failures
 remain setup problems unless product code ran and violated an expectation. Preserve
 business logic and existing authorization/validation boundaries.
 
-Use declared harnesses' and adapters' safe describe/probe surfaces to resolve
-invocation details. Record only the selected target, operation, inputs,
-relevant options, and actual permissions. Localize blockers to credentials, tooling,
-network, routing, or dependency readiness from evidence instead of a generic failure.
+Resolve invocation details through declared harnesses' safe describe/probe surfaces;
+record only the target, operation, inputs, options and permissions used. Localize blockers
+from evidence (credentials, tooling, network, routing, dependency readiness), never
+as a generic failure.
 
 A required real dependency that is unreachable blocks its dependent scenarios unless
 the plan already permits a declared double. Keep real/double coverage explicit; do
 not silently replace a real integration boundary. An intentionally unavailable
-upstream is valid input only for a scenario whose authority specifies the fallback,
+upstream is valid input only for a scenario whose expectation states the fallback,
 timeout, or recovery result. Time and randomness are dependencies too: control them
 or observe them independently; inferring an expected clock/random value from the
 response under test is circular.
 
 ## Business data and ownership
 
-On a shared target, a business mutation requires user authorization covering
-the target and effect. Reuse a grant that already covers the operation; a
-disposable fixture or a cleanup recipe establishes no such grant.
-Before a business mutation, resolve the footprint's target provenance, owner or
+A business mutation on a shared target needs the grant the permission model
+names, or one that already covers it; a disposable fixture or cleanup recipe establishes none. Before a business mutation, resolve the footprint's target provenance, owner or
 run namespace, permitted effects, and terminal lifecycle (`retain`, `restore`, or
-`delete`). Unknown ownership or recovery/retention authority blocks that mutation.
+`delete`). Unknown ownership, or no restoration or retention grant for shared data, blocks it.
 Create fixtures through legitimate business entries or declared test tools. Reused
 read-only data needs its source, identifier, and reproducibility limits; it needs no
-invented owner marker, TTL, or cleanup. Mutated shared data needs explicit restoration
-or retention authority. Direct database mutation is a test-environment hook only,
+invented owner marker, TTL, or cleanup. Direct database mutation is a test-environment hook only,
 with the affected records and commands retained.
 
 For created/mutated data, record the owner, identifiers, original state when restoring,
@@ -75,24 +73,23 @@ execution requires evidence of disjoint mutable targets and effects across recor
 readers/receivers, and external targets/stubs; different isolation keys alone are not
 proof. Serialize unresolved overlap. Isolate disruptive recovery or concurrency work.
 
-Wait on bounded observable completion predicates, not fixed sleeps alone. Use approved
-business thresholds when present. With `business threshold: none specified`, choose
-and record a finite execution-safety bound from the environment; it is not a product
-oracle. A missing completion/probe capability is `blocked`. Exceeding a contractual
-threshold is `failed` only after valid trigger and observation are established;
-exceeding only a safety bound is `blocked` as incomplete observation, preserving any
-more specific environment/tooling cause.
+Wait on bounded observable completion predicates, not fixed sleeps alone. Use an
+approved business threshold when present; with `business threshold: none specified`,
+record a finite execution-safety bound, which is no product oracle. A missing
+completion probe is `blocked`. Exceeding a contractual threshold is `failed` once
+trigger and observation are valid; exceeding only a safety bound is `blocked`,
+keeping any more specific environment or tooling cause.
 
 Finish dependent chains with the contractual cross-store/event/external consistency
 checks.
 
 ## Preserve and clean up
 
-Before cleanup, persist and verify the diagnostic evidence, owned identifiers, and
-observed verdict in the canonical report or its linked durable receipts. If capture
-fails or required diagnosis still needs the scene, preserve owned state under its permitted lifecycle,
-record the failure and recovery path, and report any lifecycle obligation still unmet.
-Never trade lost evidence for an apparently clean run.
+Before cleanup, persist and verify the diagnostic evidence, owned identifiers and verdict in
+the report or its linked receipts. If capture fails or diagnosis still needs the
+scene, keep owned state under its permitted lifecycle, record the failure and
+recovery path, and report any unmet lifecycle obligation. Never trade lost evidence
+for an apparently clean run.
 
 Delete or restore only the recorded owned targets under the authorized lifecycle.
 For filesystem cleanup, resolve the target inside the authorized run namespace,

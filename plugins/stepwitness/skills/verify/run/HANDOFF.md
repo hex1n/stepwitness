@@ -16,12 +16,11 @@ Carry, in this order:
 - The plan path and the mode `run`; for a continuation, the prior report path too.
 - The scenario selection.
 - Every constraint and authorization the user stated in this conversation, quoted
-  verbatim: target environment, retained-data preferences, test-code authority.
+  verbatim: target environment, retained-data preferences, grants by [permission level](../SKILL.md#permission-model).
 - The agent's scope: execution and diagnosis only. Product fixes stay
   with the parent whatever the user authorized; the agent writes local issue files
   per [Defect Handoffs](ISSUES.md#defect-handoffs) and stops there.
-- The user's output path when one was given; otherwise RUN.md's default location
-  applies.
+- The user's output path when one was given, and the user's language.
 - The return contract below, spelled out.
 
 ## While the agent runs
@@ -36,7 +35,7 @@ retained data, pending cleanup, unfinished evidence capture.
 The agent returns:
 
 - report and issue paths;
-- every nonzero status count, actionable finding, blocker, retained-data fact,
+- every nonzero result count by source, actionable finding, blocker, retained-data fact,
   harness drift, and unresolved decision;
 - outstanding state obligations.
 

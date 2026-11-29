@@ -55,7 +55,7 @@ formal traceability.
 
 | Requirement | Model / criterion | Obligation and observable | Layer | Coverage reference | Disposition |
 |---|---|---|---|---|---|
-| TR-001 | ... | ... | unit / integration / e2e | Scenario ID, inspected test assertion, or follow-up | covered / planned / infeasible / NEEDS-DECISION / BLOCKED / OUT-OF-SCOPE |
+| TR-001 | ... | ... | unit / integration / e2e | Scenario ID, inspected test assertion, or follow-up | covered / planned / infeasible / BLOCKED / OUT-OF-SCOPE |
 
 `covered` means mapped to a defined scenario or an inspected lower-layer assertion,
 not executed. `planned` identifies a missing or uninspected lower-layer test, its

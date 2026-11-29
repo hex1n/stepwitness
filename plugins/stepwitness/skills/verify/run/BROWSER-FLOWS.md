@@ -34,11 +34,11 @@ request and response using the business method and relevant inputs (including
 the record ID), even if both routes return success through the same gateway.
 Judge the visible or persisted outcome separately from the required route.
 If fallback to the old path is forbidden, cover the interaction through completion
-and account for any legacy calls. Incomplete capture leaves that claim unverified.
+and account for any legacy calls. Incomplete capture leaves that claim `blocked`.
 
 Keep the action, outcome and relevant traffic together. Use a screenshot for a visual claim,
 a trace or short recording for a sequence. If required traffic is missing, use another
-capture of the same action or leave the route unverified. Attribute evidence to its driver.
+capture of the same action or leave the route `blocked`. Attribute evidence to its driver.
 
 An API can seed data, read the final state, or isolate a failure. Record a direct
 API probe separately, with a distinct fixture if it mutates state. An HTTP

@@ -14,9 +14,9 @@ eight effective facts.
 | Actions | Ordered business actions through a source-backed entry or adapter, naming the stable operation and its inputs. |
 | Observes | Final contractual observation and completion predicate. Record an approved product time threshold, or `business threshold: none specified`. |
 | State Footprint | Resources read, written, and external effects; `none` for an empty class. Every writable/external target names provenance or ownership and allowed lifecycle: `retain`, `restore`, or `delete`. |
-| Capabilities | What preparing, judging, and cleaning up this scenario needs beyond the entry under test: access to build its fixtures, the probes its observations read, and what its footprint's lifecycle requires; `entry only` when the entry and its response settle all three. Execution selects against this, so a session lacking one blocks that scenario by name instead of discovering it mid-run. |
-| Expected Results | Concrete values, errors, or invariants that distinguish correct from incorrect behavior. |
-| Oracle / Expected Authority | `specified` for approved expected values, or `derived` for an independent reference/relation; name the governing source, revision, and calculation. |
+| Capabilities | What preparing, judging, and cleaning up this scenario needs beyond the entry under test: access to build its fixtures, the probes its observations read, and what its footprint's lifecycle requires, and the [permission levels](../SKILL.md#permission-model) it needs; `entry only` when the entry and its response settle all three. Execution selects against this, so a session lacking one blocks that scenario by name instead of discovering it mid-run. |
+| Expected Results | Concrete values, errors, or invariants that distinguish correct from incorrect behavior, or `baseline to record` (an `observed` source). |
+| Oracle / Expected Authority | The expectation's source from the [verdict model](../SKILL.md#verdict-model): `specified`, `derived`, or `observed`, with its document and revision or its derivation, and any open question with its owner. |
 | Implementation Evidence | Locators supporting the entry, state, observation, and footprint; these establish mechanics, not business correctness. |
 
 The first five facts are the execution anchors. Resolve business facts here; the
@@ -37,9 +37,12 @@ Resolve shared fields from root to leaf: an omitted field inherits the value of
 the nearest ancestor that defines it; a defined field replaces the whole value.
 Partial append/delete inside an inherited field is invalid; a field that only
 points at its parent inherits like an omitted one. A reference to a named fixture,
-route, footprint, or assertion set with parameter values is a complete value:
-resolve it from that definition with those values, together with any condition
-the field states beside it.
+route, request, footprint, or assertion set with parameter values is a complete
+value: resolve it from that definition with those values, together with any
+condition the field states beside it. A reference brings only what its definition
+holds: a fixture brings its eligibility conditions, a request or route only its
+inputs and steps. To reuse a request without its fixture's eligibility (a replay,
+a duplicate submission), name the request separately and reference it alone.
 
 A variant row is the base scenario's whole path with one change: the base's
 effective facts, with the row's changed condition applied at the step it names (an
@@ -52,9 +55,7 @@ state cannot be told, or whose change makes the base's Observes unreachable, is 
 plan gap.
 
 Match a fact by its English name. An older plan may use one fixed localized label
-per fact, and a merged label there supplies each fact it names. Priority,
-business-step IDs, requirement links, layer-allocation tables, and a formal ledger
-are optional annotations.
+per fact, and a merged label there supplies each fact it names.
 
 ## Scenario block layout
 
@@ -80,15 +81,15 @@ record.
   that starts from another variant's end state names that variant. A variant
   that stops early, uses a different fixture, or changes what is observed,
   written, or needed (Actions, Preconditions, Observes, State Footprint,
-  Capabilities) is a child block that states those fields. An undecided or
-  blocked case is its own variant, its `NEEDS-DECISION` or `BLOCKED` token beside
-  its ID, so the base and its other variants stay ready.
+  Capabilities) is a child block that states those fields. A blocked case is its
+  own variant, its `BLOCKED` token beside its ID, so the base and its other
+  variants stay ready; an undecided expectation is not blocked.
 - **A scenario states only the fields it defines, each in full.** Inheriting is
   leaving the field out, so a one-step scenario is a heading and a few lines. A
   field that adds to its parent's value restates the whole value; "same as the
   parent, plus…" leaves the executor to merge it.
 - **Shared facts sit on the nearest parent, named when reused.** Name a fixture,
-  route, footprint, or assertion set that several scenarios share, with the
+  route, request, footprint, or assertion set that several scenarios share, with the
   parameters its variants change, and reference it with those values, as in
   `F1(sync=off)`, beside any condition the field adds. A reference keeps the
   entry's other eligibility conditions and the journey's shared assertions in

@@ -1,17 +1,14 @@
 # Continue a prior run
 
-Read for a continuation of an earlier run or an authorized repair loop. Selection,
-inheritance, expected authority, source pinning, and run-directory rules live in
-`RUN.md`.
+Read for a continuation of an earlier run or an authorized repair loop.
 
 Read the previous report. When it cites a plan, read that plan and follow
-[RUN.md](RUN.md); a missing cited plan is a gap. For a report originally run
-without a plan, recover its scope, approved expectation, IDs, steps, evidence
-and remaining work from the report, original request or retained runner. Apply
-the [direct run](../SKILL.md#direct-execution-and-result) when those facts suffice;
-clarify missing business expectations before issuing a verdict. In both cases
-create a fresh run directory, link the sources used and pin their revisions.
-Preserve old evidence, user overrides, data ownership and cleanup obligations.
+[RUN.md](RUN.md); a missing cited plan is a gap. Without a plan, recover scope,
+expectations with their [sources](../SKILL.md#verdict-model), IDs, steps, evidence
+and remaining work from the report, request or retained runner, and apply the
+[direct run](../SKILL.md#direct-execution-and-result). Either way create a fresh
+run directory, link and pin the sources used, and preserve old evidence, user
+overrides, data ownership and cleanup obligations.
 
 ## Choose and validate the continuation
 
@@ -19,7 +16,7 @@ For a repeat or fresh verification, rerun the requested scope, including cases
 that previously passed. When the user asks to finish remaining work, resume the
 outstanding obligations, including in-scope cases never selected in the previous
 slice. If none remain, report that fact. For focused fix verification, select previous
-`failed`, `blocked`, and `unverified` scenarios plus dependents that consumed the
+`failed` and `blocked` scenarios plus dependents that consumed the
 fixed behavior. Explain affected dependents excluded by the requested scope; do not
 claim their regressions were checked. Expand to the entire plan only when impact or
 the user requires it.

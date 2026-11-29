@@ -3,27 +3,28 @@
 Produce an executable business scenario tree with justified expectations and visible
 coverage gaps. Scale the supporting analysis to the behavior: a short flow and
 coverage note can support a small plan; interactions and shared changes need models.
-Use the user's language, preserving identifiers, commands, and quoted evidence.
+Write in the [skill's language](../SKILL.md).
 
 ## 1. Establish the outcome and evidence
 
 Name the actor, legitimate entry, completed business outcome, requested test boundary,
-and exclusions. Separate **expected-result authority** (approved requirements,
-decisions, policies, external contracts, or explicit user direction) from
-**implementation evidence** (code, configuration, schemas, tests, and logs).
+and exclusions. Separate each expectation's **source** under the
+[verdict model](../SKILL.md#verdict-model) from **implementation evidence** (code,
+configuration, schemas, tests, and logs).
 For a user-facing feature, follow the actor's client to the page, control and
 visible outcome using [BROWSER-FLOWS.md](../run/BROWSER-FLOWS.md). Map API calls to those actions.
 An explicitly scoped interface comparison uses the interface as its entry.
 
-Pin intended behavior to its authority and revision. An authority approves what it
-states. For a consequence the plan derives from an approved change, such as a record,
-log, or event the old path produced and the new path lacks once a step moves to
-another system, the expected result stays the old path's until an authority states
-otherwise. Current code and tests establish
-reachability and current behavior; they define correctness only when explicitly
-designated as the contract at a particular revision. With no established authority,
-retain useful characterization scenarios and mark the intended result
-`NEEDS-DECISION`. Agreement with the implementation does not resolve that decision.
+Pin each expectation to its source and revision. An approved source approves what
+it states. For a consequence the plan derives from an approved change, such as a
+record, log, or event the old path produced and the new path lacks once a step
+moves to another system, the expected result stays the old path's until an
+approved source states otherwise. Code and tests establish reachability and
+current behavior. Read as intent, code off the path under test gives a `derived`
+source, the path's own code only `observed`, and `specified` only when designated
+as the contract at a revision. Where no document decides, the
+scenario stays executable at its source and carries the open question with the
+owner who can answer it.
 
 Trace each in-scope business outcome from its legitimate entry to completion. Follow
 the same actor and compatible fixture state through the journey, including a producer
@@ -32,13 +33,12 @@ contracts through shared writers, readers, callers, and subscribers to other bus
 outcomes. Inspect alternate entries and asynchronous or recovery paths the change
 can reach; retain unresolved impact as a gap instead of silently narrowing scope.
 
-Check combined preconditions against the chosen entry's actual inputs and environment,
-including supported test controls. If that route rejects the sample, retain the
-rejection case and inspect legitimate alternate entries or controls that can exercise
-the required positive behavior. Preserve the requested test boundary and state what
-each route exercises; lower-layer execution establishes only that layer's coverage.
-Mark a coverage gap after checking these routes, naming the missing data or capability
-and retaining the original coverage obligation.
+Check combined preconditions against the chosen entry's actual inputs, environment
+and test controls. If that route rejects the sample, keep the rejection case and
+look for legitimate alternate entries or controls that exercise the positive
+behavior within the requested boundary, stating what each exercises; lower-layer
+execution covers only its layer. Only then mark a coverage gap, naming the missing
+data or capability and keeping the obligation.
 
 ## 2. Identify coverage and choose its layer
 
@@ -50,8 +50,8 @@ is sufficient when the obligations are direct.
 Read [Coverage Models](COVERAGE.md#coverage-models) when conditions interact,
 rules overlap, retries or concurrency introduce alternative transitions, a shared
 change affects multiple flows, or the user requests a matrix or formal traceability.
-Build only the models that explain those obligations; a simple plan needs neither
-a ledger nor a table proving that unused models are inapplicable.
+Build only the models that explain those obligations; a simple plan needs no
+ledger or table of unused models.
 
 Instantiate each chosen criterion before claiming coverage: identify the feasible
 input tuples, competing conditions, or transitions and the assertion each needs.
@@ -105,9 +105,8 @@ sections refer to its scenarios by ID.
 When the scope is a set of operations to account for one by one, use the
 [operation coverage map](COVERAGE.md#operation-coverage-map): it maps each
 operation to scenario IDs and keeps per-operation reference detail in one place.
-The plan carries business facts for the executor. Verdict statuses, evidence
-retention, and report layout are [RUN.md](../run/RUN.md)'s, which the executor
-reads itself; a plan that needs one of them different states only that override.
+The plan carries business facts for the executor; verdicts, evidence and report
+layout are the executor's, and a plan states only an override.
 
 Walk each complete path using its stated fixture and actions: every step must accept
 the state produced by the previous step and reach the asserted business outcome.
@@ -130,32 +129,28 @@ branches, identified by scenario ID. This orders the initial execution; it narro
 the requested coverage only when the user selected that subset. Keep remaining
 in-scope obligations and their readiness visible.
 
-Use `NEEDS-DECISION` for unresolved authority, `BLOCKED` for unavailable execution
-evidence or capability, and `OUT-OF-SCOPE` for a stated exclusion. `ASSUMED` requires
-an explicitly accepted temporary premise and the accepting owner. Keep unresolved
+Use `BLOCKED` for an unavailable capability or fixture (a needed grant is listed
+under Capabilities and held at run time) and `OUT-OF-SCOPE`
+for a stated exclusion. `ASSUMED` requires an explicitly accepted temporary premise
+and the accepting owner. Keep unresolved
 items and missing lower-layer tests visible without inflating the E2E tree.
 
-Save Markdown as `.stepwitness/plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` unless the
+Save the plan where the [artifact model](../SKILL.md#artifact-model) puts it unless the
 user specifies a path, and link it in the reply. Planning alone authorizes neither
 test execution nor test-code changes.
 
 Before delivery, have a fresh-context checker try to break the saved plan; a fork of
-the planning context does not qualify. The author's own walk shares the blind spots
-that wrote the plan, and an independent reader with source access is what finds a
-wrong entry-visible error, a dropped inherited condition, or an uninstantiated
-partition. Brief it with the plan path, the request and its authority sources, and
-the pinned source revision; its checklist, for every executable scenario, is §3's
-Primary Happy Path rule plus this section's walk and reconciliation questions, and
-whether its five execution anchors resolve by label and each separately recorded
-variant carries an ID. It
-returns each finding with the scenario it breaks and the source location that
-decides it, and names the questions that found nothing. Repair each supported
-finding in the field that owns it or record it as a gap, then have the checker
-confirm the repairs. Without
-subagents, or for a plan with one executable scenario and no inherited facts, run
-the checklist here; the delivery then says the check was not independent. The
-check's record (who checked, what was found and repaired) goes in the reply; the
-plan keeps the repaired fields and the gaps.
+the planning context shares the author's blind spots and does not qualify. Brief
+it with the plan path, the request, its expectation sources and the pinned source
+revision; its checklist, for every executable scenario, is §3's Primary Happy Path
+rule, this section's walk and reconciliation questions, whether the five execution
+anchors resolve by label, and whether each separately recorded variant has an ID.
+It returns each finding with the scenario it breaks and the deciding source
+location, and names the questions that found nothing. Repair each supported finding
+in the field that owns it or record it as a gap, then have the checker confirm the
+repairs. Without subagents, or for one executable scenario with no inherited facts,
+run the checklist here and say the check was not independent. One overview line,
+repeated in the reply, records who checked, whether independently, rounds and repairs.
 
 ## 5. Hand off to execution (run mode only)
 

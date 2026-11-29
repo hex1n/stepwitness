@@ -3,12 +3,12 @@
 Write the project's verification harness: the files that let an agent reading the
 repository cold launch the system, judge whether a running instance is usable, drive
 it the way its users do, capture evidence, and clean up. The harness is project fact,
-kept on this machine in `.stepwitness/harness/` (see the
-[local workspace](../SKILL.md#local-workspace)), and it is finished only after its
-own instructions have run once end to end.
+a long-lived artifact in `.stepwitness/harness/` (see the
+[artifact model](../SKILL.md#artifact-model)), and it is finished only after its
+own instructions have run once end to end. Every launch, install, download and
+network step in it passes the [permission model](../SKILL.md#permission-model) first.
 
-Use the repository's language for prose; keep commands, paths, selectors, and status
-tokens verbatim. Secrets never enter the harness: name the configuration file or
+Write in an existing harness's language, else the repository's. Secrets never enter the harness: name the configuration file or
 environment variable that carries them.
 
 ## 1. Interview the repository
@@ -34,23 +34,24 @@ its absence prevents the requested proof. Cite the source of each recipe:
 - whether several instances can run side by side: ports, data directories,
   namespaces.
 
-A build the repository itself breaks is a product defect: record it with what
-would lift it and ask before fixing it, since product fixes need their own
-authorization. A recipe for a build that does not compile documents nothing, so
-the proof run waits for that fix. A build that only the writing
-environment cannot run (an unreachable artifact repository, a missing service) is a
-blocker, not a reason to stop: record it with what would lift it, and continue. A
-stand-in that lets the build or the start proceed (a stub artifact generated outside
-the repository, a local service answering for an external one) and each effect
-switched off for the run go into the target's row as behaviour it removes, so a run
-on it never passes for a run on the real thing.
+A build the repository itself breaks is a product defect: record what would lift
+it and ask before fixing it; the proof run waits for that fix. A build only this
+environment cannot run (an unreachable artifact repository, a missing service, a
+toolchain not yet granted) is a blocker to record with what would lift it, and
+work continues. A stand-in that lets the build or start proceed (a generated stub
+artifact, a local service answering for an external one) and each effect switched
+off go into the target's row as behaviour it removes, so a run on it never passes
+for a run on the real thing. Stand-ins and fetched dependencies go to a
+repository the run owns, never a shared one such as `~/.m2`, unless granted.
 
 Read an existing `.stepwitness/harness/` and any harness the project commits (such
 as `docs/verify/`) before writing. Replace each local entry the code or a newer run
 has superseded with the current one and keep the entries that still hold: the
 harness states how the system is verified now, while the proof runs keep its
 history. A committed harness is read-only here: record its drift and the local
-replacement, and change it only on the user's ask.
+replacement, and change it only on the user's ask. An entry, committed or local,
+whose script or evidence lies outside the repository and the workspace is drift
+and is labelled as the [verdict model](../SKILL.md#verdict-model) says.
 
 ## 2. Write `.stepwitness/harness/HARNESS.md`
 
@@ -74,22 +75,19 @@ directories, timestamps, trace IDs, the diagnosis that led to the recipe) stays 
 that run's record, linked from the entry's status.
 
 A script a harness command runs is part of the harness: keep it under
-`.stepwitness/harness/`. Putting it in the project's own tooling changes a tracked
-file and needs the user's authority. A command whose script exists only in a run
-directory is a blocker, recorded with where the script needs to live.
+`.stepwitness/harness/`, or in the project's tooling with a local-write grant. A
+script found anywhere else (a run directory, `/opt`) is copied there with its
+original path and hash and proved again; an unreadable one is a blocker.
 
 Status belongs to claims, not to sections. Every statement that something works,
 fails, or is required carries its own status: `verified YYYY-MM-DD` with the record
 of the run that observed it on that date, or `derived from source` with the file
 and line it rests on and, where one exists, the blocker that kept it from running.
-A run in this task verifies with today's date; an entry kept from the earlier
-harness keeps its date and record link while the recipe it describes is unchanged.
-A section heading may
-summarize the claims under it, but it never vouches for a sentence the run did not
-exercise, and prose outside any section still needs a status: a reader trusts the
-nearest label, so an unlabelled or broadly labelled sentence reads as checked.
-Requirements and failures read from configuration (a JVM flag, a version pin, a
-default value) are the claims most easily written as fact; they stay derived until a
+A run in this task verifies with today's date; a kept entry keeps its date and
+record while the recipe is unchanged and the [record still opens](../SKILL.md#verdict-model).
+A heading never vouches for a sentence the run did not exercise, and prose outside
+any section needs a status too: a reader trusts the nearest label. Requirements
+read from configuration (a JVM flag, a version pin, a default) stay derived until a
 run shows them.
 
 | Section | Content |
@@ -118,14 +116,13 @@ outcome when the product fails it and record the mismatch.
 
 ### Scenario checks in `.stepwitness/scenarios/`
 
-Executable checks that runs keep for stable business expectations live in
-`.stepwitness/scenarios/{feature}/`; a check the project already keeps is called
-where it is. `features/` describes how a feature is reached and judged;
-`scenarios/` holds the files that replay it. Each check calls the Drive recipe and
-the Evidence state read, takes its target and sample as arguments, and names the
-scenario IDs it asserts. If the project's test commands would still collect it,
-rename it under [RUN.md's authority rule](../run/RUN.md#execution-stage). The feature file lists its checks and their invocation.
-Harness mode writes no checks of its own; runs add them.
+Scenario checks are the templates the [artifact model](../SKILL.md#artifact-model)
+defines; a check the project already keeps is called where it is. `features/`
+describes how a feature is reached and judged; `scenarios/` holds the files that
+replay it. Each check calls the Drive recipe and the Evidence state read, names
+the scenario IDs it asserts and avoids collection as [RUN.md](../run/RUN.md#execution-stage)
+says. The feature file lists its checks and invocation; runs add checks, harness
+mode none.
 
 ## 4. Prove the harness
 
@@ -135,11 +132,11 @@ its promised outcome. Record each observed result or gap. Clean up and confirm t
 evidence survives. Prove the cheapest sufficient target and measure its cost.
 When investigating delays, separate build, startup to readiness and business execution.
 Unexercised targets stay `derived from source`.
-On a shared target, drive a read-only
-feature unless the user authorizes writes; authorized writes follow
-[business data and ownership](../run/STATEFUL-EXECUTION.md#business-data-and-ownership).
-Replay corrected instructions. Save the commands and output in
-`.stepwitness/runs/{feature}/{yyyymmdd-hhmm}/`; the harness points to them.
+On a shared target, drive a read-only feature unless writes are
+[granted](../run/STATEFUL-EXECUTION.md#business-data-and-ownership).
+Replay corrected instructions. Save the commands and output in a run directory
+the [artifact model](../SKILL.md#artifact-model) names, a launch that failed
+before any feature included; the harness points to them.
 
 A rejection path that ran is `verified` for that path and leaves the end state
 `derived from source`. A feature left undriven names
@@ -151,6 +148,7 @@ could not run says so in its first line, with the blocker.
 ## 5. Deliver
 
 Deliver the harness files, the proof run's result, which claims are `verified` and
-which `derived from source`, and each blocker with what would lift it.
+which `derived from source`, each blocker with what would lift it, and where the
+harness is backed up, or that it exists only on this machine.
 Name the conditions that call for harness mode again: a changed surface, startup,
 or dependency.

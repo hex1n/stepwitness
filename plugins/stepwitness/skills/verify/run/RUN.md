@@ -1,36 +1,27 @@
 # Execution stage
 
 Run the selected scenarios, establish their verdicts, and leave enough evidence to
-understand and repeat them. Prefer the project's existing harness or adapter. Product
-fixes require their own authorization. Record defects in local issue files linked
-from the report; this workflow never creates issues on a remote tracker.
+understand and repeat them. Prefer the project's existing harness or adapter. Record
+defects in local issue files linked from the report, never on a remote tracker.
 
 For a stable business expectation or defect reproduction, reuse the project's check
-or keep the smallest executable assertion in `.stepwitness/scenarios/{feature}/`
-in the [local workspace](../SKILL.md#local-workspace). Use that entry for the initial verification.
-Keep the invocation discoverable in the project. Supply the target and sample through
-arguments or project fixtures so the same scenario IDs accept new valid samples without
-editing the check. Take sample-specific expectations from that independent input.
-A known defect fails its assertion while independent IDs still run.
+or keep the smallest executable assertion as a scenario check, the template the
+[artifact model](../SKILL.md#artifact-model) defines. Use that entry for the initial
+verification and keep its invocation discoverable. Take sample-specific expectations
+from the sample input, never from the check. A known defect fails its assertion
+while independent IDs still run.
 For current-state lookups, manual-only steps, or an explicit one-time or no-script
 request, record the command or steps and observation.
 On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
 as restart on the target that owns them.
 
-A check kept in the workspace stays on this machine and needs no separate grant;
-the report lists each file written and its invocation. As a backstop, confirm the
-project's existing test commands do not collect it: the runner's defaults, its
-configuration, or a listing such as `pytest --collect-only` or `jest --listTests`.
-Most runners skip dot directories (a bare `node --test` does), so rename only a
-check one would still collect. Adding to the project's suites, whether by
-collection, its source test trees or its CI configuration, committing code and
-fixing products each require the corresponding authority.
-
-Use the user's requested language, otherwise the plan's language, then the prior
-report's, then the user's prompt. Localize headings and prose; preserve IDs, commands,
-status tokens, and raw evidence. Delegation-message language does not change the
-intended audience.
+The report lists each check written and its invocation. Confirm the project's test
+commands do not collect it (runner defaults, configuration, or a listing such as
+`pytest --collect-only` or `jest --listTests`); most runners skip dot directories, a
+bare `node --test` included. Rename only a check one would still collect: collection
+adds it to the project's suites, a local write that needs a grant under the
+[permission model](../SKILL.md#permission-model).
 
 ## 1. Select and pin the run
 
@@ -38,7 +29,7 @@ Read the upstream plan or report and the latest user constraints before touching
 system. A selected scenario with a compatible runner uses that runner on the
 chosen target; where its entry or outcome differs from the plan, record a
 plan gap before the run. Resolve an `execution-anchors/v1` plan's fields and variants with
-[scenario-tree inheritance](#scenario-tree-inheritance) below. For a continuation,
+[scenario-tree inheritance](../plan/PLAN-FORMAT.md#scenario-tree-inheritance), older localized labels included. For a continuation,
 read [CONTINUE.md](CONTINUE.md).
 
 Honor explicitly named IDs or a request for the full plan. Otherwise, for a
@@ -46,83 +37,64 @@ quick regression of a change, [choose the main outcome and changed edge](../SKIL
 from the plan, record their IDs and mark other cases unrun. For other requests, select the plan's obligations at the
 requested execution boundary, begin with the first slice it names, and continue
 ready scenarios by priority when the plan states one, otherwise in tree order. The
-first slice sets execution order; it is not the whole request's
-completion boundary. Keep unavailable in-scope obligations visible as gaps.
-Record selected IDs and exclusions before execution. Lower-layer test mappings,
-operation-map rows, and unimplemented follow-ups are coverage context, not extra
-E2E scenario nodes. Selecting
-a subset preserves its shared prerequisites and safety gates.
+first slice sets execution order, not the completion boundary; keep unavailable
+in-scope obligations visible as gaps. Record selected IDs and exclusions before
+execution. Lower-layer mappings, operation-map rows and follow-ups are coverage
+context, not E2E nodes. A subset keeps its shared prerequisites and safety gates.
 
-Select by the plan's scenario and variant IDs. Establish each selected ID's
-Capabilities before finalizing selection.
-If the plan lacks that anchor, derive the capabilities from its preconditions,
-observations, and footprint.
-Hold an ID that carries a plan `NEEDS-DECISION` or `BLOCKED` item or needs a missing
-capability, and every ID whose path runs through it, before running its trigger; a
-base scenario and sibling variants whose own paths are complete stay selected. A
-held ID the user selected is recorded `blocked` with no trigger run; otherwise it
-is listed with the exclusions and what it is missing.
+Select by the plan's scenario and variant IDs, establishing each one's
+Capabilities first (derived from its preconditions, observations and footprint
+when the plan lacks that anchor). Hold an ID that carries a plan `BLOCKED` item or needs a missing capability or
+permission, and every ID whose path runs through it, before running its trigger; a
+base scenario and sibling variants whose own paths are complete stay selected. An
+expectation's source never holds an ID. A held ID inside the selection (a request
+for the whole plan selects every ID) is recorded `blocked` with no trigger run;
+otherwise it is listed with the exclusions and what it is missing.
 If the reachable evidence establishes only part of an expectation, narrow the
 claim to that part and keep the rest as a gap. A narrowed claim does not pass
 the whole scenario.
 
-Resolve each selected scenario's starting inputs/state, legitimate trigger, final
-observation/completion predicate, expected result and authority, and resources it
-reads or changes. `execution-anchors/v1` plans supply these as Preconditions, Actions,
-Observes, State Footprint, and Capabilities plus verdict facts: the trigger comes
-from Actions, probe and wait from Observes, inputs and dependencies from
-Preconditions, ownership and lifecycle from State Footprint. Mark derived mechanics
-in the report. Missing business authority or a missing or contradictory marked
-anchor is a plan gap, never repaired silently from current code; missing live
-commands, credentials, probes, or fixtures is an execution blocker. Derive
-mechanics from available sources before asking for facts; keep unresolved facts
-explicit.
+Resolve each selected scenario's starting state, trigger, completion predicate,
+expected result with its source, and the resources it reads or changes.
+`execution-anchors/v1` plans supply them as Preconditions (inputs, dependencies),
+Actions (trigger), Observes (probe, wait), State Footprint (ownership, lifecycle)
+and Capabilities. Derive missing mechanics from available sources before asking, and
+mark them in the report. A missing or contradictory anchor is a plan gap, never
+silently repaired from current code; missing live commands, credentials, probes or
+fixtures is an execution blocker.
 
-For a planned page journey, use [BROWSER-FLOWS.md](BROWSER-FLOWS.md) to check the actual entry.
-An entry named in a plan is proposed mechanics, not proof of the caller's route.
-For a user journey, establish how that actor and starting state reach the selected
-entry from caller or dispatch evidence. When several entries reach shared business
-logic, compare the prerequisites they enforce before that common path; tracing only
-downstream effects cannot establish their equivalence. An unresolved caller mapping
-leaves the journey unverified; a scoped lower-layer run can still establish its own
-results. Choose an oracle that proves the requested property: matching stored values
-does not establish the caller's response contract. For migration equivalence, compare
-old and new observations at that boundary, or use an independently specified contract.
+For a planned page journey, check the actual entry with
+[BROWSER-FLOWS.md](BROWSER-FLOWS.md): a plan's entry is proposed mechanics.
+Establish from caller or dispatch evidence how the actor and starting state reach
+it; where several entries reach shared logic, compare the prerequisites each
+enforces before the common path, since downstream effects cannot show equivalence.
+An unresolved caller mapping leaves the journey `blocked`; a scoped lower-layer run
+still establishes its own results. Choose an oracle that proves the requested
+property: matching stored values does not establish the caller's response contract.
+For migration equivalence, compare old and new observations at that boundary, or use
+an independently specified contract.
 
-**Preserve expected-result authority.** Pin approved expectations and completion
-predicates to their source/revision. Code changes can refresh stale locators and
-commands, never approve their own changed behavior. Change an expectation only from
-a new approved authority or explicit user override; record old/new values, source,
-and affected scenarios. If code is the designated contract, use its approved revision.
-Unknown authority permits characterization, not a business-correctness pass.
+**Preserve each expectation's source** under the [verdict model](../SKILL.md#verdict-model).
+Pin expectations and completion predicates to their source and revision. Code
+changes can refresh stale locators and commands, never approve their own changed
+behavior. Change an expectation only from a new approved source or explicit user
+override; record old/new values, source, and affected scenarios. If code is the
+designated contract, its approved revision is `specified`.
 
 Pin the upstream artifact, and each inventory file it names, by path and content
 hash in the report's run context. Retain the consumed expectations in each
 scenario's record in the report; the hash stands for the rest of the plan. Create
-a fresh run directory under the user's output path, or use
-`.stepwitness/runs/{feature}/{yyyymmdd-hhmm}/` by default, with an optional short
-`-{slug}` after the timestamp; if it exists, choose the next free `-2`, `-3`
-suffix. Keep historical runs immutable.
+a fresh run directory under the user's output path or as the
+[artifact model](../SKILL.md#artifact-model) names it, under its ignore rules.
 
-Record these facts as work proceeds in
-`{yyyymmdd}-{feature}-e2e-test-report.md` inside the run directory, in the format
-[REPORTING.md](REPORTING.md) names.
-
-### Keep run output out of git
-
-Create the run directory under the [local workspace](../SKILL.md#local-workspace) ignore rule, including its
-check for an output path in another repository.
-
-### Scenario-tree inheritance
-
-Resolve formal plan fields and variants using the [shared format](../plan/PLAN-FORMAT.md#scenario-tree-inheritance), including the older localized labels.
+Record these facts as work proceeds in its report, as [REPORTING.md](REPORTING.md) says.
 
 ## 2. Resolve the execution context
 
 Use the project harness (`.stepwitness/harness/HARNESS.md`, plus any committed one the project keeps) or [write it first](../harness/AUTHORING.md)
 if missing. Confirm the local or test target through effective configuration and
-connectivity. Within the requested scope, choose the cheapest target where decisive dependencies are real.
-Restricted staging or production requires explicit instructions. Record the
+connectivity. Within the requested scope, choose the cheapest target where decisive
+dependencies are real, at the levels the [permission model](../SKILL.md#permission-model) allows. Record the
 entry, harness and runtime identity. For a named release, establish its identity
 from the deployed version or distinguishing behavior. If unknown, report the observed outcome and release gap.
 
@@ -146,37 +118,32 @@ drive the assembled application.
 
 When a run first uses a target or caller entry missing from the project harness,
 add the proven connection or launch, actor/identity, drive and state-read recipes
-to `.stepwitness/harness/HARNESS.md` and link this run's evidence. Extend an existing
-target for a new surface; preserve other entries and refer to existing tools.
-Record reusable commands with parameters for ports, fixtures and operations;
-keep secrets and per-run values out of the recipe. For a shared service, describe
-how to connect. For a local target you build, use project configuration, keep
-needed scripts in the local harness and reuse one start for the scenarios it serves.
-If an existing entry contradicts the observation, preserve it and report the
+to `.stepwitness/harness/HARNESS.md` as [AUTHORING.md](../harness/AUTHORING.md#2-write-stepwitnessharnessharnessmd)
+writes them, linking this run's evidence; extend an existing target for a new
+surface and preserve other entries. If an existing entry contradicts the observation, preserve it and report the
 drift for an explicit harness refresh. Only exercised claims earn verification.
 
 ## 3. Execute, observe, and classify
 
-Judge the completed contractual outcome. A synchronous query/calculation can finish
-in its full response. Compare it with an independently computed approved expectation;
-the response cannot supply its own expected value. For persistent writes, read the
-required committed state before cleanup; for async effects, observe the completion
-predicate. Acceptance alone cannot prove those outcomes. A rejection promising
-unchanged state also requires that invariant checked by a before/after or other
-independent probe, even when the error response is correct. When asked whether an action writes, report the observed effect. Treat a write as a
-failure only when it violates an established expectation. For absence claims, retain
-the probe, its reach and its result. Equal fields before and after establish equality
-at those observations. Statement tracing can detect same-value writes. Exercise a risky read
-with populated results on an authorized target and hold it on a read-only target.
-Established read-only paths need no extra datastore probe unless requested.
-For a claim about which records changed or matched, use the
+Judge the completed contractual outcome against an independent expectation or a
+recorded baseline: a synchronous query or calculation by its full response, a
+persistent write by its committed state read before cleanup, an async effect by its
+completion predicate; acceptance alone proves none of these. A rejection promising
+unchanged state needs that invariant checked by a before/after or other independent
+probe, even when the error response is correct. Asked whether an action writes,
+report the observed effect; a write fails only against an established expectation.
+For absence claims retain the probe, its reach and its result; equal fields before
+and after establish equality at those observations, and statement tracing detects
+same-value writes. Exercise a risky read with populated results on an authorized
+target and hold it on a read-only one. Established read-only paths need no extra
+datastore probe unless requested. For which records changed or matched, use the
 [selection scope check](STATEFUL-EXECUTION.md#selection-scope).
 
 For each executed scenario retain, together:
 
 - exact trigger/probe commands or adapter invocations and concrete inputs;
 - raw output, inline or in a linked attachment, with relevant entity/correlation IDs;
-- expected versus actual, the governing authority or independent derivation, and the
+- expected versus actual, the expectation's source or independent derivation, and the
   observed assertion result. Persistent-state proof includes the pre-cleanup read and
   output; response-only proof includes the independent calculation/reference context.
 
@@ -192,24 +159,13 @@ observed mismatch; redact secrets while preserving usable reproduction identifie
 A batch command/output may serve several scenarios when each assertion points to its
 own slice. A child exit code alone is not proof of all its scenario outcomes.
 
-| Status | Meaning |
-|---|---|
-| `passed` | The established expected outcome and required evidence are satisfied. |
-| `failed` | Valid observation proves a violation of an established expectation. |
-| `blocked` | A required starting condition, capability, authority, or completion observation prevents a verdict; say whether a trigger occurred. |
-| `skipped` | A selected scenario deliberately not executed, with a reason. |
-| `unverified` | Execution occurred but retained evidence or a valid oracle is insufficient. Never use for an unexecuted case. |
-
-Each selected ID has its own record and status: a base scenario's covers its own
-Expected Results, and each variant is judged separately. A status aggregates its
-ID's Expected Results one by one: `passed` needs every
-result satisfied with its own evidence; one violated result makes the scenario
-`failed`; one result lacking a valid observation or oracle caps it at `unverified`.
-An expectation corrected under §1 is judged by its corrected value.
-
-Name the oracle `specified` (approved expected value), `derived` (independent
-reference, invariant, differential, or metamorphic calculation), or `implicit`
-(only no-crash/no-error). An implicit or circular oracle is at most `unverified`.
+Each selected ID gets its own execution result and expectation source from the
+[verdict model](../SKILL.md#verdict-model): a base scenario's covers its own Expected
+Results, and each variant is judged separately. The result aggregates the ID's
+Expected Results one by one: `passed` needs every result satisfied with its own
+evidence; one violated result makes it `failed`; one result the evidence cannot
+decide makes it `blocked` with the trigger recorded. A pass takes the weakest
+source among its results, a failure the strongest violated one's. An expectation corrected under §1 is judged by its corrected value.
 
 ### Migration comparisons
 
@@ -221,10 +177,10 @@ equivalence assertion passes; report that fault as a linked [issue](ISSUES.md)
 and [count qualifying passes](REPORTING.md#conclusion-and-counts). Judge any
 separate requirement for working behavior on its own evidence. A material
 difference fails equivalence, even with identical HTTP statuses. An unavailable
-reference leaves comparison blocked or unverified according to the evidence;
+reference leaves comparison `blocked`;
 two failed probes alone cannot establish agreement.
 
-Classify deficits as `product`, `plan`, `environment`, `tooling`, or `unknown` and
+Classify deficits as `product`, `plan`, `environment`, `tooling`, `permission`, or `unknown` and
 retain their actionable cause once. A process failure or inaccessible dependency is
 not automatically a product defect. Retry an intermittent result at most once for
 diagnosis, preserving both outcomes; later success never erases the first failure.
