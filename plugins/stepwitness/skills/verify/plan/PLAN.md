@@ -135,7 +135,7 @@ evidence or capability, and `OUT-OF-SCOPE` for a stated exclusion. `ASSUMED` req
 an explicitly accepted temporary premise and the accepting owner. Keep unresolved
 items and missing lower-layer tests visible without inflating the E2E tree.
 
-Save Markdown as `.scratch/{feature}/e2e/{yyyymmdd}-{feature}-e2e-test-plan.md` unless the
+Save Markdown as `.stepwitness/plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` unless the
 user specifies a path, and link it in the reply. Planning alone authorizes neither
 test execution nor test-code changes.
 

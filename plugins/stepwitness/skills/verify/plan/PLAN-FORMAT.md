@@ -24,7 +24,7 @@ execution stage resolves live targets, credentials, commands, safety wait bounds
 owner markers, and cleanup implementations. Keep a known project command when it
 is the stable entry interface.
 
-When the repository keeps a harness (`docs/verify/HARNESS.md`), cite it for the
+When a harness exists (`.stepwitness/harness/HARNESS.md` or one the project commits), cite it for the
 entry address, authentication, and identity mapping. State in the plan only the
 mechanics the harness lacks or this plan overrides. Mark these for the run that
 first [verifies the entry](../run/RUN.md#new-targets-and-entries).

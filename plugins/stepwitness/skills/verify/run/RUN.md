@@ -6,8 +6,8 @@ fixes require their own authorization. Record defects in local issue files linke
 from the report; this workflow never creates issues on a remote tracker.
 
 For a stable business expectation or defect reproduction, reuse the project's check
-or keep the smallest executable assertion in its established location (default
-`docs/verify/scenarios/{feature}/`). Use that entry for the initial verification.
+or keep the smallest executable assertion in `.stepwitness/scenarios/{feature}/`
+in the [local workspace](../SKILL.md#local-workspace). Use that entry for the initial verification.
 Keep the invocation discoverable in the project. Supply the target and sample through
 arguments or project fixtures so the same scenario IDs accept new valid samples without
 editing the check. Take sample-specific expectations from that independent input.
@@ -16,8 +16,16 @@ For current-state lookups, manual-only steps, or an explicit one-time or no-scri
 request, record the command or steps and observation.
 On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
-as restart on the target that owns them. Adding tests to project suites,
-committing code and fixing products each require the corresponding authority.
+as restart on the target that owns them.
+
+A check kept in the workspace stays on this machine and needs no separate grant;
+the report lists each file written and its invocation. As a backstop, confirm the
+project's existing test commands do not collect it: the runner's defaults, its
+configuration, or a listing such as `pytest --collect-only` or `jest --listTests`.
+Most runners skip dot directories (a bare `node --test` does), so rename only a
+check one would still collect. Adding to the project's suites, whether by
+collection, its source test trees or its CI configuration, committing code and
+fixing products each require the corresponding authority.
 
 Use the user's requested language, otherwise the plan's language, then the prior
 report's, then the user's prompt. Localize headings and prose; preserve IDs, commands,
@@ -92,7 +100,7 @@ Pin the upstream artifact, and each inventory file it names, by path and content
 hash in the report's run context. Retain the consumed expectations in each
 scenario's record in the report; the hash stands for the rest of the plan. Create
 a fresh run directory under the user's output path, or use
-`.scratch/{feature}/e2e/runs/{yyyymmdd-hhmm}/` by default, with an optional short
+`.stepwitness/runs/{feature}/{yyyymmdd-hhmm}/` by default, with an optional short
 `-{slug}` after the timestamp; if it exists, choose the next free `-2`, `-3`
 suffix. Keep historical runs immutable.
 
@@ -100,13 +108,18 @@ Record these facts as work proceeds in
 `{yyyymmdd}-{feature}-e2e-test-report.md` inside the run directory, in the format
 [REPORTING.md](REPORTING.md) names.
 
+### Keep run output out of git
+
+Create the run directory under the [local workspace](../SKILL.md#local-workspace) ignore rule, including its
+check for an output path in another repository.
+
 ### Scenario-tree inheritance
 
 Resolve formal plan fields and variants using the [shared format](../plan/PLAN-FORMAT.md#scenario-tree-inheritance), including the older localized labels.
 
 ## 2. Resolve the execution context
 
-Use the project harness (`docs/verify/HARNESS.md`) or [write it first](../harness/AUTHORING.md)
+Use the project harness (`.stepwitness/harness/HARNESS.md`, plus any committed one the project keeps) or [write it first](../harness/AUTHORING.md)
 if missing. Confirm the local or test target through effective configuration and
 connectivity. Within the requested scope, choose the cheapest target where decisive dependencies are real.
 Restricted staging or production requires explicit instructions. Record the
@@ -133,12 +146,12 @@ drive the assembled application.
 
 When a run first uses a target or caller entry missing from the project harness,
 add the proven connection or launch, actor/identity, drive and state-read recipes
-to `docs/verify/HARNESS.md` and link this run's evidence. Extend an existing
+to `.stepwitness/harness/HARNESS.md` and link this run's evidence. Extend an existing
 target for a new surface; preserve other entries and refer to existing tools.
 Record reusable commands with parameters for ports, fixtures and operations;
 keep secrets and per-run values out of the recipe. For a shared service, describe
 how to connect. For a local target you build, use project configuration, keep
-needed scripts with the project and reuse one start for the scenarios it serves.
+needed scripts in the local harness and reuse one start for the scenarios it serves.
 If an existing entry contradicts the observation, preserve it and report the
 drift for an explicit harness refresh. Only exercised claims earn verification.
 
