@@ -4,7 +4,8 @@
 - every manifest and marketplace file is valid JSON with its required fields
 - the Claude Code and Codex plugin.json agree on name and version (semver)
 - marketplace sources point at the plugin directory, which holds both manifests
-- the Codex "skills" path exists and each SKILL.md has name and description
+- the Codex "skills" path exists; each SKILL.md has a name matching its
+  directory and a non-empty description of at most 500 characters
 - no generated workspace (.stepwitness/, .scratch/) is tracked
 """
 import json
@@ -89,6 +90,27 @@ for rel in (cc_rel, cx_rel):
             err(f"{rel}: plugins[{i}] name {entry.get('name')!r} differs from plugin.json {claude.get('name')!r}")
 
 # Skill front matter
+DESCRIPTION_MAX = 500  # Codex caps a skill description at 500 characters; Claude Code allows 1024
+
+
+def skill_description(front):
+    """Return the description as one string (plain, quoted, or > / | block), or None."""
+    m = re.search(r"^description:[ \t]*(.*)$", front, re.M)
+    if not m:
+        return None
+    head = m.group(1).strip()
+    if head and head[0] in ">|":
+        lines = []
+        for line in front[m.end():].split("\n")[1:]:
+            if line.strip() and not line[:1].isspace():
+                break
+            lines.append(line.strip())
+        joiner = " " if head[0] == ">" else "\n"
+        return joiner.join(l for l in lines if l).strip()
+    return head.strip("'\"").strip()
+
+
+descriptions = []
 skill_root = PLUGIN / (codex.get("skills", "skills") if codex else "skills")
 skill_files = sorted(skill_root.glob("*/SKILL.md"))
 if not skill_files:
@@ -106,13 +128,15 @@ for path in skill_files:
         err(f"{rel}: front matter has no name")
     elif name.group(1).strip() != path.parent.name:
         err(f"{rel}: name {name.group(1).strip()!r} differs from its directory {path.parent.name!r}")
-    desc = re.search(r"^description:\s*(.*)$", front, re.M)
-    if not desc:
+    desc = skill_description(front)
+    if desc is None:
         err(f"{rel}: front matter has no description")
-    elif desc.group(1).strip() in ("", ">", "|", ">-", "|-"):
-        body = front[desc.end():]
-        if not re.match(r"\n[ \t]+\S", body):
-            err(f"{rel}: description is empty")
+    elif not desc:
+        err(f"{rel}: description is empty")
+    elif len(desc) > DESCRIPTION_MAX:
+        err(f"{rel}: description is {len(desc)} characters, over {DESCRIPTION_MAX}")
+    else:
+        descriptions.append((rel, len(desc)))
 
 # Generated workspaces must never be tracked
 tracked = subprocess.check_output(
@@ -125,5 +149,6 @@ for rel in tracked:
 for e in errors:
     print(f"::error::{e}" if "GITHUB_ACTIONS" in os.environ else e)
 version = claude.get("version") if claude else "?"
-print(f"manifests: version {version}, {len(skill_files)} skill(s), {len(errors)} problem(s)")
+sizes = ", ".join(f"{r.parent.name} description {n} chars" for r, n in descriptions)
+print(f"manifests: version {version}, {len(skill_files)} skill(s) ({sizes}), {len(errors)} problem(s)")
 sys.exit(1 if errors else 0)
