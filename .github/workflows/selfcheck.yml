@@ -23,3 +23,7 @@ jobs:
         run: python3 ci/check_manifests.py
       - name: Ignore-rule regression
         run: bash ci/check_ignore_rules.sh
+      - name: Rule terminology
+        run: python3 ci/check_terms.py
+      - name: Rule terminology regression
+        run: python3 ci/test_check_terms.py

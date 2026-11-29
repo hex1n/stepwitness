@@ -1,0 +1,12 @@
+# Known residue in the rule documents, reported by ci/check_terms.py as warnings.
+# One finding per line: rule<TAB>path<TAB>the stripped source line, exactly.
+# These wait on a fix in the document itself. When a line is fixed, its entry
+# no longer matches and the check fails until the entry is deleted here.
+# Never add an entry to make a new finding pass; fix the document or the check.
+#
+# README.md restates the artifact model as its own table (paths, contents,
+# lifetimes, run-directory naming) instead of linking it.
+redefines-artifact	README.md	| `harness/` | 项目的启动、连接、操作和回读方法（`HARNESS.md`），以及各功能说明（`features/`） | 长期 |
+redefines-artifact	README.md	| `scenarios/<feature>/` | 可复跑用例，目标和样本都是参数 | 长期 |
+redefines-artifact	README.md	| `plans/<feature>/` | 验收计划 | 长期 |
+redefines-artifact	README.md	| `runs/<feature>/<yyyymmdd-hhmm>/` | 每次运行的报告、日志和样本，时间取本机时间，报告开头记时区偏移 | 一次性，可随时删 |
