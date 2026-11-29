@@ -6,10 +6,8 @@ fixes require their own authorization. Record defects in local issue files linke
 from the report; this workflow never creates issues on a remote tracker.
 
 For a stable business expectation or defect reproduction, reuse the project's check
-or keep the smallest executable assertion in its established location (default
-`docs/verify/scenarios/{feature}/`, the harness's
-[scenario directory](../harness/AUTHORING.md#scenario-checks-in-docsverifyscenarios)).
-Use that entry for the initial verification.
+or keep the smallest executable assertion in `.stepwitness/scenarios/{feature}/`
+in the [local workspace](../SKILL.md#local-workspace). Use that entry for the initial verification.
 Keep the invocation discoverable in the project. Supply the target and sample through
 arguments or project fixtures so the same scenario IDs accept new valid samples without
 editing the check. Take sample-specific expectations from that independent input.
@@ -20,17 +18,14 @@ On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
 as restart on the target that owns them.
 
-Name and place a kept check so the project's existing test commands do not
-collect it. Read their collection rules before writing: the runner's defaults (a
-bare `node --test`, for example, collects `*.test.mjs`, `*_test.js` and files under
-a `test/` directory anywhere outside `node_modules`), its configuration, or a
-listing such as `pytest --collect-only` or `jest --listTests`. A check outside every
-collection is part of the requested verification and needs no separate grant; it
-stays an uncommitted working-tree change, and the report lists each file written
-and its invocation. A check those commands would collect joins the project's
-suite. Adding to a suite, whether by collection, its source test trees or its CI
-configuration, committing code and fixing products each require the corresponding
-authority.
+A check kept in the workspace stays on this machine and needs no separate grant;
+the report lists each file written and its invocation. As a backstop, confirm the
+project's existing test commands do not collect it: the runner's defaults, its
+configuration, or a listing such as `pytest --collect-only` or `jest --listTests`.
+Most runners skip dot directories (a bare `node --test` does), so rename only a
+check one would still collect. Adding to the project's suites, whether by
+collection, its source test trees or its CI configuration, committing code and
+fixing products each require the corresponding authority.
 
 Use the user's requested language, otherwise the plan's language, then the prior
 report's, then the user's prompt. Localize headings and prose; preserve IDs, commands,
@@ -105,7 +100,7 @@ Pin the upstream artifact, and each inventory file it names, by path and content
 hash in the report's run context. Retain the consumed expectations in each
 scenario's record in the report; the hash stands for the rest of the plan. Create
 a fresh run directory under the user's output path, or use
-`.scratch/{feature}/e2e/runs/{yyyymmdd-hhmm}/` by default, with an optional short
+`.stepwitness/runs/{feature}/{yyyymmdd-hhmm}/` by default, with an optional short
 `-{slug}` after the timestamp; if it exists, choose the next free `-2`, `-3`
 suffix. Keep historical runs immutable.
 
@@ -115,22 +110,8 @@ Record these facts as work proceeds in
 
 ### Keep run output out of git
 
-Reports and attachments carry environment addresses, record identifiers and raw
-output that do not belong in any repository's history. Judge by the work tree that
-holds the run directory, not by the project under test: an output path can sit in
-another repository. Create the directory, then run
-`git -C <run-dir> rev-parse --is-inside-work-tree`. Inside any work tree, make the
-directory's first file a `.gitignore` containing `*`. It is the deepest ignore file
-on the path, so a parent rule that re-includes the directory or the report cannot
-override it, and that repository's own ignore files and the rest of the output root
-stay untouched. After writing the report, run
-`git -C <run-dir> check-ignore -q <file>` on the report and each attachment, so the
-check runs in the repository that holds them. A file still not ignored is a blocker
-the report and the reply name; never call that output safe. Output outside every
-work tree needs no check.
-
-Skip the ignore file only when the user says the repository holding the output is
-meant to keep reports. Record that instruction and the repository in the report.
+Create the run directory under the [local workspace](../SKILL.md#local-workspace) ignore rule, including its
+check for an output path in another repository.
 
 ### Scenario-tree inheritance
 
@@ -138,7 +119,7 @@ Resolve formal plan fields and variants using the [shared format](../plan/PLAN-F
 
 ## 2. Resolve the execution context
 
-Use the project harness (`docs/verify/HARNESS.md`) or [write it first](../harness/AUTHORING.md)
+Use the project harness (`.stepwitness/harness/HARNESS.md`, plus any committed one the project keeps) or [write it first](../harness/AUTHORING.md)
 if missing. Confirm the local or test target through effective configuration and
 connectivity. Within the requested scope, choose the cheapest target where decisive dependencies are real.
 Restricted staging or production requires explicit instructions. Record the
@@ -165,12 +146,12 @@ drive the assembled application.
 
 When a run first uses a target or caller entry missing from the project harness,
 add the proven connection or launch, actor/identity, drive and state-read recipes
-to `docs/verify/HARNESS.md` and link this run's evidence. Extend an existing
+to `.stepwitness/harness/HARNESS.md` and link this run's evidence. Extend an existing
 target for a new surface; preserve other entries and refer to existing tools.
 Record reusable commands with parameters for ports, fixtures and operations;
 keep secrets and per-run values out of the recipe. For a shared service, describe
 how to connect. For a local target you build, use project configuration, keep
-needed scripts with the project and reuse one start for the scenarios it serves.
+needed scripts in the local harness and reuse one start for the scenarios it serves.
 If an existing entry contradicts the observation, preserve it and report the
 drift for an explicit harness refresh. Only exercised claims earn verification.
 

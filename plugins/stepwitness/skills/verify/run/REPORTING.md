@@ -44,7 +44,7 @@ apply.
 | Evidence and findings | Per-scenario proof from `RUN.md`, raw output or its attachment unless `RUN.md` lets the rerun command stand in, and each root cause once with affected IDs, disposition, and next step. Shared command output is retained once and referenced by assertion. |
 | Continuation and state | Exact rerun command or recorded adapter sequence, next actionable work, and actual cleanup/retention state. A read-only run can state that no business data changed; writes name owner, retained IDs/TTL, recovery/cleanup invocation, and observed cleanup receipt. |
 
-Link artifacts inside this feature's `e2e/` tree. Cite outside artifacts as path
+Link artifacts inside the [local workspace](../SKILL.md#local-workspace). Cite outside artifacts as path
 text, including the recorded hash when consumed.
 
 A verdict row should explain the expected/actual difference without joining multiple

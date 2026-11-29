@@ -21,6 +21,42 @@ Otherwise infer the mode from the request. State the mode and starting point.
 - **Harness** — write or refresh the project's verification recipes and prove them using [AUTHORING.md](harness/AUTHORING.md).
 - **Run** — verify the requested outcome or continue an earlier run, as below.
 
+## Local workspace
+
+Everything this skill creates in a project stays on this machine, out of the
+project's Git, in `.stepwitness/` at the repository root:
+
+| Path | Holds |
+|---|---|
+| `.stepwitness/.gitignore` | One line, `*`, written when the directory is created. |
+| `harness/HARNESS.md`, `harness/features/` | The verification recipes harness mode writes. |
+| `scenarios/{feature}/` | Replayable checks, kept by feature across sessions. |
+| `plans/{feature}/` | Plans, `{yyyymmdd}-{feature}-e2e-test-plan.md`. |
+| `runs/{feature}/{yyyymmdd-hhmm}/` | One run each: report, screenshots, logs, samples. |
+
+The ignore file inside `.stepwitness/` is the deepest one on its path, so a parent
+rule that re-includes the directory cannot override it, and the project's own
+ignore files stay untouched. After creating or extending the workspace, run
+`git add --dry-run -A -- .stepwitness` from the repository root; any path it would
+add is a blocker the report and the reply name.
+
+Reuse a check or recipe the project already keeps, including a committed harness
+such as `docs/verify/`: read it as project fact and record new or corrected recipes
+in the local harness. Changing a tracked project file, adding to its test suites
+and committing each need the user's authority. Plans and reports from earlier
+versions under `.scratch/{feature}/e2e/` stay readable at their paths.
+
+A user-requested output path outside `.stepwitness/` follows the same rule by the
+work tree that holds it, which can be another repository: when
+`git -C <dir> rev-parse --is-inside-work-tree` succeeds, make the directory's first
+file a `.gitignore` containing `*`, and after writing check the report and each
+attachment with `git -C <dir> check-ignore -q <file>`. A file still not ignored is a
+blocker; never call that output safe. Output outside every work tree needs no check.
+
+Cleaning old runs deletes only inside `runs/`; scenarios, plans and the harness
+stay. `git clean -fdX` or `-fdx` removes the whole ignored workspace, local checks
+included; say so when the user asks how to clean the project.
+
 ## Choose the entry before choosing a script
 
 When asked to choose a workflow, select a project user journey and explain why.
@@ -39,7 +75,7 @@ Respect the user's permissions and data constraints through readbacks.
 
 A named plan or report takes precedence; report a missing named file. Otherwise
 resolve the feature from the request and conversation and use the newest applicable
-plan or report under `.scratch/{feature}/e2e/`. Check its outcome, entry and scope
+plan or report under `.stepwitness/plans/{feature}/` or `.stepwitness/runs/{feature}/`. Check its outcome, entry and scope
 before reuse. For an unspecified continuation, select the newest across features,
 name it and ask about a tie.
 
@@ -82,8 +118,8 @@ result, status and invocation or steps. Record findings using
 [ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
 
 Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
-`.scratch/{feature}/e2e/runs/{stamp}/` (or the requested location),
-[kept out of git](run/RUN.md#keep-run-output-out-of-git). Include the
+`.stepwitness/runs/{feature}/{stamp}/` (or the requested location, under the
+[same ignore rule](#local-workspace)). Include the
 source of the expectation, evidence, remaining work and any retained data.
 An observed mismatch fails; missing capability blocks; inadequate evidence
 after execution leaves the claim unverified. Link the report in the user's

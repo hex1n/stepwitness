@@ -3,8 +3,9 @@
 Write the project's verification harness: the files that let an agent reading the
 repository cold launch the system, judge whether a running instance is usable, drive
 it the way its users do, capture evidence, and clean up. The harness is project fact,
-kept under `docs/verify/` in the repository, and it is finished only after its own
-instructions have run once end to end.
+kept on this machine in `.stepwitness/harness/` (see the
+[local workspace](../SKILL.md#local-workspace)), and it is finished only after its
+own instructions have run once end to end.
 
 Use the repository's language for prose; keep commands, paths, selectors, and status
 tokens verbatim. Secrets never enter the harness: name the configuration file or
@@ -44,12 +45,14 @@ the repository, a local service answering for an external one) and each effect
 switched off for the run go into the target's row as behaviour it removes, so a run
 on it never passes for a run on the real thing.
 
-Read an existing `docs/verify/` before writing. Replace each entry the code or a
-newer run has superseded with the current one and keep the entries that still
-hold: the harness states how the system is verified now, while Git and the proof
-runs keep its history.
+Read an existing `.stepwitness/harness/` and any harness the project commits (such
+as `docs/verify/`) before writing. Replace each local entry the code or a newer run
+has superseded with the current one and keep the entries that still hold: the
+harness states how the system is verified now, while the proof runs keep its
+history. A committed harness is read-only here: record its drift and the local
+replacement, and change it only on the user's ask.
 
-## 2. Write `docs/verify/HARNESS.md`
+## 2. Write `.stepwitness/harness/HARNESS.md`
 
 A targets table, then five sections in this order, each giving a command or
 predicate an agent can execute as written. The table has one row per target,
@@ -71,9 +74,9 @@ directories, timestamps, trace IDs, the diagnosis that led to the recipe) stays 
 that run's record, linked from the entry's status.
 
 A script a harness command runs is part of the harness: keep it under
-`docs/verify/` or where the project keeps its tooling. A command whose script
-exists only in a task directory is a blocker, recorded with where the script
-needs to live.
+`.stepwitness/harness/`. Putting it in the project's own tooling changes a tracked
+file and needs the user's authority. A command whose script exists only in a run
+directory is a blocker, recorded with where the script needs to live.
 
 Status belongs to claims, not to sections. Every statement that something works,
 fails, or is required carries its own status: `verified YYYY-MM-DD` with the record
@@ -97,7 +100,7 @@ run shows them.
 | Evidence | What to capture for a claim on this surface and the command that produces each item: responses, state reads, logs, screenshots. The state read takes its query as a parameter and is the same call on every target; a target's row names the state a run cannot read there. Evidence lands in the task's evidence directory, not in the repository. |
 | Cleanup | What a run leaves behind and the command that removes only what the run created. Evidence survives cleanup. |
 
-## 3. Write `docs/verify/features/`
+## 3. Write `.stepwitness/harness/features/`
 
 `index.md` names each feature and its outcome. Seed it from the proof run, then add
 features as they are driven. When maintaining an existing map, use its in-scope
@@ -113,17 +116,15 @@ entries as the checklist. Each feature file covers the following points.
 Correct stale routes or controls after observing the replacement. Retain the approved
 outcome when the product fails it and record the mismatch.
 
-### Scenario checks in `docs/verify/scenarios/`
+### Scenario checks in `.stepwitness/scenarios/`
 
 Executable checks that runs keep for stable business expectations live in
-`docs/verify/scenarios/{feature}/`, unless the project already keeps them
-elsewhere. `features/` describes how a feature is reached and judged;
+`.stepwitness/scenarios/{feature}/`; a check the project already keeps is called
+where it is. `features/` describes how a feature is reached and judged;
 `scenarios/` holds the files that replay it. Each check calls the Drive recipe and
 the Evidence state read, takes its target and sample as arguments, and names the
-scenario IDs it asserts. Name it so the project's test commands do not collect it,
-for example `{scenario}.check.mjs` where `node --test` collects `*.test.mjs`; a check
-they would collect joins the suite under
-[RUN.md's authority rule](../run/RUN.md#execution-stage). The feature file lists its checks and their invocation.
+scenario IDs it asserts. If the project's test commands would still collect it,
+rename it under [RUN.md's authority rule](../run/RUN.md#execution-stage). The feature file lists its checks and their invocation.
 Harness mode writes no checks of its own; runs add them.
 
 ## 4. Prove the harness
@@ -138,8 +139,7 @@ On a shared target, drive a read-only
 feature unless the user authorizes writes; authorized writes follow
 [business data and ownership](../run/STATEFUL-EXECUTION.md#business-data-and-ownership).
 Replay corrected instructions. Save the commands and output in
-`.scratch/{feature}/e2e/runs/{yyyymmdd-hhmm}/`,
-[kept out of git](../run/RUN.md#keep-run-output-out-of-git); the harness points to them.
+`.stepwitness/runs/{feature}/{yyyymmdd-hhmm}/`; the harness points to them.
 
 A rejection path that ran is `verified` for that path and leaves the end state
 `derived from source`. A feature left undriven names
