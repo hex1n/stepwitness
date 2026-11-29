@@ -113,6 +113,16 @@ entries as the checklist. Each feature file covers the following points.
 Correct stale routes or controls after observing the replacement. Retain the approved
 outcome when the product fails it and record the mismatch.
 
+### Scenario checks in `docs/verify/scenarios/`
+
+Executable checks that runs keep for stable business expectations live in
+`docs/verify/scenarios/{feature}/`, unless the project already keeps them
+elsewhere. `features/` describes how a feature is reached and judged;
+`scenarios/` holds the files that replay it. Each check calls the Drive recipe and
+the Evidence state read, takes its target and sample as arguments, and names the
+scenario IDs it asserts. The feature file lists its checks and their invocation.
+Harness mode writes no checks of its own; runs add them.
+
 ## 4. Prove the harness
 
 From a fresh shell, launch or connect, run Doctor and drive one feature for initial
@@ -125,7 +135,8 @@ On a shared target, drive a read-only
 feature unless the user authorizes writes; authorized writes follow
 [business data and ownership](../run/STATEFUL-EXECUTION.md#business-data-and-ownership).
 Replay corrected instructions. Save the commands and output in
-`.scratch/{feature}/e2e/runs/{yyyymmdd-hhmm}/`; the harness points to them.
+`.scratch/{feature}/e2e/runs/{yyyymmdd-hhmm}/`,
+[kept out of git](../run/RUN.md#keep-run-output-out-of-git); the harness points to them.
 
 A rejection path that ran is `verified` for that path and leaves the end state
 `derived from source`. A feature left undriven names

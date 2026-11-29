@@ -7,7 +7,9 @@ from the report; this workflow never creates issues on a remote tracker.
 
 For a stable business expectation or defect reproduction, reuse the project's check
 or keep the smallest executable assertion in its established location (default
-`docs/verify/scenarios/{feature}/`). Use that entry for the initial verification.
+`docs/verify/scenarios/{feature}/`, the harness's
+[scenario directory](../harness/AUTHORING.md#scenario-checks-in-docsverifyscenarios)).
+Use that entry for the initial verification.
 Keep the invocation discoverable in the project. Supply the target and sample through
 arguments or project fixtures so the same scenario IDs accept new valid samples without
 editing the check. Take sample-specific expectations from that independent input.
@@ -16,8 +18,13 @@ For current-state lookups, manual-only steps, or an explicit one-time or no-scri
 request, record the command or steps and observation.
 On shared targets, assertions
 about writes use only the run's identifiable records. Declare capabilities such
-as restart on the target that owns them. Adding tests to project suites,
-committing code and fixing products each require the corresponding authority.
+as restart on the target that owns them.
+
+Writing or updating that check under `docs/verify/` is part of the requested
+verification and needs no separate grant. It stays an uncommitted working-tree
+change, and the report lists each file written. Adding tests to the project's own
+suites (its source test trees or CI configuration), committing code and fixing
+products each require the corresponding authority.
 
 Use the user's requested language, otherwise the plan's language, then the prior
 report's, then the user's prompt. Localize headings and prose; preserve IDs, commands,
@@ -99,6 +106,15 @@ suffix. Keep historical runs immutable.
 Record these facts as work proceeds in
 `{yyyymmdd}-{feature}-e2e-test-report.md` inside the run directory, in the format
 [REPORTING.md](REPORTING.md) names.
+
+### Keep run output out of git
+
+Reports and attachments carry environment addresses, record identifiers and raw
+output that do not belong in the project's history. Before writing the first file
+of a run directory inside the repository, check it with
+`git check-ignore -q <run-dir>`. If git does not ignore it, add the output root
+(`.scratch/` by default) to the project's `.gitignore` and name that change in the
+report. Output outside the repository needs no check.
 
 ### Scenario-tree inheritance
 

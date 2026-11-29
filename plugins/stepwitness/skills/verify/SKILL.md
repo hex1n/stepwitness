@@ -82,7 +82,8 @@ result, status and invocation or steps. Record findings using
 [ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
 
 Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
-`.scratch/{feature}/e2e/runs/{stamp}/` (or the requested location). Include the
+`.scratch/{feature}/e2e/runs/{stamp}/` (or the requested location),
+[kept out of git](run/RUN.md#keep-run-output-out-of-git). Include the
 source of the expectation, evidence, remaining work and any retained data.
 An observed mismatch fails; missing capability blocks; inadequate evidence
 after execution leaves the claim unverified. Link the report in the user's
