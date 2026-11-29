@@ -94,7 +94,7 @@ repository root.
 | Harness | `harness/HARNESS.md`, `harness/features/`, the scripts they run | Long-lived; refreshed by harness mode |
 | Scenario checks | `scenarios/{feature}/` | Long-lived templates: target and sample are arguments; requests and fixture eligibility are referenced separately |
 | Plans | `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | Long-lived until superseded |
-| Runs | `runs/{feature}/{yyyymmdd-hhmm}/` in UTC, optional `-{slug}`, next free `-2`; featureless harness proofs under `runs/_harness/{yyyymmdd-hhmm}/` | Disposable: report `{yyyymmdd}-{feature}-e2e-test-report.md`, issues, logs; immutable, deletable any time unless a harness claim links it |
+| Runs | `runs/{feature}/{yyyymmdd-hhmm}/` in local time, optional `-{slug}`, next free `-2`; featureless harness proofs under `runs/_harness/{yyyymmdd-hhmm}/` | Disposable: report `{yyyymmdd}-{feature}-e2e-test-report.md`, issues, logs; immutable, deletable any time unless a harness claim links it |
 
 A lost machine or recycled container loses long-lived artifacts and linked
 proofs. Unless `.stepwitness/backup.txt` names a location, ask once for one inside

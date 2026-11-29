@@ -32,7 +32,7 @@ StepWitness 新生成的文件都留在本机的 `.stepwitness/` 里，不进项
 | `harness/` | 项目的启动、连接、操作和回读方法（`HARNESS.md`），以及各功能说明（`features/`） | 长期 |
 | `scenarios/<feature>/` | 可复跑用例，目标和样本都是参数 | 长期 |
 | `plans/<feature>/` | 验收计划 | 长期 |
-| `runs/<feature>/<yyyymmdd-hhmm>/` | 每次运行的报告、日志和样本，时间为 UTC | 一次性，可随时删 |
+| `runs/<feature>/<yyyymmdd-hhmm>/` | 每次运行的报告、日志和样本，时间取本机时间，报告开头记时区偏移 | 一次性，可随时删 |
 
 长期产物只在本机，第一次生成时会问你要不要在项目外备份。目录自带只写 `*` 的 `.gitignore`；已提交的验证文档（如 `docs/verify/`）只读复用；报告写到别处同样不进 Git（[规则](plugins/stepwitness/skills/verify/SKILL.md#artifact-model)）。清理旧运行只删 `runs/` 里没被引用的（`runs/_harness/` 存环境证明）；`git clean -fdX` 会删掉整个 `.stepwitness/`。
 

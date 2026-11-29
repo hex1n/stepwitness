@@ -1,12 +1,12 @@
 # Report and delivery
 
 Keep one canonical report in the run directory, named as the
-[artifact model](../SKILL.md#artifact-model) says; it is the default home for the run's facts.
+[artifact model](../SKILL.md#artifact-model) says, its first line giving the start
+time with its UTC offset (such as `+08:00`).
 Write it in the [skill's language](../SKILL.md).
 
 Give each selected scenario or variant ID one heading carrying its ID and execution result.
-Keep the business conclusion and full evidence in this Markdown, without a second
-data model.
+Keep the conclusion and evidence in this one Markdown file.
 
 ## Canonical report
 
