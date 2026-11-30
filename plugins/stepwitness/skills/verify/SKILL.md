@@ -21,18 +21,38 @@ Otherwise infer the mode from the request. State the mode and starting point.
 - **Harness** — write or refresh the project's verification recipes and prove them using [AUTHORING.md](harness/AUTHORING.md).
 - **Run** — verify the requested outcome or continue an earlier run, as below.
 
-## Local workspace
+Judge assertions by their [expectation source and execution result](run/RUN.md#verdict-model).
 
-Everything this skill creates in a project stays on this machine, out of the
-project's Git, in `.stepwitness/` at the repository root:
+## Permission model
 
-| Path | Holds |
+Apply project rules and existing grants to the actions this scenario reaches. One
+action can cross several boundaries. A missing grant blocks its dependent work;
+continue independent checks and name the specific action and target needing consent.
+
+| Action | When to proceed |
 |---|---|
-| `.stepwitness/.gitignore` | One line, `*`, written when the directory is created. |
-| `harness/HARNESS.md`, `harness/features/` | The verification recipes harness mode writes. |
-| `scenarios/{feature}/` | Replayable checks, kept by feature across sessions. |
-| `plans/{feature}/` | Plans, `{yyyymmdd}-{feature}-e2e-test-plan.md`. |
-| `runs/{feature}/{yyyymmdd-hhmm}/` | One run each: report, screenshots, logs, samples. |
+| Read locally | Inspect relevant files, logs and read-only probes. Keep credentials out of artifacts. |
+| Write local files | Use the ignored verification workspace, temporary files or normal project build output. Tracked edits, test-suite additions, product fixes and commits need their own authority. |
+| Install or download | Reuse available tools and cached dependencies. Fetch or install with a grant covering the dependency and source; keep private coordinates and data within approved destinations. |
+| Reach a remote target | Read the requested test target. Production, restricted environments and other targets need explicit instructions. Judge reads by their effects, including writes triggered by a page view. |
+| Start a service | Start against owned local state. Reuse a proven recipe; resolve uncertain destinations before startup if it could affect shared systems, and obtain authority for those effects. |
+| Mutate business data | Use owned disposable data locally. A shared target needs authorization for target and effect plus an allowed [data lifecycle](run/STATEFUL-EXECUTION.md#business-data-and-ownership). |
+
+## Artifact model
+
+### Local workspace
+
+Keep verification artifacts local and outside the project's Git, under
+`.stepwitness/` at the repository root.
+
+| Path | Lifetime and use |
+|---|---|
+| `.stepwitness/.gitignore` | Write `*` on creation; keep with the workspace. |
+| `harness/HARNESS.md`, `harness/features/` | Reusable launch, drive and observation recipes. |
+| `scenarios/{feature}/` | Replayable checks, synthetic fixtures, independent expectations and sanitized baselines needed for future comparisons. Keep each baseline's provenance with it. |
+| `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | Keep while the plan governs verification. |
+| `cache/` (when needed) | Rebuildable local dependencies or build products. |
+| `runs/{feature}/{yyyymmdd-hhmm}/` | One run's report, raw observations, screenshots and logs. Keep unique evidence while a harness claim or open issue relies on it. |
 
 The ignore file inside `.stepwitness/` is the deepest one on its path, so a parent
 rule that re-includes the directory cannot override it, and the project's own
@@ -40,11 +60,9 @@ ignore files stay untouched. After creating or extending the workspace, run
 `git add --dry-run -A -- .stepwitness` from the repository root; any path it would
 add is a blocker the report and the reply name.
 
-Reuse a check or recipe the project already keeps, including a committed harness
-such as `docs/verify/`: read it as project fact and record new or corrected recipes
-in the local harness. Changing a tracked project file, adding to its test suites
-and committing each need the user's authority. Plans and reports from earlier
-versions under `.scratch/{feature}/e2e/` stay readable at their paths.
+Reuse project checks and recipes, including a committed harness such as
+`docs/verify/`. Record new recipes in the local harness. Earlier plans and reports
+under `.scratch/{feature}/e2e/` stay readable at their paths.
 
 A user-requested output path outside `.stepwitness/` is judged by the work tree
 that holds it, which can be another repository; output outside every work tree
@@ -66,9 +84,9 @@ project rule re-includes, is a blocker the report and the reply name: tell the
 user the file would enter Git and leave the choice to them. Never call that output
 safe.
 
-Cleaning old runs deletes only inside `runs/`; scenarios, plans and the harness
-stay. `git clean -fdX` or `-fdx` removes the whole ignored workspace, local checks
-included; say so when the user asks how to clean the project.
+When cleaning runs, preserve still-referenced evidence and reusable scenario inputs.
+`git clean -fdX` or `-fdx` removes the whole ignored workspace, including checks;
+say so when the user asks how to clean the project.
 
 ## Choose the entry before choosing a script
 
@@ -113,10 +131,9 @@ name it and ask about a tie.
 
 Use the project's verification recipes. When the run first uses an undocumented
 target or entry, [record its proven recipe](run/RUN.md#new-targets-and-entries)
-in the project harness. Before business writes, stateful setup, asynchronous work
-or cleanup, apply the relevant [execution rules](run/STATEFUL-EXECUTION.md), including
-shared-target write authorization, data ownership and lifecycle. Require explicit instructions
-for restricted environments. An unavailable entry blocks only its dependent claims.
+in the project harness. For stateful setup, writes, async work or cleanup, follow
+the applicable [execution rules](run/STATEFUL-EXECUTION.md). An unavailable entry
+blocks its dependent claims.
 
 For a stable business expectation or defect reproduction, [use a repeatable project
 check on the first run](run/RUN.md#execution-stage). For a current-state lookup or
@@ -133,7 +150,7 @@ result, status and invocation or steps. Record findings using
 Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
 `.stepwitness/runs/{feature}/{stamp}/` (or the requested location, under the
 [same ignore rule](#local-workspace)). Include the
-source of the expectation, evidence, remaining work and any retained data.
-An observed mismatch fails; missing capability blocks; inadequate evidence
-after execution leaves the claim unverified. Link the report in the user's
+[basis and scope of the conclusion](run/REPORTING.md#conclusion-and-counts),
+evidence, remaining work and any retained data.
+Link the report in the user's
 language with status counts, business impact and uncovered scope.

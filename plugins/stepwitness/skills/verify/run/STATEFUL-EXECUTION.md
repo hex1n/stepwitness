@@ -11,7 +11,7 @@ Verify the schema/fields actually used and the tool paths/versions the run's she
 loads. Omit irrelevant capabilities. After changing configuration, services, fixtures, or deployment, recheck readiness and prove
 the next response or state reflects the new setup.
 
-In local scope, repair reversible setup issues: start declared services/workers/stubs,
+Within the [permission model](../SKILL.md#permission-model), repair reversible local setup issues: start declared services/workers/stubs,
 resolve ports and declared dependencies, use temporary configuration, and run required
 migrations/seeds. Retain the actual commands and changes. Downloads/cache failures
 remain setup problems unless product code ran and violated an expectation. Preserve

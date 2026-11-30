@@ -33,6 +33,11 @@ expected version, loaded source/build identity, or a discriminating behavioral
 fingerprint. Reuse prior metadata only
 when it still describes the effective target.
 
+Before rerunning a retained check, inspect its invocation. If its only inputs or
+expected values live in an earlier `runs/`, keep the reusable synthetic fixture
+or its generator beside the check and run it from there. For a comparison, retain
+the sanitized prior baseline with its provenance under the [artifact model](../SKILL.md#artifact-model).
+A missing baseline leaves the comparison open; never rebuild it from the new response. Preserve historical evidence.
 Read retained identifiers, ownership, TTL, cleanup commands, and do-not-clean items
 before creating or reusing fixtures. A previous failure becomes passed
 only with this run's fresh outcome and retained proof. Record the new disposition

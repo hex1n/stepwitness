@@ -14,7 +14,8 @@ environment variable that carries them.
 ## 1. Interview the repository
 
 Establish the local start, profile, reachable dependencies and test target from
-the repository and the request. Ask for an environment or identity fact when
+the repository and the request. Apply the [permission model](../SKILL.md#permission-model)
+to the actions the recipe will exercise. Ask for an environment or identity fact when
 its absence prevents the requested proof. Cite the source of each recipe:
 
 - the actor's in-scope entries: web UI, HTTP/RPC, CLI, desktop, mobile or worker.
