@@ -16,9 +16,10 @@ data model.
 Lead with the observed business outcome: what works, fails, or remains unknown,
 the affected object and material impact, then the next action or decision. A reader
 should understand this opening without knowing the test's formulas or assertion
-vocabulary. Explain the scope and authority of passing checks after that outcome;
-matching a planned formula establishes that check, not the formula's business
-correctness. When later evidence reveals a defect, lead with it while preserving
+vocabulary. Use the [verdict model](RUN.md#verdict-model) to say what agreement
+or disagreement establishes. Group cases with the same source and observation
+boundary. Name any stand-in the claim crosses and the effect actually seen.
+When later evidence reveals a defect, lead with it while preserving
 the earlier check results and their original expectations.
 
 Account for `passed`, `failed`, `blocked`, `unverified`, and `skipped` from the

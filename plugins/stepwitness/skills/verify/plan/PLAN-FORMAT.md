@@ -16,7 +16,7 @@ eight effective facts.
 | State Footprint | Resources read, written, and external effects; `none` for an empty class. Every writable/external target names provenance or ownership and allowed lifecycle: `retain`, `restore`, or `delete`. |
 | Capabilities | What preparing, judging, and cleaning up this scenario needs beyond the entry under test: access to build its fixtures, the probes its observations read, and what its footprint's lifecycle requires; `entry only` when the entry and its response settle all three. Execution selects against this, so a session lacking one blocks that scenario by name instead of discovering it mid-run. |
 | Expected Results | Concrete values, errors, or invariants that distinguish correct from incorrect behavior. |
-| Oracle / Expected Authority | `specified` for approved expected values, or `derived` for an independent reference/relation; name the governing source, revision, and calculation. |
+| Oracle / Expected Authority | Use the [verdict model](../run/RUN.md#verdict-model). Name the approved source, independent derivation or prior observation and its revision. Mark a first characterization as baseline collection. |
 | Implementation Evidence | Locators supporting the entry, state, observation, and footprint; these establish mechanics, not business correctness. |
 
 The first five facts are the execution anchors. Resolve business facts here; the

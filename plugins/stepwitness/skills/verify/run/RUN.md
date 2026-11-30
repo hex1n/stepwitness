@@ -8,9 +8,11 @@ from the report; this workflow never creates issues on a remote tracker.
 For a stable business expectation or defect reproduction, reuse the project's check
 or keep the smallest executable assertion in `.stepwitness/scenarios/{feature}/`
 in the [local workspace](../SKILL.md#local-workspace). Use that entry for the initial verification.
-Keep the invocation discoverable in the project. Supply the target and sample through
-arguments or project fixtures so the same scenario IDs accept new valid samples without
-editing the check. Take sample-specific expectations from that independent input.
+Keep the invocation discoverable after old runs are removed. Supply the target and
+sample through arguments or project fixtures, with independently sourced expectations.
+Keep any required generated fixture beside the check, using synthetic data.
+Keep run-specific observations with the report. The same scenario IDs
+must accept new valid samples without editing the check.
 A known defect fails its assertion while independent IDs still run.
 For current-state lookups, manual-only steps, or an explicit one-time or no-script
 request, record the command or steps and observation.
@@ -192,24 +194,31 @@ observed mismatch; redact secrets while preserving usable reproduction identifie
 A batch command/output may serve several scenarios when each assertion points to its
 own slice. A child exit code alone is not proof of all its scenario outcomes.
 
+### Verdict model
+
+Judge each expected result against a source independent of this execution.
+
+| Source | Agreement | Contradiction |
+|---|---|---|
+| `specified` — approved requirement, contract or user direction at a named revision | Confirms the scoped requirement | Evidences a defect at the observed boundary |
+| `derived` — named independent reference, invariant or calculation | Consistent with the derivation | Diverges from it; confirm intent before calling this a product defect |
+| `observed` — a comparable, pinned prior observation | Behavior stayed the same | Behavior changed; correctness is open |
+
+Record a first observation for future comparison. Until there is an independent
+baseline, the comparison is `unverified`. A response used as its own oracle or
+an older `implicit` no-error check also leaves business correctness unverified.
+Where a dependency is a stand-in, scope the claim to the boundary actually reached.
+
 | Status | Meaning |
 |---|---|
-| `passed` | The established expected outcome and required evidence are satisfied. |
-| `failed` | Valid observation proves a violation of an established expectation. |
-| `blocked` | A required starting condition, capability, authority, or completion observation prevents a verdict; say whether a trigger occurred. |
-| `skipped` | A selected scenario deliberately not executed, with a reason. |
-| `unverified` | Execution occurred but retained evidence or a valid oracle is insufficient. Never use for an unexecuted case. |
+| `passed` | Every expected result for this ID has evidence of agreement. |
+| `failed` | At least one valid observation contradicts its expectation. Report that failure even when another assertion lacks a baseline, probe or grant; keep the gap visible. |
+| `blocked` | A required starting condition, capability, grant or completion probe is unavailable; state whether the trigger ran. |
+| `unverified` | Execution occurred but retained evidence or an independent expectation is insufficient. |
+| `skipped` | Deliberately left unexecuted; give the reason. |
 
-Each selected ID has its own record and status: a base scenario's covers its own
-Expected Results, and each variant is judged separately. A status aggregates its
-ID's Expected Results one by one: `passed` needs every
-result satisfied with its own evidence; one violated result makes the scenario
-`failed`; one result lacking a valid observation or oracle caps it at `unverified`.
-An expectation corrected under §1 is judged by its corrected value.
-
-Name the oracle `specified` (approved expected value), `derived` (independent
-reference, invariant, differential, or metamorphic calculation), or `implicit`
-(only no-crash/no-error). An implicit or circular oracle is at most `unverified`.
+Judge a base case and its variants as separate IDs. Use the corrected value when
+an expectation was revised under §1.
 
 ### Migration comparisons
 
