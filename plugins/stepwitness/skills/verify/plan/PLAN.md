@@ -32,9 +32,8 @@ contracts through shared writers, readers, callers, and subscribers to other bus
 outcomes. Inspect alternate entries and asynchronous or recovery paths the change
 can reach; retain unresolved impact as a gap instead of silently narrowing scope.
 A scenario that verifies a code change states its **reach**: in Preconditions, a
-checkable condition under which the sample runs the changed code (for a change to
-discounted orders, an order that carries a coupon); in Observes, the probe that
-shows a run executed it, per [reach evidence](../run/RUN.md#reach-evidence).
+checkable condition under which the sample runs the changed code; in Observes, the
+probe that shows a run executed it, per [reach evidence](../run/RUN.md#reach-evidence).
 
 Check combined preconditions against the chosen entry's actual inputs and environment,
 including supported test controls. If that route rejects the sample, retain the
