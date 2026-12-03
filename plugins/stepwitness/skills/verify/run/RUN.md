@@ -180,7 +180,8 @@ For each executed scenario retain, together:
 - raw output, inline or in a linked attachment, with relevant entity/correlation IDs;
 - expected versus actual, the governing authority or independent derivation, and the
   observed assertion result. Persistent-state proof includes the pre-cleanup read and
-  output; response-only proof includes the independent calculation/reference context.
+  output; response-only proof includes the independent calculation/reference context;
+- for a scenario that verifies a code change, its [reach](#reach-evidence) evidence.
 
 On a target the run owns and can start again, the rerun command stands in for
 retained raw output: keep expected versus actual for each assertion, what the
@@ -193,6 +194,16 @@ them. Include the state, events, logs, and configuration needed to reproduce the
 observed mismatch; redact secrets while preserving usable reproduction identifiers.
 A batch command/output may serve several scenarios when each assertion points to its
 own slice. A child exit code alone is not proof of all its scenario outcomes.
+
+### Reach evidence
+
+Build and source identity show that the changed code was loaded; reach shows that
+this run executed it. A sample the entry accepts can still bypass the change: an
+unchanged result then proves nothing about it. Before the trigger, check the
+scenario's reach condition against the chosen sample, and replace a sample that
+fails it or hold the scenario `blocked`. Retain, beside each such scenario's
+assertions and apart from the build identity, an observation from this run that
+only the changed code produces, and record where it comes from.
 
 ### Verdict model
 
@@ -211,10 +222,10 @@ Where a dependency is a stand-in, scope the claim to the boundary actually reach
 
 | Status | Meaning |
 |---|---|
-| `passed` | Every expected result for this ID has evidence of agreement. |
+| `passed` | Every expected result for this ID has its own observation agreeing with an independent source, and a scenario that verifies a code change has [reach](#reach-evidence) evidence. |
 | `failed` | At least one valid observation contradicts its expectation. Report that failure even when another assertion lacks a baseline, probe or grant; keep the gap visible. |
 | `blocked` | A required starting condition, capability, grant or completion probe is unavailable; state whether the trigger ran. |
-| `unverified` | Execution occurred but retained evidence or an independent expectation is insufficient. |
+| `unverified` | Execution occurred but retained evidence, an independent expectation, or reach is insufficient, or the claim was [narrowed](#1-select-and-pin-the-run) to part of an expectation. |
 | `skipped` | Deliberately left unexecuted; give the reason. |
 
 Judge a base case and its variants as separate IDs. Use the corrected value when

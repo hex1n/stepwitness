@@ -119,9 +119,10 @@ name it and ask about a tie.
   separate plan file nor a planning handoff.
 - **Quick regression of a change:** keep the requested cases. Within that scope
   run the main business outcome and the highest-risk changed edge supported by
-  the diff, contract or a known failure. One case may prove both. State why that
-  edge matters and which relevant cases remain unrun. A narrowly specified
-  check keeps its original boundary.
+  the diff, contract or a known failure. One case may prove both. Choose a sample
+  that runs the changed code and keep its [reach](run/RUN.md#reach-evidence)
+  evidence. State why that edge matters and which relevant cases remain unrun.
+  A narrowly specified check keeps its original boundary.
 - **Formal coverage:** when a migration or whole-feature regression needs
   coverage reconciliation, dependent journeys need planning, or an execution
   handoff is requested, use [PLAN.md](plan/PLAN.md) and its run-mode handoff.
@@ -143,9 +144,9 @@ For old/new parity use the [comparison verdict and counts](run/RUN.md#migration-
 Read back committed effects or await the promised final state when appropriate. For possible
 side effects, [match the probe to the claim](run/RUN.md#3-execute-observe-and-classify).
 When correctness depends on which records are affected, [verify the selection](run/STATEFUL-EXECUTION.md#selection-scope).
-For each claim keep the entry and target/build evidence, expected and actual
-result, status and invocation or steps. Record findings using
-[ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
+For each claim keep the entry and target/build evidence, reach evidence for a
+change, expected and actual result, status and invocation or steps. Record
+findings using [ISSUES.md](run/ISSUES.md). Product fixes require separate authority.
 
 Save one short `{yyyymmdd}-{feature}-e2e-test-report.md` in a fresh
 `.stepwitness/runs/{feature}/{stamp}/` (or the requested location, under the
