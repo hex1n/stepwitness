@@ -203,8 +203,7 @@ unchanged result then proves nothing about it. Before the trigger, check the
 scenario's reach condition against the chosen sample, and replace a sample that
 fails it or hold the scenario `blocked`. Retain, beside each such scenario's
 assertions and apart from the build identity, an observation from this run that
-only the changed code produces: a log marker, counter, trace, or an output the
-change alone explains. Record the observation used and where it comes from.
+only the changed code produces, and record where it comes from.
 
 ### Verdict model
 
