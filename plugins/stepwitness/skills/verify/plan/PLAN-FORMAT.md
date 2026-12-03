@@ -10,9 +10,9 @@ eight effective facts.
 
 | Fact | Required content |
 |---|---|
-| Preconditions | Concrete starting state and inputs, or deterministic construction/selection rules; predecessor scenario IDs only where genuinely required. |
+| Preconditions | Concrete starting state and inputs, or deterministic construction/selection rules; predecessor scenario IDs only where genuinely required. For a code change, the [reach](PLAN.md#1-establish-the-outcome-and-evidence) condition. |
 | Actions | Ordered business actions through a source-backed entry or adapter, naming the stable operation and its inputs. |
-| Observes | Final contractual observation and completion predicate. Record an approved product time threshold, or `business threshold: none specified`. |
+| Observes | Final contractual observation and completion predicate. Record an approved product time threshold, or `business threshold: none specified`. For a code change, the reach probe. |
 | State Footprint | Resources read, written, and external effects; `none` for an empty class. Every writable/external target names provenance or ownership and allowed lifecycle: `retain`, `restore`, or `delete`. |
 | Capabilities | What preparing, judging, and cleaning up this scenario needs beyond the entry under test: access to build its fixtures, the probes its observations read, and what its footprint's lifecycle requires; `entry only` when the entry and its response settle all three. Execution selects against this, so a session lacking one blocks that scenario by name instead of discovering it mid-run. |
 | Expected Results | Concrete values, errors, or invariants that distinguish correct from incorrect behavior. |

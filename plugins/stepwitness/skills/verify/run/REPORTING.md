@@ -41,7 +41,7 @@ apply.
 | Information | Content |
 |---|---|
 | Run context | Selected IDs and exclusions, local/test target and actual build/source identity, relevant harness/runtime and real/double boundary, timing, and any consumed plan or previous report with its path/hash and overrides. |
-| Scenario results | One record per selected scenario or variant ID: ID, terminal status, oracle, expected, actual, evidence link, and diagnosis when there is a deficit. Distinct assertions within a bundled case remain distinguishable. |
+| Scenario results | One record per selected scenario or variant ID: ID, terminal status, oracle, expected, actual, evidence link, [reach](RUN.md#reach-evidence) evidence when it verifies a code change, and diagnosis when there is a deficit. Distinct assertions within a bundled case remain distinguishable. |
 | Evidence and findings | Per-scenario proof from `RUN.md`, raw output or its attachment unless `RUN.md` lets the rerun command stand in, and each root cause once with affected IDs, disposition, and next step. Shared command output is retained once and referenced by assertion. |
 | Continuation and state | Exact rerun command or recorded adapter sequence, next actionable work, and actual cleanup/retention state. A read-only run can state that no business data changed; writes name owner, retained IDs/TTL, recovery/cleanup invocation, and observed cleanup receipt. |
 

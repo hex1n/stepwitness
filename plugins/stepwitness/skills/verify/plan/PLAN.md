@@ -31,6 +31,10 @@ flow when it creates a prerequisite the journey must exercise. For a change, fol
 contracts through shared writers, readers, callers, and subscribers to other business
 outcomes. Inspect alternate entries and asynchronous or recovery paths the change
 can reach; retain unresolved impact as a gap instead of silently narrowing scope.
+A scenario that verifies a code change states its **reach**: in Preconditions, a
+checkable condition under which the sample runs the changed code (for a change to
+discounted orders, an order that carries a coupon); in Observes, the probe that
+shows a run executed it, per [reach evidence](../run/RUN.md#reach-evidence).
 
 Check combined preconditions against the chosen entry's actual inputs and environment,
 including supported test controls. If that route rejects the sample, retain the
@@ -117,8 +121,9 @@ Derive entry-visible values and errors through the full adapter and translation
 path, including transaction and exception wrappers that can change the response.
 Resolve each executable branch's inherited facts under the inheritance rule.
 Check the resulting conditions, footprint, capabilities, and assertions together:
-could a fixture satisfy them yet be rejected before the intended branch, or could a
-required invariant be broken while all its assertions pass? Repair the definition
+could a fixture satisfy them yet be rejected before the intended branch, or be
+accepted yet never run the changed code, or could a required invariant be broken
+while all its assertions pass? Repair the definition
 or expose the missing fact as a gap.
 
 Reconcile the instantiated coverage obligations with the tree, inspected lower-layer
