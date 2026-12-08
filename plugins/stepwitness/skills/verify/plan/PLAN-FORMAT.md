@@ -1,6 +1,7 @@
 # Formal scenario plan format
 
 Use this contract when writing a formal plan or resolving its scenario IDs and variants.
+[plan-check](../scripts/plan-check/README.md) lints a plan against it and resolves its IDs.
 
 ## Effective scenario facts
 
@@ -42,19 +43,21 @@ resolve it from that definition with those values, together with any condition
 the field states beside it.
 
 A variant row is the base scenario's whole path with one change: the base's
-effective facts, with the row's changed condition applied at the step it names (an
-input replaced, a step replaced, or a step inserted) and the row's expected
-results replacing the base's Expected Results. The other steps still run, so the
-base's Observes still completes it. A row that names another variant as its
-starting state resolves from that variant first. A variant written as its own
-block resolves like any child of the base. A row whose step, input, or starting
-state cannot be told, or whose change makes the base's Observes unreachable, is a
-plan gap.
+effective facts, with the row's changed condition applied at the step it names, or
+at the previous row's step when it names none (an input replaced, a step replaced,
+or a step inserted), and the row's expected results replacing the base's Expected
+Results. The other steps still run, so the base's Observes still completes it. A
+row that names another variant as its starting state resolves from that variant
+first. A variant written as its own block resolves like any child of the base. A
+row whose step, input, or starting state cannot be told, or whose change makes the
+base's Observes unreachable, is a plan gap.
 
 Match a fact by its English name. An older plan may use one fixed localized label
 per fact, and a merged label there supplies each fact it names. Priority,
-business-step IDs, requirement links, layer-allocation tables, and a formal ledger
-are optional annotations.
+business-step IDs, requirement links, layer-allocation tables, a formal ledger, and
+`Covers` are optional annotations. `Covers` lists inventory item IDs, as a list item
+in a block or a variant table's fourth column; a block inherits and replaces it like
+a fact, and a row adds its cell to its base's.
 
 ## Scenario block layout
 
@@ -76,11 +79,11 @@ record.
 - **Each variant has its own stable ID** (`SC-02.B1`) whenever it is executed or
   recorded separately. A table row is the base path run in full with one change:
   the changed condition and its complete Expected Results. The condition names the
-  base step it replaces or follows and gives the whole changed input; a variant
-  that starts from another variant's end state names that variant. A variant
-  that stops early, uses a different fixture, or changes what is observed,
-  written, or needed (Actions, Preconditions, Observes, State Footprint,
-  Capabilities) is a child block that states those fields. An undecided or
+  base step it replaces or follows, unless that is the previous row's, and gives
+  the whole changed input; a variant that starts from another variant's end state
+  names that variant. A variant that stops early, uses a different fixture, or
+  changes what is observed, written, or needed (Actions, Preconditions, Observes,
+  State Footprint, Capabilities) is a child block that states those fields. An undecided or
   blocked case is its own variant, its `NEEDS-DECISION` or `BLOCKED` token beside
   its ID, so the base and its other variants stay ready.
 - **A scenario states only the fields it defines, each in full.** Inheriting is
@@ -108,10 +111,12 @@ Capabilities, Oracle / Expected Authority, and Implementation Evidence.
   2. <next action on this path>
 - **Observes**: <completion signal and applicable business time threshold>
 - **Expected Results**: <specific values or invariants>
+- **Covers**: <inventory item IDs this path exercises, when an inventory exists>
 
-| Variant | Changed condition | Expected Results |
-|---|---|---|
-| SC-02.B1 | At step 1 use <alternative input reaching step 2> | <complete expected result> |
+| Variant | Changed condition | Expected Results | Covers |
+|---|---|---|---|
+| SC-02.B1 | At step 1 use <alternative input reaching step 2> | <complete expected result> | <item IDs it adds> |
+| SC-02.B3 | Use <another alternative input> | <complete expected result> | |
 
 #### SC-02.B2 <alternative ending at step 1>
 

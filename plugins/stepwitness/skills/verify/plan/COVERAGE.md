@@ -68,16 +68,25 @@ columns or a ledger remain valid; preserve their established coverage mappings.
 
 ### Operation coverage map
 
-Use when the requested scope is a set of operations (endpoints, commands, jobs),
-each of which must be accounted for. The map answers one question per operation:
-which scenarios cover it.
+Use when the requested scope is a set of operations (endpoints, commands, jobs) or
+a page journey's controls, each of which must be accounted for. The map answers one
+question per operation or control: which scenarios cover it. For a page journey,
+reconcile three lists: the operations in the deployed client, the controls the
+target environment's pages actually show (query and filter fields, sorting, paging,
+reset, row and bulk actions, and a dialog's fields once a scenario reaches it), and
+the scenarios. Every control that changes the request runs at least once with a
+non-empty value. An operation with no reachable control, or a planned control the
+page lacks, is itself a finding or gap.
 
 | Operation | Positive coverage | Rejection, partial, and boundary coverage |
 |---|---|---|
 | `OP-07` {project operation} | SC-02 step 1 | SC-02.B1, SC-02.B2 |
 
-A row holds the operation's stable ID, a short name, and scenario, step, or
-variant IDs; an operation nothing covers names its gap. Expected results and
+A row holds the operation's or control's stable ID, a short name, and scenario,
+step, or variant IDs; a row nothing covers names its gap. When an inventory file in
+the [interface-check format](../scripts/interface-check/README.md#inventory) exists
+and the scenarios declare `Covers`, [`plan-check coverage`](../scripts/plan-check/README.md#coverage)
+generates the map; the gaps it lists still get their names. Expected results and
 variants stay in the scenario blocks. A map that restates them hands the executor
 a second, flatter list, and it runs that list instead of the journeys.
 

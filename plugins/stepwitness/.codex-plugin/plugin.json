@@ -1,6 +1,6 @@
 {
   "name": "stepwitness",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "description": "Plan, run and resume end-to-end acceptance scenarios.",
   "author": { "name": "hex1n" },
   "skills": "./skills/",

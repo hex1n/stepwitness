@@ -1,0 +1,309 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { coverageMarkdown, lintPlan, parsePlan, planCoverage, resolvePlan, stepRefs } from './core.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const V1 = 'Execution handoff: execution-anchors/v1\n\n';
+const lint = (body) => lintPlan(parsePlan(V1 + body));
+const rules = (body) => lint(body).map((f) => f.rule);
+const resolve = (body) => resolvePlan(parsePlan(V1 + body));
+const rec = (r, id) => r.ids.find((x) => x.id === id);
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'plancheck-'));
+
+// A complete executable scenario; parts can be swapped per test.
+const full = (id, o = {}) => `### ${id} ${o.title ?? 'place an order'}
+
+- **Preconditions**: ${o.pre ?? 'one empty cart'}
+- **Actions**:
+  1. add item A
+  2. submit the cart
+- **Observes**: ${o.obs ?? 'order row exists; business threshold: none specified'}
+- **State Footprint**: ${o.fp ?? 'reads cart; writes: order row (`delete`)'}
+- **Capabilities**: ${o.cap ?? 'entry only'}
+- **Expected Results**: ${o.er ?? 'one order with item A'}
+${o.extra ?? ''}`;
+
+const table = (rows, covers = false) => `
+| Variant | Changed condition | Expected Results |${covers ? ' Covers |' : ''}
+|---|---|---|${covers ? '---|' : ''}
+${rows.map((r) => `| ${r.join(' | ')} |`).join('\n')}
+`;
+
+// ---------- parsing ----------
+
+test('fields are read from list items with bold or plain labels and either colon', () => {
+  const r = resolve(`### SC-1 t
+
+- Preconditions： a cart
+- **Actions:**
+  1. add
+  2. submit
+- **Observes**：done; business threshold: none specified
+- State Footprint: none
+- **Capabilities**: entry only
+- **Expected Results**: ok
+`);
+  const s = rec(r, 'SC-1');
+  assert.equal(s.facts.Preconditions.text, 'a cart');
+  assert.deepEqual(s.facts.Actions.steps.map((x) => [x.n, x.text]), [[1, 'add'], [2, 'submit']]);
+  assert.equal(s.facts['State Footprint'].text, 'none');
+  assert.deepEqual(lint(full('SC-1')), []);
+});
+
+test('stepRefs reads single steps, ranges and the localized form', () => {
+  assert.deepEqual(stepRefs('At step 2 use x'), [2]);
+  assert.deepEqual(stepRefs('steps 2–4 then step 6'), [2, 3, 4, 6]);
+  assert.deepEqual(stepRefs('第 3 步改为 y'), [3]);
+  assert.deepEqual(stepRefs('no step here'), []);
+});
+
+// ---------- lint rules, one positive and one negative case each ----------
+
+test('not-v1: a plan without the declaration gets only that finding', () => {
+  const f = lintPlan(parsePlan('# Plan\n\n### SC-1 t\n\n- **Actions**: do it\n'));
+  assert.deepEqual(f.map((x) => x.rule), ['not-v1']);
+  assert.ok(!rules(full('SC-1')).includes('not-v1'));
+});
+
+test('missing-anchor: an anchor neither defined nor inherited is an error; an inherited one is not', () => {
+  const missing = lint(full('SC-1', { obs: '' }).replace('- **Observes**: \n', ''));
+  assert.deepEqual(missing.map((f) => [f.rule, f.id]), [['missing-anchor', 'SC-1']]);
+  assert.match(missing[0].message, /Observes/);
+  const inherited = `### SC-G group
+
+- **Observes**: shown; business threshold: none specified
+
+${full('SC-G-1').replace('###', '####').replace(/- \*\*Observes\*\*.*\n/, '')}`;
+  assert.deepEqual(rules(inherited), []);
+});
+
+test('missing-anchor: a leaf without Actions is an error; a node with children and no Actions is a grouping node', () => {
+  assert.deepEqual(rules('### SC-1 leaf\n\n- **Preconditions**: x\n'), ['missing-anchor']);
+  const r = resolve(`### SC-G group\n\n- **Capabilities**: entry only\n\n${full('SC-G-1').replace('###', '####')}`);
+  assert.deepEqual(r.groups.map((g) => g.id), ['SC-G']);
+  assert.deepEqual(r.ids.map((x) => x.id), ['SC-G-1']);
+});
+
+test('field-not-list-item: a paragraph label is an error, and its value still counts', () => {
+  const body = `### SC-G group
+
+Shared **Observes**: shown; business threshold: none specified
+
+${full('SC-G-1').replace('###', '####').replace(/- \*\*Observes\*\*.*\n/, '')}`;
+  assert.deepEqual(lint(body).map((f) => [f.rule, f.id]), [['field-not-list-item', 'SC-G']]);
+  assert.deepEqual(rules(full('SC-1')), []);
+});
+
+test('actions-not-numbered: free text is an error; a named route or another scenario\'s steps are a reference', () => {
+  assert.deepEqual(rules(full('SC-1').replace(/- \*\*Actions\*\*:\n  1\. add item A\n  2\. submit the cart\n/, '- **Actions**: add an item and submit\n')), ['actions-not-numbered']);
+  const route = `Route **R-BUY(item)**, shared by the scenarios below:
+
+1. open the shop
+2. add the item
+3. pay
+
+${full('SC-1').replace(/- \*\*Actions\*\*:\n  1\. add item A\n  2\. submit the cart\n/, '- **Actions**: R-BUY(item=A)\n')}`;
+  assert.deepEqual(rules(route), []);
+  const a = rec(resolve(route), 'SC-1').facts.Actions;
+  assert.deepEqual([a.steps.length, a.stepsFrom], [3, 'R-BUY']);
+  const other = `${full('SC-1')}\n${full('SC-2').replace(/- \*\*Actions\*\*:\n  1\. add item A\n  2\. submit the cart\n/, '- **Actions**: same as SC-1 step 2\n')}`;
+  assert.deepEqual(rules(other), []);
+  const b = rec(resolve(other), 'SC-2').facts.Actions;
+  assert.deepEqual([b.origin, b.via, b.steps.map((s) => s.n)], ['reference', 'SC-1', [2]]);
+});
+
+test('actions-not-numbered: a step written as a range is not a list item', () => {
+  const body = full('SC-1').replace('  2. submit the cart\n', '  2. submit the cart\n  3–4. repeat steps 1–2\n');
+  assert.deepEqual(rules(body), ['actions-not-numbered']);
+  assert.equal(rec(resolve(body), 'SC-1').facts.Actions.steps.length, 4);
+});
+
+test('duplicate-id: a heading or row ID defined twice is an error', () => {
+  assert.deepEqual(rules(full('SC-1') + full('SC-1')), ['duplicate-id']);
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', 'B'], ['SC-1.B1', 'at step 1 add C', 'C']]) })), ['duplicate-id']);
+  assert.deepEqual(rules(full('SC-1') + full('SC-2')), []);
+});
+
+test('variant-id-prefix: a row or child block ID must start with its scenario ID', () => {
+  assert.deepEqual(rules(full('SC-1', { extra: table([['B1', 'at step 1 add B', 'B ordered']]) })), ['variant-id-prefix']);
+  assert.deepEqual(rules(full('SC-1', { extra: `\n${full('SC-2.B1').replace('###', '####')}` })), ['variant-id-prefix']);
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', 'B ordered']]) })), []);
+});
+
+test('variant-step-range: a row naming a step the base lacks is an error', () => {
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 5 add B', 'B ordered']]) })), ['variant-step-range']);
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 2 pay later', 'pending order']]) })), []);
+});
+
+test('start-variant-missing: a row starting from an unknown variant is an error; a known one resolves first', () => {
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B2', 'from SC-1.B9, at step 2 pay later', 'x']]) })), ['start-variant-missing']);
+  const body = full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', 'B ordered'], ['SC-1.B2', 'from SC-1.B1, at step 2 pay later', 'B pending']]) });
+  assert.deepEqual(rules(body), []);
+  const v = rec(resolve(body), 'SC-1.B2');
+  assert.equal(v.variant.startsFrom, 'SC-1.B1');
+  assert.deepEqual(v.facts.Actions.steps.map((s) => (s.changes ?? []).map((c) => c.variant)), [['SC-1.B1'], ['SC-1.B2']]);
+  assert.equal(v.facts['Expected Results'].text, 'B pending');
+  const suffix = full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', 'B'], ['SC-1.U1', 'on the archive tab, as B1', 'B archived']]) });
+  assert.equal(rec(resolve(suffix), 'SC-1.U1').variant.startsFrom, 'SC-1.B1');
+});
+
+test('variant-no-expected: an empty or dash Expected Results cell is an error', () => {
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', '—']]) })), ['variant-no-expected']);
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', '']]) })), ['variant-no-expected']);
+});
+
+test('unknown-id: references, wildcards and ranges must resolve', () => {
+  const plan = full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', 'B'], ['SC-1.B2', 'at step 1 add C', 'C']]) });
+  assert.deepEqual(rules(`${plan}\n## Coverage\n\nSC-1, SC-1.*, SC-1.B1–B2\n`), []);
+  assert.deepEqual(lint(`${plan}\n## Coverage\n\nSC-9; SC-7.*; SC-1.B1–B3\n`).map((f) => f.message), [
+    'SC-9 is referenced but not defined', 'wildcard SC-7.* matches no scenario or variant', 'SC-1.B3 is referenced but not defined',
+  ]);
+});
+
+test('footprint-lifecycle: a write needs retain, restore or delete, here or in the named fixture it uses', () => {
+  assert.deepEqual(rules(full('SC-1', { fp: 'writes: order row' })), ['footprint-lifecycle']);
+  assert.deepEqual(rules(full('SC-1', { fp: 'reads cart; writes: none' })), []);
+  const fixture = `- **F1(item)**: an order this run creates; lifecycle \`delete\`\n\n${full('SC-1', { fp: 'writes: F1(item=A)' })}`;
+  assert.deepEqual(rules(fixture), []);
+  assert.deepEqual(rules(`- **NOTE**: retain everything\n\n${full('SC-1', { fp: 'writes: NOTE' })}`), ['footprint-lifecycle']);
+});
+
+test('observes-threshold: Observes needs a time threshold or the none-specified token', () => {
+  assert.deepEqual(rules(full('SC-1', { obs: 'order row exists' })), ['observes-threshold']);
+  assert.deepEqual(rules(full('SC-1', { obs: 'order row exists within 5 minutes' })), []);
+});
+
+test('field-rewrite: a child that rewrites an inherited fact lists the parent items it drops', () => {
+  const parent = '### SC-G group\n\n- **Capabilities**: page driver; read-only SQL (select only); gateway client\n\n';
+  const child = (cap) => full('SC-G-1', { cap }).replace('###', '####');
+  const f = lint(parent + child('page driver; gateway client for writes'));
+  assert.deepEqual(f.map((x) => x.rule), ['field-rewrite']);
+  assert.match(f[0].message, /dropped: "read-only SQL \(select only\)"$/);
+  assert.deepEqual(rules(parent + child('page driver; read-only SQL; gateway client; restart')), []);
+  assert.deepEqual(rules(parent + child('same as SC-G')), []);
+});
+
+test('marker-not-beside-id: a status token in a field is a warning; beside an ID it is the status', () => {
+  assert.deepEqual(rules(full('SC-1', { er: 'NEEDS-DECISION until the owner answers' })), ['marker-not-beside-id']);
+  const body = full('SC-1', { title: 'refund `BLOCKED`', extra: table([['SC-1.B1 `NEEDS-DECISION`', 'at step 1 add B', 'B']]) });
+  assert.deepEqual(rules(body), []);
+  const r = resolve(body);
+  assert.deepEqual(rec(r, 'SC-1').status, [{ token: 'BLOCKED', from: 'SC-1' }]);
+  assert.deepEqual(rec(r, 'SC-1.B1').status.map((s) => s.token), ['BLOCKED', 'NEEDS-DECISION']);
+});
+
+test('variant-step-unclear: a first row without a step warns; a later one takes the previous row\'s step', () => {
+  assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'use item B', 'B']]) })), ['variant-step-unclear']);
+  const body = full('SC-1', { extra: table([['SC-1.B1', 'at step 2 pay by card', 'card'], ['SC-1.B2', 'likewise pay by voucher', 'voucher']]) });
+  assert.deepEqual(rules(body), []);
+  const v = rec(resolve(body), 'SC-1.B2').variant;
+  assert.deepEqual([v.step, v.stepSource, v.stepFrom], [[2], 'previous-row', 'SC-1.B1']);
+});
+
+// ---------- resolve ----------
+
+test('resolve records each fact\'s origin: own, inherited from the nearest ancestor, or a reference', () => {
+  const body = `### SC-G group
+
+- **Capabilities**: page driver
+- **Oracle / Expected Authority**: spec v2
+
+${full('SC-G-1').replace('###', '####').replace(/- \*\*Capabilities\*\*.*\n/, '')}
+##### SC-G-1.C1 stop early
+
+- **Actions**:
+  1. add item A
+- **Observes**: cart shows A; business threshold: none specified
+- **Expected Results**: no order
+
+${full('SC-G-2', { pre: 'same as SC-G-1', cap: 'page driver' }).replace('###', '####')}`;
+  assert.deepEqual(rules(body), ['field-rewrite']); // SC-G-1.C1 replaces the Observes it would inherit
+  const r = resolve(body);
+  const c1 = rec(r, 'SC-G-1.C1');
+  assert.deepEqual([c1.facts.Capabilities.origin, c1.facts.Capabilities.from], ['inherited', 'SC-G']);
+  assert.deepEqual([c1.facts.Preconditions.origin, c1.facts.Preconditions.from], ['inherited', 'SC-G-1']);
+  assert.deepEqual([c1.facts.Observes.origin, c1.facts.Observes.from], ['own', 'SC-G-1.C1']);
+  assert.equal(c1.parent, 'SC-G-1');
+  const p2 = rec(r, 'SC-G-2').facts.Preconditions;
+  assert.deepEqual([p2.origin, p2.via, p2.text], ['reference', 'SC-G-1', 'one empty cart']);
+});
+
+test('resolve: a variant is the base path with its change on the named step and its own Expected Results', () => {
+  const v = rec(resolve(full('SC-1', { extra: table([['SC-1.B1', 'at step 2 pay later', 'pending order']]) })), 'SC-1.B1');
+  assert.equal(v.kind, 'variant');
+  assert.deepEqual(v.facts.Actions.steps.map((s) => s.changes?.[0]?.text ?? null), [null, 'at step 2 pay later']);
+  assert.deepEqual([v.facts['Expected Results'].text, v.facts['Expected Results'].origin], ['pending order', 'variant-row']);
+  assert.deepEqual([v.facts.Preconditions.from, v.variant.base, v.variant.stepSource], ['SC-1', 'SC-1', 'row']);
+});
+
+test('resolve: Covers is a field for blocks and adds to the base for variant rows', () => {
+  const body = `### SC-G group
+
+- **Covers**: OP-1, OP-2
+
+${full('SC-G-1').replace('###', '####')}
+${full('SC-G-2', { extra: '- **Covers**: OP-3\n' + table([['SC-G-2.B1', 'at step 1 add B', 'B', 'OP-4'], ['SC-G-2.B2', 'at step 1 add C', 'C', '']], true) }).replace('###', '####')}`;
+  const r = resolve(body);
+  assert.deepEqual(rec(r, 'SC-G-1').covers, { ids: ['OP-1', 'OP-2'], from: ['SC-G'] });
+  assert.deepEqual(rec(r, 'SC-G-2').covers, { ids: ['OP-3'], from: ['SC-G-2'] });
+  assert.deepEqual(rec(r, 'SC-G-2.B1').covers, { ids: ['OP-3', 'OP-4'], from: ['SC-G-2', 'SC-G-2.B1'] });
+  assert.deepEqual(rec(r, 'SC-G-2.B2').covers, { ids: ['OP-3'], from: ['SC-G-2'] });
+});
+
+// ---------- coverage ----------
+
+test('coverage counts planned/total per kind and lists gaps, unknown IDs, missing Covers and held-only items', () => {
+  const body = `${full('SC-1', { extra: '- **Covers**: OP-1, CT-1\n' + table([['SC-1.B1', 'at step 1 add B', 'B', 'OP-1, OP-9']], true) })}
+${full('SC-2', { title: 'refund `BLOCKED`', extra: '- **Covers**: OP-2\n' })}
+${full('SC-3')}`;
+  const resolved = resolvePlan(parsePlan(V1 + body), { planPath: 'p.md', planText: V1 + body });
+  const inventory = { items: [
+    { id: 'OP-1', kind: 'operation', name: 'create' }, { id: 'OP-2', kind: 'operation', name: 'refund' },
+    { id: 'OP-3', kind: 'operation', name: 'archive' }, { id: 'CT-1', kind: 'control', name: 'submit button' },
+  ] };
+  const cov = planCoverage(resolved, inventory);
+  assert.deepEqual(cov.operation, { planned: 2, total: 3, uncovered: ['OP-3'] });
+  assert.deepEqual(cov.control, { planned: 1, total: 1, uncovered: [] });
+  assert.deepEqual(cov.unknownCovers, [{ id: 'OP-9', declaredBy: ['SC-1.B1'] }]);
+  assert.deepEqual(cov.withoutCovers, ['SC-3']);
+  assert.deepEqual(cov.heldOnly, ['OP-2']);
+  assert.deepEqual(cov.coveredBy['OP-1'], ['SC-1']);
+  const md = coverageMarkdown(cov, inventory, resolved);
+  assert.match(md, /operations: 2\/3 planned/);
+  assert.match(md, /\| `OP-3` \| archive \| \*\*no scenario\*\* \|/);
+  assert.match(md, /`OP-9` \(SC-1\.B1\)/);
+});
+
+// ---------- command line ----------
+
+test('cli: exit codes, not-v1, resolve output and coverage without an inventory', () => {
+  const dir = tmp();
+  const cli = (...a) => spawnSync(process.execPath, [path.join(here, 'cli.mjs'), ...a], { encoding: 'utf8' });
+  const good = path.join(dir, 'good.md'), bad = path.join(dir, 'bad.md'), old = path.join(dir, 'old.md'), inv = path.join(dir, 'inv.json');
+  fs.writeFileSync(good, V1 + full('SC-1', { extra: '- **Covers**: OP-1\n' }));
+  fs.writeFileSync(bad, V1 + full('SC-1', { obs: 'order row exists' }));
+  fs.writeFileSync(old, '# Old plan\n\n### SC-1 t\n');
+  fs.writeFileSync(inv, JSON.stringify({ items: [{ id: 'OP-1', kind: 'operation', name: 'create' }] }));
+  assert.equal(cli('lint', good).status, 0);
+  const b = cli('lint', bad);
+  assert.equal(b.status, 1);
+  assert.match(b.stdout, /observes-threshold/);
+  const o = cli('lint', old);
+  assert.equal(o.status, 1);
+  assert.match(o.stdout, /not-v1/);
+  assert.equal(cli('resolve', old, '--out', path.join(dir, 'r.json')).status, 2);
+  assert.equal(cli('resolve', good, '--out', path.join(dir, 'r.json')).status, 0);
+  const r = JSON.parse(fs.readFileSync(path.join(dir, 'r.json'), 'utf8'));
+  assert.equal(r.format, 'plan-resolved/1');
+  assert.match(r.plan.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(cli('coverage', good).status, 2);
+  const c = cli('coverage', good, '--inventory', inv, '--out', path.join(dir, 'cov.md'));
+  assert.equal(c.status, 0);
+  assert.match(c.stdout, /operations 1\/1 planned/);
+  assert.ok(fs.existsSync(path.join(dir, 'cov.md')));
+});

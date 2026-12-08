@@ -1,0 +1,272 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadCases } from './cli.mjs';
+import { callAdapter, coverage, diff, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
+// An adapter is any command; these run small inline Node programs.
+const nodeAdapter = (code, timeoutMs = 10000) => ({ command: [process.execPath, '-e', code], cwd: process.cwd(), timeoutMs });
+const echo = (out) => nodeAdapter(`process.stdin.resume();process.stdin.on('end',()=>process.stdout.write(${JSON.stringify(JSON.stringify(out))}))`);
+const ok = (data) => ({ usable: true, outcome: 'ok', data });
+const err = (code, message) => ({ usable: true, outcome: 'error', code, message });
+const down = (category, reason) => ({ usable: false, category, reason });
+const quiet = () => {};
+
+test('diff reports value, missing, extra and length differences by path', () => {
+  const r = diff({ a: 1, b: { c: [1, 2] }, gone: 1 }, { a: 2, b: { c: [1] }, added: 1 });
+  assert.deepEqual(r.diffs, [
+    { path: 'a', kind: 'value', expected: 1, actual: 2 },
+    { path: 'added', kind: 'extra', actual: 1 },
+    { path: 'b.c', kind: 'length', expected: 2, actual: 1 },
+    { path: 'gone', kind: 'missing', expected: 1 },
+  ]);
+  assert.deepEqual(diff({ x: [{ y: 1 }] }, { x: [{ y: 1 }] }).diffs, []);
+  assert.deepEqual(diff({ x: null }, { x: {} }).diffs, [{ path: 'x', kind: 'value', expected: null, actual: {} }]);
+});
+
+test('paths limits the comparison to the listed subtrees, including array element patterns', () => {
+  const e = { items: [{ id: 1, t: 'a', n: 1 }], total: 5, other: 1 };
+  const a = { items: [{ id: 1, t: 'b', n: 2 }], total: 5, other: 2 };
+  assert.deepEqual(diff(e, a, { paths: ['items[].id', 'total'] }).diffs, []);
+  assert.deepEqual(diff(e, a, { paths: ['items[].t'] }).diffs.map((d) => d.path), ['items[0].t']);
+  assert.deepEqual(diff({ items: [1, 2] }, { items: [1] }, { paths: ['items[].id'] }).diffs.map((d) => d.kind), ['length']);
+});
+
+test('ignore drops the listed subtrees', () => {
+  const r = diff({ items: [{ id: 1, at: 'x' }], at: 1 }, { items: [{ id: 1, at: 'y' }], at: 2 }, { ignore: ['items[].at', 'at'] });
+  assert.deepEqual(r.diffs, []);
+});
+
+test('unordered matches array elements as a multiset under the other rules', () => {
+  assert.deepEqual(diff({ l: [1, 2, 2] }, { l: [2, 1, 2] }, { unordered: ['l'] }).diffs, []);
+  const r = diff({ l: [{ id: 1, at: 1 }, { id: 2 }] }, { l: [{ id: 3 }, { id: 1, at: 9 }] }, { unordered: ['l'], ignore: ['l[].at'] });
+  assert.deepEqual(r.diffs, [
+    { path: 'l[1]', kind: 'unmatched', expected: { id: 2 } },
+    { path: 'l[0]', kind: 'unmatched', actual: { id: 3 } },
+  ]);
+  assert.equal(diff({ l: [1, 2] }, { l: [2, 1] }).diffs.length, 2);
+});
+
+test('commonKeysOnly compares shared keys and lists one-sided keys as patterns', () => {
+  const r = diff({ l: [{ id: 1, old: 1 }, { id: 2, old: 2 }] }, { l: [{ id: 1, neu: 1 }, { id: 2, neu: 2 }] }, { commonKeysOnly: true });
+  assert.deepEqual(r, { diffs: [], onlyInExpected: ['l[].old'], onlyInActual: ['l[].neu'] });
+});
+
+test('keys compares only the listed keys of the object at a path', () => {
+  const e = { f: { a: 1, b: 2, x: 1, y: [1] }, l: [{ id: 1, n: 'p', at: 1 }], top: 1 };
+  const a = { f: { a: 1, b: 3 }, l: [{ id: 1, n: 'p', by: 2 }], top: 2 };
+  const r = diff(e, a, { keys: { f: ['a', 'b', 'c'], 'l[]': ['id', 'n'] } });
+  assert.deepEqual(r.diffs, [{ path: 'f.b', kind: 'value', expected: 2, actual: 3 }, { path: 'top', kind: 'value', expected: 1, actual: 2 }]);
+  assert.deepEqual(diff({ f: { a: 1 } }, { f: { z: 1 } }, { keys: { f: ['a'] } }).diffs, [{ path: 'f.a', kind: 'missing', expected: 1 }]);
+  assert.deepEqual(diff({ f: { a: 1 } }, { f: {} }, { keys: { f: ['a'] }, commonKeysOnly: true }), { diffs: [], onlyInExpected: ['f.a'], onlyInActual: [] });
+  assert.deepEqual(diff({ f: { a: 1, b: 1 } }, { f: { a: 1, b: 2 } }, { keys: { f: ['a', 'b'] }, ignore: ['f.b'] }).diffs, []);
+  assert.deepEqual(diff({ a: 1, b: 1 }, { a: 1, b: 2 }, { keys: { '': ['a'] } }).diffs, []);
+});
+
+test('unknown compare rules are rejected', () => {
+  assert.throws(() => diff(1, 1, { only: ['x'] }), /unknown compare rule/);
+  assert.throws(() => diff(1, 1, { keys: { f: 'a' } }), /must be an array/);
+});
+
+test('reference: equal results pass; differing payloads or errors fail', () => {
+  assert.equal(judgeReference(ok({ a: 1 }), ok({ a: 1 })).status, 'passed');
+  assert.equal(judgeReference(ok({ a: 1 }), ok({ a: 2 })).status, 'failed');
+  const v = judgeReference(err('X', 'm'), err('Y', 'm'));
+  assert.equal(v.status, 'failed');
+  assert.deepEqual(v.diffs, [{ path: 'code', kind: 'value', expected: 'Y', actual: 'X' }]);
+  assert.equal(judgeReference(ok({}), err('X', 'm')).diffs[0].path, 'outcome');
+  assert.equal(judgeReference(err('X', 'm1'), err('X', 'm2')).status, 'failed');
+});
+
+test('reference: the same business error passes with a flag unless the contract expects it', () => {
+  const flagged = judgeReference(err('X', 'm'), err('X', 'm'));
+  assert.equal(flagged.status, 'passed');
+  assert.deepEqual(flagged.flags, ['both-failed']);
+  const expected = judgeReference(err('X', 'm'), err('X', 'm'), { expectedErrors: ['X'] });
+  assert.equal(expected.status, 'passed');
+  assert.deepEqual(expected.flags, []);
+});
+
+test('reference: an unobserved side blocks, and two failed probes never agree', () => {
+  const one = judgeReference(ok({}), down('environment', 'offline'));
+  assert.deepEqual([one.status, one.category], ['blocked', 'environment']);
+  const both = judgeReference(down('environment', 'a'), down('environment', 'b'));
+  assert.equal(both.status, 'blocked');
+  assert.match(both.reason, /agreement is not established/);
+  assert.equal(judgeReference(down('tooling', 'crash'), down('environment', 'x')).category, 'tooling');
+});
+
+test('specified: needs a basis; compares outcome, code and optional message', () => {
+  assert.throws(() => judgeValue(ok({}), { value: { outcome: 'ok', data: {} } }), /basis/);
+  const basis = 'contract v1';
+  assert.equal(judgeValue(ok({ a: 1 }), { basis, value: { outcome: 'ok', data: { a: 1 } } }).status, 'passed');
+  assert.equal(judgeValue(err('X', 'any'), { basis, value: { outcome: 'error', code: 'X' } }).status, 'passed');
+  assert.equal(judgeValue(err('X', 'any'), { basis, value: { outcome: 'error', code: 'X', message: 'other' } }).status, 'failed');
+  assert.equal(judgeValue(ok({}), { basis, value: { outcome: 'error', code: 'X' } }).status, 'failed');
+  assert.equal(judgeValue(down('environment', 'x'), { basis, value: { outcome: 'ok', data: 1 } }).status, 'blocked');
+});
+
+test('observed: no baseline is unverified and writes nothing unless asked; then it pins', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'b', 'x.json');
+  const obs = { ...ok({ a: 1 }), request: { adapter: 'a', operation: 'op', input: {} } };
+  assert.equal(judgeObserved(obs, { baselineFile: file }).status, 'unverified');
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(judgeObserved(obs, { baselineFile: file, update: true }).status, 'unverified');
+  assert.equal(judgeObserved(obs, { baselineFile: file }).status, 'passed');
+  const changed = judgeObserved({ ...obs, data: { a: 2 } }, { baselineFile: file });
+  assert.equal(changed.status, 'failed');
+  assert.match(changed.reason, /correctness is open/);
+  assert.equal(judgeObserved({ ...obs, request: { ...obs.request, input: { k: 1 } } }, { baselineFile: file }).status, 'unverified');
+});
+
+test('adapter: valid output is usable; unavailable is an environment block', async () => {
+  const r = await callAdapter(echo({ outcome: 'ok', data: { a: 1 }, raw: 'body' }), { caseId: 'c', operation: 'o', input: {} });
+  assert.deepEqual([r.usable, r.outcome, r.data], [true, 'ok', { a: 1 }]);
+  assert.equal(r.stdout.raw, 'body');
+  const u = await callAdapter(echo({ outcome: 'unavailable', reason: 'refused' }), {});
+  assert.deepEqual([u.usable, u.category, u.reason], [false, 'environment', 'refused']);
+});
+
+test('adapter: crash, timeout, non-JSON and malformed output are tooling blocks', async () => {
+  const req = { caseId: 'c', operation: 'o', input: {} };
+  const crash = await callAdapter(nodeAdapter('process.exit(3)'), req);
+  assert.deepEqual([crash.usable, crash.category], [false, 'tooling']);
+  assert.match(crash.reason, /exited with 3/);
+  const slow = await callAdapter(nodeAdapter('setTimeout(()=>{}, 5000)', 300), req);
+  assert.match(slow.reason, /timed out/);
+  const text = await callAdapter(nodeAdapter('process.stdout.write("hello")'), req);
+  assert.match(text.reason, /not one JSON/);
+  assert.equal(text.stdout, 'hello');
+  const shape = await callAdapter(echo({ outcome: 'ok', data: 1 }), req);
+  assert.match(shape.reason, /missing "raw"/);
+  const missing = await callAdapter({ command: ['no-such-command-xyz'], cwd: process.cwd(), timeoutMs: 5000 }, req);
+  assert.equal(missing.category, 'tooling');
+});
+
+test('run: statuses, write gate, grep, evidence and results file', async () => {
+  const out = tmp();
+  const adapters = {
+    good: echo({ outcome: 'ok', data: { v: 1 }, raw: { body: 'v=1' } }),
+    bad: nodeAdapter('process.exit(1)'),
+  };
+  const run = openRun({ outDir: out, adapters, grep: /^S/, log: quiet, target: 't' });
+  const basis = 'spec r1';
+  const passed = await run.scenario({ id: 'S1', title: 'pass', kind: 'read', covers: ['OP1'] }, async (s) => {
+    s.check('v', await s.call('good', 'op', {}), { type: 'specified', basis, value: { outcome: 'ok', data: { v: 1 } } });
+  });
+  assert.equal(passed.status, 'passed');
+  const failedThenBlocked = await run.scenario({ id: 'S2', title: 'fail wins', kind: 'read', covers: ['OP2'] }, async (s) => {
+    s.check('v', await s.call('good', 'op', {}), { type: 'specified', basis, value: { outcome: 'ok', data: { v: 2 } } });
+    await s.call('bad', 'op', {});
+  });
+  assert.equal(failedThenBlocked.status, 'failed');
+  assert.match(failedThenBlocked.remarks[0], /later step blocked/);
+  const blocked = await run.scenario({ id: 'S3', title: 'crash', kind: 'read' }, async (s) => { await s.call('bad', 'op', {}); });
+  assert.deepEqual([blocked.status, blocked.category, blocked.triggered], ['blocked', 'tooling', false]);
+  const skipped = await run.scenario({ id: 'S4', title: 'write', kind: 'write', covers: ['OP3'] }, async () => { throw new Error('must not run'); });
+  assert.equal(skipped.status, 'skipped');
+  const threw = await run.scenario({ id: 'S5', title: 'script bug', kind: 'read' }, async () => { throw new Error('boom'); });
+  assert.deepEqual([threw.status, threw.category], ['blocked', 'tooling']);
+  const empty = await run.scenario({ id: 'S6', title: 'no check', kind: 'read' }, async (s) => { await s.call('good', 'op', {}); });
+  assert.equal(empty.status, 'unverified');
+  assert.equal(await run.scenario({ id: 'X1', title: 'not selected', kind: 'read', covers: ['OP4'] }, async () => {}), null);
+  const both = await run.scenario({ id: 'S7', title: 'compare', kind: 'read' }, async (s) => {
+    await s.compare('eq', { adapter: 'good', operation: 'op', input: {} }, { adapter: 'good', operation: 'op', input: {} });
+  });
+  assert.equal(both.status, 'passed');
+  assert.deepEqual(both.expectationSources, ['derived']);
+
+  const { results, exitCode } = run.finish();
+  assert.equal(exitCode, 1);
+  assert.deepEqual([results.counts.passed, results.counts.failed, results.counts.blocked, results.counts.skipped, results.counts.unverified], [2, 1, 2, 1, 1]);
+  assert.equal(results.format, 'scenario-results/1');
+  assert.match(results.coverage.basis, /scenarios-only/);
+  assert.deepEqual(results.coverage.operation, { tested: 2, total: 4, untested: ['OP3', 'OP4'] });
+  const ev = JSON.parse(fs.readFileSync(path.join(out, passed.evidence), 'utf8'));
+  assert.deepEqual(ev.calls[0].stdout.raw, { body: 'v=1' });
+  assert.ok(fs.existsSync(path.join(out, 'results.json')));
+});
+
+test('run: an all-passed nonempty selection exits 0; an empty selection does not', async () => {
+  const run = openRun({ outDir: tmp(), adapters: {}, log: quiet });
+  assert.equal(run.finish().exitCode, 1);
+  const run2 = openRun({ outDir: tmp(), adapters: { good: echo({ outcome: 'ok', data: 1, raw: '' }) }, log: quiet });
+  await run2.scenario({ id: 'A', title: 'a', kind: 'read' }, async (s) => {
+    s.check('v', await s.call('good', 'op', {}), { type: 'derived', basis: 'invariant', value: { outcome: 'ok', data: 1 } });
+  });
+  assert.equal(run2.finish().exitCode, 0);
+});
+
+test('run: a comparison calls both sides concurrently and keeps the verdict rules', async () => {
+  const out = tmp();
+  const slow = (ms, outcome) => nodeAdapter(`setTimeout(()=>process.stdout.write(${JSON.stringify(JSON.stringify(outcome))}), ${ms})`);
+  const adapters = {
+    t: slow(1500, { outcome: 'ok', data: 1, raw: 't' }),
+    r: slow(1500, { outcome: 'ok', data: 1, raw: 'r' }),
+    hang: nodeAdapter('setTimeout(()=>{}, 8000)', 2500),
+  };
+  const run = openRun({ outDir: out, adapters, log: quiet });
+  const both = await run.scenario({ id: 'P1', title: 'parallel', kind: 'read' }, async (s) => {
+    await s.compare('eq', { adapter: 't', operation: 'op', input: {} }, { adapter: 'r', operation: 'op', input: {} });
+  });
+  assert.equal(both.status, 'passed');
+  const ev = JSON.parse(fs.readFileSync(path.join(out, both.evidence), 'utf8'));
+  assert.deepEqual(ev.calls.map((c) => c.adapter), ['t', 'r']);
+  assert.ok(both.durationMs < ev.calls[0].durationMs + ev.calls[1].durationMs, `${both.durationMs} ms is not below the sum of both calls`);
+  const timedOut = await run.scenario({ id: 'P2', title: 'reference times out', kind: 'read' }, async (s) => {
+    await s.compare('eq', { adapter: 't', operation: 'op', input: {} }, { adapter: 'hang', operation: 'op', input: {} });
+  });
+  assert.deepEqual([timedOut.status, timedOut.category, timedOut.triggered], ['blocked', 'tooling', true]);
+  assert.match(timedOut.reason, /^reference: adapter timed out/);
+  const noAdapter = await run.scenario({ id: 'P3', title: 'unknown reference', kind: 'read' }, async (s) => {
+    await s.compare('eq', { adapter: 't', operation: 'op', input: {} }, { adapter: 'none', operation: 'op', input: {} });
+  });
+  assert.deepEqual([noAdapter.status, noAdapter.category], ['blocked', 'plan']);
+});
+
+test('run: remarks given up front reach the record, from the library and from a case table', async () => {
+  const run = openRun({ outDir: tmp(), adapters: { good: echo({ outcome: 'ok', data: 1, raw: '' }) }, log: quiet });
+  const r = await run.scenario({ id: 'R1', title: 'r', kind: 'write', remarks: ['basis: doc r2'] }, async () => {});
+  assert.deepEqual([r.status, r.remarks], ['skipped', ['basis: doc r2']]);
+  await assert.rejects(run.scenario({ id: 'R2', title: 'r', kind: 'read', remarks: 'text' }, async () => {}), /remarks must be an array/);
+
+  const dir = tmp();
+  const write = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  write('adapters.json', { good: echo({ outcome: 'ok', data: 1, raw: '' }) });
+  const kase = { id: 'C1', title: 'c', kind: 'read', target: { adapter: 'good', operation: 'op', input: {} },
+    expect: { type: 'specified', basis: 'doc r1', value: { outcome: 'ok', data: 1 } }, remarks: ['pending: owner decides'] };
+  write('cases.json', { cases: [kase] });
+  write('bad.json', { cases: [{ ...kase, remarks: [1] }] });
+  assert.throws(() => loadCases(path.join(dir, 'bad.json')), /remarks must be an array/);
+  const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', 'out'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  const results = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'results.json'), 'utf8'));
+  assert.deepEqual(results.scenarios[0].remarks, ['pending: owner decides']);
+});
+
+test('coverage: totals come from the inventory, per kind and per layer', () => {
+  const inventory = { items: [
+    { id: 'OP1', kind: 'operation', name: 'one' }, { id: 'OP2', kind: 'operation', name: 'two' },
+    { id: 'OP3', kind: 'operation', name: 'three' }, { id: 'C1', kind: 'control', name: 'button', triggers: ['OP1'] },
+  ] };
+  const scenarios = [
+    { layer: 'interface', covers: ['OP1'], triggered: true },
+    { layer: 'interface', covers: ['OP2'], triggered: false },
+    { layer: 'page', covers: ['C1', 'OP1', 'OPX'], triggered: true },
+  ];
+  const c = coverage(scenarios, inventory);
+  assert.equal(c.basis, 'inventory');
+  assert.deepEqual(c.operation, { tested: 1, total: 3, untested: ['OP2', 'OP3'] });
+  assert.deepEqual(c.control, { tested: 1, total: 1, untested: [] });
+  assert.deepEqual(c.byLayer.interface.control, { tested: 0, total: 1, untested: ['C1'] });
+  assert.deepEqual(c.uncovered, ['OP3']);
+  assert.deepEqual(c.unknownCovers, ['OPX']);
+  assert.deepEqual(c.operationsWithoutControl, ['OP2', 'OP3']);
+});

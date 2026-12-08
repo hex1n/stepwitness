@@ -30,7 +30,12 @@ the affected outcome and link its issue. An all-pass conclusion requires a
 nonempty selection with every selected scenario passed; zero selected scenarios and
 all-skipped runs are never successful runs. Scope that conclusion to the selection.
 State which requested business outcomes remain untested or blocked, even when every
-executed case passed; scenario counts do not establish feature coverage.
+executed case passed; scenario counts do not establish feature coverage. When the
+plan carries an [operation coverage map](../plan/COVERAGE.md#operation-coverage-map),
+give tested/total for operations and for page controls, counting one tested once a
+mapped scenario ran its trigger, and list the untested ones; the interface-check
+[`merge` command](../scripts/interface-check/README.md#command-line) sums several
+results files into these counts.
 
 ### Contents
 

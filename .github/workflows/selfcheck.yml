@@ -23,3 +23,7 @@ jobs:
         run: python3 ci/check_manifests.py
       - name: Ignore-rule regression
         run: bash ci/check_ignore_rules.sh
+      - name: Interface-check runner tests
+        run: node --test plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
+      - name: Plan-check tests
+        run: node --test plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs

@@ -11,8 +11,10 @@ Name the actor, legitimate entry, completed business outcome, requested test bou
 and exclusions. Separate **expected-result authority** (approved requirements,
 decisions, policies, external contracts, or explicit user direction) from
 **implementation evidence** (code, configuration, schemas, tests, and logs).
-For a user-facing feature, follow the actor's client to the page, control and
+For a user-facing feature, derive the in-scope pages from the deployed client and
+the target's pages, then follow the actor's client to the page, control and
 visible outcome using [BROWSER-FLOWS.md](../run/BROWSER-FLOWS.md). Map API calls to those actions.
+A document's completion status is a claim to verify, never a reason to narrow that scope.
 An explicitly scoped interface comparison uses the interface as its entry.
 
 Pin intended behavior to its authority and revision. An authority approves what it
@@ -123,7 +125,11 @@ Check the resulting conditions, footprint, capabilities, and assertions together
 could a fixture satisfy them yet be rejected before the intended branch, or be
 accepted yet never run the changed code, or could a required invariant be broken
 while all its assertions pass? Repair the definition
-or expose the missing fact as a gap.
+or expose the missing fact as a gap. Check the footprint against the authorization
+request too: every effect on data the run did not create, and every write to object
+storage or another external store, is named in the plan overview's authorization
+request, the one request put to the user. Establish each external write's actual destination from code or
+configuration; while it is unknown, the scenario is `BLOCKED`.
 
 Reconcile the instantiated coverage obligations with the tree, inspected lower-layer
 assertions, and gaps. Check that all referenced IDs resolve; when using a ledger,
@@ -143,15 +149,17 @@ Save Markdown as `.stepwitness/plans/{feature}/{yyyymmdd}-{feature}-e2e-test-pla
 user specifies a path, and link it in the reply. Planning alone authorizes neither
 test execution nor test-code changes.
 
-Before delivery, have a fresh-context checker try to break the saved plan; a fork of
+Before delivery, run [`plan-check`](../scripts/plan-check/README.md) `lint` on the
+saved plan, and `coverage` when an inventory exists, and repair its errors. Then
+have a fresh-context checker try to break the saved plan; a fork of
 the planning context does not qualify. The author's own walk shares the blind spots
 that wrote the plan, and an independent reader with source access is what finds a
 wrong entry-visible error, a dropped inherited condition, or an uninstantiated
-partition. Brief it with the plan path, the request and its authority sources, and
-the pinned source revision; its checklist, for every executable scenario, is §3's
-Primary Happy Path rule plus this section's walk and reconciliation questions, and
-whether its five execution anchors resolve by label and each separately recorded
-variant carries an ID. It
+partition. Brief it with the plan path and its resolve output, the request and its
+authority sources, and the pinned source revision; its checklist, for every executable scenario, is §3's
+Primary Happy Path rule plus this section's walk and reconciliation questions, read
+against each ID's facts in the plan's `plan-check resolve` output, or resolved by
+the inheritance rule where the tool cannot run. It
 returns each finding with the scenario it breaks and the source location that
 decides it, and names the questions that found nothing. Repair each supported
 finding in the field that owns it or record it as a gap, then have the checker

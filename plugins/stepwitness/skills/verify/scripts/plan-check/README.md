@@ -1,0 +1,137 @@
+# Plan check
+
+Reads an `execution-anchors/v1` plan once and gives its three readers the same
+reading: `lint` reports where the plan breaks [the format contract](../../plan/PLAN-FORMAT.md),
+`resolve` writes every executable ID's facts with their origin, and `coverage`
+reconciles declared `Covers` with an inventory. Node 20+, ESM, no packages. It reads
+only the restricted layout the contract prescribes; prose it cannot place is
+reported, never guessed.
+
+| File | Role |
+|---|---|
+| `core.mjs` | Library: parse, lint rules, resolve, coverage. |
+| `cli.mjs` | Thin entry points: `lint`, `resolve`, `coverage`. |
+| `core.test.mjs` | `node --test core.test.mjs` |
+
+## Command line
+
+```
+node cli.mjs lint PLAN.md
+node cli.mjs resolve PLAN.md --out FILE
+node cli.mjs coverage PLAN.md --inventory FILE [--out FILE]
+```
+
+A plan without `execution-anchors/v1` gets one `not-v1` finding from `lint` and
+nothing else; `resolve` and `coverage` skip it. Exit codes: `lint` 0 without errors,
+1 with errors; `resolve` writes its file and exits 1 when lint has errors, 0
+otherwise; `coverage` exits 1 when a declared ID is missing from the inventory, 0
+otherwise, and does not run without `--inventory`; 2 for usage errors and skipped
+plans.
+
+## What the parser reads
+
+- **Scenario**: a heading whose text starts with an ID (`SC-02`, `SC-02.B2`: an
+  uppercase segment, at least one hyphen, optional dot suffixes). Its parent is
+  the nearest enclosing heading with an ID; a heading without an ID ends the chain.
+  `NEEDS-DECISION` or `BLOCKED` in the heading is that ID's status.
+- **Fact**: a list item labelled with one of the eight fact names or `Covers`,
+  bold or plain, `:` or `：`. Its value runs to the next item at the same indent.
+  A label written in a paragraph is still read, and reported.
+- **Actions**: the numbered list in the Actions item. An inline value instead
+  takes its steps from what it names: a named route, or another scenario's steps
+  (`same as SC-01 steps 1–2`, or the localized `同 SC-01 第 1–2 步`).
+- **Named definition**: a bold uppercase name with a digit, a hyphen or
+  parameters, such as `**F1(sync)**` or `**R-BUY**`; a numbered list right after
+  it is that route's steps. A footprint that names one also carries the lifecycle
+  stated in its definition.
+- **Pointer**: a fact whose whole value is `same as <ID>` (or `同 <ID>`), with
+  optional steps and a parenthetical. Pointing at an ancestor inherits, as if the
+  fact were omitted; pointing elsewhere copies that ID's resolved fact.
+- **Variant table**: a table whose header starts `| Variant | Changed condition |
+  Expected Results |`, optionally `| Covers |` fourth. A row's step is the step
+  its condition names (`step N`, `第 N 步`); a row naming none takes the previous
+  row's step. A row starts from another variant when its condition names that
+  variant's full ID or the suffix of an earlier row in the same table.
+
+**Executable IDs.** A block is executable when it has Actions, its own, by
+reference, or inherited from an ancestor, or when it has no child blocks; a
+leaf without Actions is executable and reported as missing them. A block with
+child blocks and no Actions is a grouping node: it holds shared facts and is
+never run. Every variant row is executable; its base is the block holding the
+table.
+
+**Covers.** In a block, `Covers` inherits and replaces like a fact. A variant row
+runs its base's whole path, so its Covers is its base's (or its start variant's)
+plus the row's own cell.
+
+## Lint rules
+
+Errors are cases the executor would have to guess; warnings name content that may
+have been lost and needs the author's confirmation.
+
+| Rule | Level | Finding |
+|---|---|---|
+| `not-v1` | error | The plan does not declare `execution-anchors/v1`. |
+| `missing-anchor` | error | An executable ID resolves without one of the five anchors or Expected Results. |
+| `field-not-list-item` | error | A fact label sits in a paragraph. |
+| `actions-not-numbered` | error | Actions is neither a numbered list nor a reference with steps, or a step is written as a range (`6–13.`). |
+| `duplicate-id` | error | An ID, or a fact in one block, is defined twice. |
+| `variant-id-prefix` | error | A row or dotted child-block ID does not start with its scenario's ID and a dot. |
+| `variant-step-range` | error | A row names a step its base lacks. |
+| `start-variant-missing` | error | A row starts from a variant that does not exist. |
+| `variant-no-expected` | error | A row's Expected Results is empty or a dash. |
+| `unknown-id` | error | A referenced ID, either end of a range (`SC-01.B1–B3`), or a wildcard (`SC-01.*`) matches nothing. |
+| `footprint-lifecycle` | error | State Footprint names a write or external effect but neither it nor the named definitions it uses say `retain`, `restore` or `delete`. |
+| `observes-threshold` | error | Observes has no time threshold and no `business threshold: none specified`. |
+| `field-rewrite` | warning | A child block replaces an inherited fact; lists the parent's items (split at `;`, `。`, lines) the new value no longer contains. Actions, Expected Results, Implementation Evidence and Covers are exempt: a child block replaces those by design. |
+| `marker-not-beside-id` | warning | `NEEDS-DECISION` or `BLOCKED` sits in a fact or a table cell other than the ID. |
+| `variant-step-unclear` | warning | A row names no step, starts from no variant, and no earlier row gives a step. |
+
+Write detection recognizes clauses labelled `writes`, `written` or `external`, or
+`写`, `写入`, `外部效果`; `none`, `无` or a dash is empty. Lint does not judge
+whether fixtures reach the branch, whether scenarios' states fit together,
+whether expected values are right, or whether the authority holds.
+
+## Resolved format (`plan-resolved/1`)
+
+```
+{
+  "format": "plan-resolved/1",
+  "plan": { "path", "sha256" },
+  "handoff": "execution-anchors/v1",
+  "ids": [record],
+  "groups": [{ "id", "line", "title", "children": [id] }],
+  "lint": { "errors", "warnings" }
+}
+```
+
+Record:
+
+| Field | Meaning |
+|---|---|
+| `id`, `kind`, `title`, `line` | `kind` is `scenario` or `variant`; a row has no title. |
+| `parent` | Enclosing block ID; for a row, the block holding its table. |
+| `status` | `[{ token, from }]`: markers on the ID, its ancestors, or its base and start variant. |
+| `facts` | One entry per fact name, `null` when unresolved: `{ text, from, line, origin, via?, note?, steps?, stepsFrom? }`. `origin` is `own`, `inherited` (from the ancestor or base `from`), `reference` (copied through a pointer at `via`; `note` is the pointer's text) or `variant-row`. Actions carries `steps: [{ n, text, line, written?, changes? }]`; `stepsFrom` names the route or scenario an inline value took them from. |
+| `covers` | `{ ids, from: [id] }`. |
+| `variant` | Rows only: `{ base, startsFrom, change, step: [n], stepSource, stepFrom?, expectedResults }`. `stepSource` is `row`, `previous-row` (with `stepFrom`, the row that names it) or `null`. The change, kept verbatim, is also attached to the named step as `changes: [{ variant, text }]`; a row that starts from a variant carries that variant's changes too. |
+
+## Coverage
+
+The inventory is the [interface-check inventory](../interface-check/README.md#inventory)
+format, loaded by its loader. An item is planned once an executable ID covers it.
+Output, per kind: planned/total and the items no ID covers; then declared IDs the
+inventory lacks, items only held IDs cover, and executable IDs without Covers
+(listed, not an error). `--out` writes the generated coverage map in Markdown, one
+table per kind, naming for each item the IDs that cover it; a variant row is left
+out where its base already covers the item.
+
+## Limits
+
+- Parsing follows the layout, not the meaning: a pointer followed by more text
+  ("same as SC-01, plus …") is an own value whose `text` still needs merging by
+  the reader, and a "same as above" inside an Expected Results cell stays verbatim.
+- A row's change is attached to a step, never applied to its text.
+- A row that changes the tab or page inherits its base's Covers even where it no
+  longer exercises them; declare such a row as a child block when that matters.
+- `field-rewrite` compares items by substring and reports rewording as a drop.

@@ -24,6 +24,17 @@ Carry, in this order:
   applies.
 - The return contract below, spelled out.
 
+## Parallel executors
+
+Before dispatching several executors, the parent preflights once: confirm the
+deployed build and refresh the scope inventory from it, then run the harness's
+entry, identity, navigation and evidence capture once, fixing any drift in the
+harness before dispatch. Group scenarios only as
+[parallel execution](STATEFUL-EXECUTION.md#order-waits-and-interference) allows,
+each executor with its own browser session and data marker. Executors return
+harness drift and recipes for new entries instead of writing the harness; the
+parent merges both under [the return](#the-return).
+
 ## While the agent runs
 
 Forward later user constraints and any interruption request to the agent as they
@@ -40,7 +51,10 @@ The agent returns:
   harness drift, and unresolved decision;
 - outstanding state obligations.
 
-Relay this result unchanged. The parent need not reread the report to deliver it.
+Relay this result unchanged. Before delivery, merge each reported harness drift
+and new-entry recipe into `.stepwitness/harness/HARNESS.md`, citing the executor's run as its status
+record, and name the merged entries in the delivery. The parent need not reread
+the report to deliver it.
 
 ## Repair loops
 

@@ -7,9 +7,13 @@ from the report; this workflow never creates issues on a remote tracker.
 
 For a stable business expectation or defect reproduction, reuse the project's check
 or keep the smallest executable assertion in `.stepwitness/scenarios/{feature}/`
-in the [local workspace](../SKILL.md#local-workspace). Use that entry for the initial verification.
-Keep the invocation discoverable after old runs are removed. Supply the target and
-sample through arguments or project fixtures, with independently sourced expectations.
+in the [local workspace](../SKILL.md#local-workspace); for a page journey, once
+interactive probing has settled the selectors, that assertion is a script named by
+its scenario ID that runs the whole path in one browser session; for interface
+calls, it can run on the bundled [interface-check runner](../scripts/interface-check/README.md)
+through project adapters, with results in its `scenario-results/1` format. Use that entry for the initial verification.
+Keep the invocation discoverable after old runs are removed. Supply the target,
+sample and data marker through arguments or project fixtures, with independently sourced expectations.
 Keep any required generated fixture beside the check, using synthetic data.
 Keep run-specific observations with the report. The same scenario IDs
 must accept new valid samples without editing the check.
@@ -39,8 +43,9 @@ intended audience.
 Read the upstream plan or report and the latest user constraints before touching the
 system. A selected scenario with a compatible runner uses that runner on the
 chosen target; where its entry or outcome differs from the plan, record a
-plan gap before the run. Resolve an `execution-anchors/v1` plan's fields and variants with
-[scenario-tree inheritance](#scenario-tree-inheritance) below. For a continuation,
+plan gap before the run. Take an `execution-anchors/v1` plan's fields and variants
+from its [`plan-check resolve`](../scripts/plan-check/README.md) output; where the
+tool cannot run, resolve them with [scenario-tree inheritance](#scenario-tree-inheritance) below. For a continuation,
 read [CONTINUE.md](CONTINUE.md).
 
 Honor explicitly named IDs or a request for the full plan. Otherwise, for a
@@ -98,8 +103,8 @@ a new approved authority or explicit user override; record old/new values, sourc
 and affected scenarios. If code is the designated contract, use its approved revision.
 Unknown authority permits characterization, not a business-correctness pass.
 
-Pin the upstream artifact, and each inventory file it names, by path and content
-hash in the report's run context. Retain the consumed expectations in each
+Pin the upstream artifact, its resolve output, and each inventory file it names, by
+path and content hash in the report's run context. Retain the consumed expectations in each
 scenario's record in the report; the hash stands for the rest of the plan. Create
 a fresh run directory under the user's output path, or use
 `.stepwitness/runs/{feature}/{yyyymmdd-hhmm}/` by default, with an optional short
@@ -155,7 +160,8 @@ keep secrets and per-run values out of the recipe. For a shared service, describ
 how to connect. For a local target you build, use project configuration, keep
 needed scripts in the local harness and reuse one start for the scenarios it serves.
 If an existing entry contradicts the observation, preserve it and report the
-drift for an explicit harness refresh. Only exercised claims earn verification.
+drift: a delegating parent merges it before delivery under [the return](HANDOFF.md#the-return);
+otherwise it waits for an explicit harness refresh. Only exercised claims earn verification.
 
 ## 3. Execute, observe, and classify
 
@@ -219,6 +225,9 @@ Record a first observation for future comparison. Until there is an independent
 baseline, the comparison is `unverified`. A response used as its own oracle or
 an older `implicit` no-error check also leaves business correctness unverified.
 Where a dependency is a stand-in, scope the claim to the boundary actually reached.
+An observation that agrees with the expectation's source keeps that verdict when it
+departs from another document; record the departure as a finding with disposition
+`NEEDS-DECISION`.
 
 | Status | Meaning |
 |---|---|

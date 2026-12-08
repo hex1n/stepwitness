@@ -1,7 +1,8 @@
 # Verify a user journey
 
-Start at the actor's normal entry on the intended target. Map requested actions to
-outcomes or gaps. On an open-ended check, follow a consequential next action or
+Start at the actor's normal entry on the intended target. Map requested actions,
+and the page controls an [operation coverage map](../plan/COVERAGE.md#operation-coverage-map)
+lists, to outcomes or gaps. On an open-ended check, follow a consequential next action or
 view when it changes the outcome of the same business task. Use the page or
 contract to verify what the actor can then do or see. Exercise the menu when
 entry or visibility matters.
@@ -11,7 +12,8 @@ controls on the live page or a fresh accessibility snapshot.
 
 Use the actor’s controls, gestures and relevant page state. Capture any needed starting
 values as observations. Gate the action only on the controls and inputs it needs. Drive
-it once and assert the resulting view first. For a filter, keep waits and assertions
+it once and assert the resulting view first; an error response to valid input fails
+that step. For a filter, keep waits and assertions
 about the unfiltered rows in a separate check whenever the filter can still be submitted.
 For asynchronously rendered fields, retry the live UI read and business comparison
 together until the expected record appears or the bound expires. On failure

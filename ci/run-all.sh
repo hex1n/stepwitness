@@ -4,7 +4,9 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export PYTHONDONTWRITEBYTECODE=1
 status=0
-for step in "python3 ci/check_links.py" "python3 ci/check_manifests.py" "bash ci/check_ignore_rules.sh"; do
+for step in "python3 ci/check_links.py" "python3 ci/check_manifests.py" "bash ci/check_ignore_rules.sh" \
+            "node --test plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs" \
+            "node --test plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs"; do
   echo "== $step"
   $step || status=1
 done
