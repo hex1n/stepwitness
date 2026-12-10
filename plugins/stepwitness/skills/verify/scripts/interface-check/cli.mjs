@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Thin entry points over core.mjs: `run` executes a case table (one call, one expectation per case); `merge` combines results files.
+// Thin entry points over core.mjs: `run` executes a case table (one call, one expectation per case); `merge` forwards to the shared results merge.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkRemarks, checkRules, countStatuses, coverage, loadAdapters, loadInventory, openRun, summaryLines, FORMAT } from './core.mjs';
+import { checkRemarks, checkRules, loadAdapters, loadInventory, openRun } from './core.mjs';
+import { mergeFiles } from '../results/results.mjs';
 
 const USAGE = `usage:
   node cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
@@ -76,26 +77,8 @@ async function runTable(opts) {
   return run.finish(inventory).exitCode;
 }
 
-function merge(opts) {
-  if (!opts._.length) throw new Error('merge needs at least one results file');
-  const files = opts._.map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
-  for (const [i, r] of files.entries()) if (r.format !== FORMAT) throw new Error(`${opts._[i]}: format is ${r.format}, expected ${FORMAT}`);
-  const scenarios = files.flatMap((r) => r.scenarios);
-  const declared = files.flatMap((r) => r.run.declaredCovers ?? []);
-  const inventory = opts.inventory ? loadInventory(opts.inventory) : undefined;
-  const merged = {
-    format: FORMAT,
-    run: { merged: opts._, runs: files.map((r) => r.run) },
-    counts: countStatuses(scenarios),
-    countsByLayer: Object.fromEntries([...new Set(scenarios.map((s) => s.layer))].map((l) => [l, countStatuses(scenarios.filter((s) => s.layer === l))])),
-    coverage: coverage(scenarios, inventory, declared),
-    scenarios,
-  };
-  if (opts.out) fs.writeFileSync(opts.out, JSON.stringify(merged, null, 1) + '\n');
-  for (const line of summaryLines(merged)) console.log(line);
-  for (const [layer, c] of Object.entries(merged.countsByLayer)) console.log(`  ${layer}: selected ${c.selected}, passed ${c.passed}, failed ${c.failed}, blocked ${c.blocked}, unverified ${c.unverified}, skipped ${c.skipped}`);
-  return scenarios.length && scenarios.every((s) => s.status === 'passed') ? 0 : 1;
-}
+// merge is the shared results merge; this subcommand forwards to it unchanged.
+const merge = (opts) => mergeFiles({ paths: opts._, inventory: opts.inventory, out: opts.out });
 
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);

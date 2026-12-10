@@ -1,0 +1,63 @@
+# Deliver the result
+
+Write one report per run, `{yyyymmdd}-{feature}-e2e-test-report.md` in the run
+directory. Write the report as the run proceeds, so an interrupted run still
+leaves its facts.
+
+If the environment refuses to write a report or issue record, put its full text and
+path in the reply. State the refusal, and keep writing the other files. One run had
+its finding list refused, then wrote neither its report nor its issue records.
+
+Keep the report to one page, about 80 lines: the parts below, one line per item.
+Two real reports ran to 187 and 211 lines. The same finding appeared up to four
+times in each: in the opening, in the findings, in the pending decisions and in a
+script list. Write each fact once and refer to it by its ID.
+
+Put each item-by-item table in a file in the run directory. The report gives the
+table one line: its conclusion and its path. Such tables are:
+
+- the read-only confirmation of the automatic queries;
+- the verdict of each scenario or comparison ID;
+- the coverage of each inventory item;
+- the full finding list, when the report lists only part of it.
+
+A report that held these tables ran to 135 lines.
+
+## Report parts, in this order
+
+| Part | Content |
+|---|---|
+| Conclusion | The observed business outcome first: what works, what fails, what stays unknown, the impact, and the next action or decision. Then the counts of `passed`, `failed`, `blocked`, `unverified` and `skipped`. Then the requested scope that stayed untested or blocked, by area, even when everything executed passed. |
+| Run context | One or two lines: the environment and the build or source identity that ran; the selection and exclusions; any plan, expectation file or earlier report used, with its path and hash. |
+| Verdicts | One line per group of IDs that share a status and a cause: the status, the expectation source, the number of IDs, and the path of the per-ID verdicts. Add the expected and actual values where they disagree. List each normalization, including every `hidden by compare rules` line, with the source that approved it. |
+| Findings | One line per finding, numbered: the symptom, its class, where it departs, the evidence path. Tool and process problems go in the same list with category `tooling`. With more than ten findings, list only those that need a fix or a decision that changes the conclusion, and give the path of the full list. |
+| Pending decisions | Three groups, each item with its default answer: those that block further work, those that change only the conclusion, and those the default already handles. Cite finding numbers; do not restate the findings. |
+| Data left | Each record the run created, by class, with the declared and the actual quantity; the cleanup and its read-back result; anything left and why. A read-only run states that it changed no business data. |
+| Cost | One line: wall time and the number of calls. Keep any per-phase detail in the run directory. |
+
+## Counts
+
+- Count statuses from the judged records. The merge already leaves out
+  coverage-only records, such as the one `reached` writes. A run with no selected
+  scenario, or with every scenario skipped, is never a successful run.
+- Group the failures by cause before you count them, and give each cause its
+  number. In one comparison, 31 of 44 failures were the same difference, and the
+  bare count read as 44 problems.
+- With an inventory, give tested out of total for operations and for controls. The
+  untested items go in the coverage file. The results merge sums several results
+  files into these counts. It counts a scenario ID twice when the ID appears in two
+  files, so give each ID to one file only.
+- Preserve status tokens, IDs, commands and quoted evidence in their original
+  spelling. Write the prose in the user's language.
+
+## Issue records
+
+Create a local issue record for a finding that someone else must fix, or that must
+be tracked across runs: `issues/{id}-{short-slug}.md` in the run directory. Link it
+from the report, and link it back to the run and its evidence. List other findings
+only in the report. Do not create issues on a remote tracker.
+
+## The reply
+
+Link the report. State every nonzero status count, each finding, each difference
+that was normalized or excluded, each blocker, and the data left.

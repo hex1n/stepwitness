@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Regression for the git behaviour the "Local workspace" rule in
-# plugins/stepwitness/skills/verify/SKILL.md relies on. Each case builds a
-# throwaway repository and does what the rule tells the agent to do.
+# Regression for the git behaviour the "Workspace" and "Output outside the
+# workspace" sections of plugins/stepwitness/skills/verify/SKILL.md rely on.
+# Each case builds a throwaway repository and does what the rule tells the agent to do.
 # Needs only bash and git; the node --test case runs when Node 22+ is present.
 set -euo pipefail
 

@@ -1,6 +1,6 @@
 {
   "name": "stepwitness",
-  "version": "0.6.0",
+  "version": "0.11.0",
   "description": "StepWitness · 端到端业务验证。Plan, run and resume end-to-end acceptance scenarios.",
   "author": { "name": "hex1n" }
 }

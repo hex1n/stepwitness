@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadInventory } from '../interface-check/core.mjs';
+import { loadInventory } from '../results/results.mjs';
 import { coverageLines, coverageMarkdown, lintPlan, parsePlan, planCoverage, resolvePlan } from './core.mjs';
 
 const USAGE = `usage:

@@ -2,25 +2,25 @@
 
 Checks a running system's interfaces through project-supplied adapters, judges each
 scenario against an independent expectation, and writes results with evidence.
-Node 20+, ESM, no packages. It holds no project facts: login, transport, field
-mapping and old/new routing live in the adapters.
+Node 20 or later (tested on Node 26), ESM, no packages. It holds no project facts: login, transport, field
+mapping and routing between target and reference live in the adapters.
 
 | File | Role |
 |---|---|
-| `core.mjs` | Library: adapter calls, comparison, verdicts, runs, results, coverage. |
-| `cli.mjs` | Thin entry points: `run` executes a case table; `merge` combines results files. |
-| `core.test.mjs` | `node --test core.test.mjs` |
+| `scripts/interface-check/core.mjs` | Library: adapter calls, comparison, verdicts, runs; results counts and coverage come from the shared results module, `scripts/results/results.mjs`. |
+| `scripts/interface-check/cli.mjs` | Thin entry points: `run` executes a case table; `merge` forwards to the results merge. |
 
 ## Two ways to use it
 
-- **Case table** (`cli.mjs run`): each case is one call and one expectation.
-- **Script**: a scenario whose steps depend on each other (create, read back by the
-  returned id, delete, read again) is a small ESM script that imports `core.mjs`,
-  calls adapters step by step and checks each step. Do not encode such chains in
-  the case table. Scripts and tables write the same results format.
+- **Case table** (`scripts/interface-check/cli.mjs run`): each case is one call and one expectation.
+- **Script**: write a scenario whose steps depend on each other (create, read back
+  by the returned id, delete, read again) as a small ESM script. The script imports
+  `scripts/interface-check/core.mjs`, calls adapters step by step and checks each
+  step. Scripts and case tables write the same results format.
 
 ```js
-import { loadAdapters, openRun } from './core.mjs';
+import { loadAdapters, loadInventory, openRun } from '<skill directory>/scripts/interface-check/core.mjs';
+const inventory = loadInventory('inventory.json'); // an object, not a path
 const run = openRun({ outDir, adapters: loadAdapters('adapters.json'), allowWrites, grep, target });
 await run.scenario({ id, title, kind: 'write', covers: ['OP-1', 'OP-2'] }, async (s) => {
   const created = await s.call('app', 'item.create', { name });
@@ -46,21 +46,24 @@ as mapped. A `write` scenario without `allowWrites`
 is `skipped` and its body never runs. `body(s)` receives:
 
 - `s.call(adapter, operation, input)` → the observation `{ outcome, code, message, data, ... }`
-  for `ok` or `error`. An unusable call (tooling or environment) ends the scenario as `blocked`.
+  for `ok` or `error`. An unusable call (tooling or environment) ends the scenario as
+  `blocked`; an unknown adapter name blocks it with category `plan`.
 - `s.check(name, observation, expectation)` → records one check. `expectation` is
   `{ type: 'specified'|'derived', basis, value, compare }` or `{ type: 'observed', compare }`.
+  For `observed`, the baseline is `<baselineDir>/<id>/<name>.json`.
 - `s.compare(name, target, reference, { compare, expectedErrors })` → calls both
   `{ adapter, operation, input }` concurrently and records an equivalence check (source `derived`).
 - `s.remark(text)` → a remark on the scenario record.
 
-A scenario's status: `failed` if any check failed (a later blocked step becomes a
-remark); otherwise `blocked` if a step or check was blocked or the body threw;
-otherwise `unverified` if no check ran or any check is unverified; otherwise `passed`.
+A scenario's status is the first that applies:
+
+- `failed` if any check failed. A later blocked step becomes a remark.
+- `blocked` if a step or check was blocked or the body threw.
+- `unverified` if no check ran or any check is unverified.
+- `passed` otherwise.
 
 `run.finish(inventory?)` writes `results.json`, prints counts and coverage, and returns
-`{ results, exitCode }`. Also exported: `callAdapter`, `diff`, `compareResults`,
-`judgeReference`, `judgeValue`, `judgeObserved`, `aggregate`, `coverage`,
-`countStatuses`, `loadAdapters`, `loadInventory`, `summaryLines`.
+`{ results, exitCode }`.
 
 ## Adapter contract
 
@@ -74,14 +77,14 @@ Output, exactly one of:
 | `outcome` | Fields | Meaning |
 |---|---|---|
 | `ok` | `data`, `raw` | The system answered with success. `data` is projected to the comparison shape. |
-| `error` | `code` (string or number), `message`, `raw` | The system answered with a business rejection. |
+| `error` | `code` (string or number), `raw`, optional `message` | The system answered with a business rejection. |
 | `unavailable` | `reason`, optional `raw` | The system could not be observed: connection failure, a non-business response, failed sign-in. |
 
 - `raw` is the response as received, before projection. Truncate a large one and set
   `"truncated": true` inside it. It exists because the projection lives in the
-  adapter: a field the projection drops on both sides is invisible to the comparison
-  and only `raw` shows it.
-- Project both sides of a comparison to the same shape and the same names; a
+  adapter. A field the projection drops from target and reference alike is
+  invisible to the comparison, and only `raw` shows it.
+- Project the target and the reference to the same shape and the same names. A
   difference the adapter normalizes away is a declared, approved difference.
 - Exit 0 after writing the output. A non-zero exit, a timeout, output that is not one
   JSON value, or output that breaks this table makes the call `blocked` with category
@@ -107,8 +110,8 @@ without a shell.
 | Field | Rule |
 |---|---|
 | `id`, `title` | Required; `id` is the scenario ID, unique. |
-| `kind` | `read` or `write`. Writes run only with `--allow-writes`. |
-| `covers` | Inventory item IDs this case exercises. |
+| `kind` | Required: `read` or `write`. Writes run only with `--allow-writes`, a switch for the whole run; `--grep` narrows the selection. |
+| `covers` | Inventory item IDs this case exercises. With `--inventory`, an ID the inventory lacks stops the run with exit code 2. |
 | `target` | `{ adapter, operation, input }`: the call under test. |
 | `expect` | One of the three sources below. |
 | `compare` | Comparison rules, optional. |
@@ -118,11 +121,14 @@ Expectation sources:
 
 - `{ "type": "reference", "adapter", "operation"?, "input"?, "expectedErrors"?: [code] }`:
   the same business call on another adapter; operation and input default to the
-  target's. Recorded as source `derived`. Judged as: either side unusable → `blocked`
-  (two failed probes never establish agreement); outcomes, codes, messages or data
-  differ → `failed`; equal → `passed`. Equal business errors pass with flag
-  `both-failed` (the shared fault needs its own issue) unless the code is listed
-  in `expectedErrors`, which marks a rejection the contract expects.
+  target's. The check records source `derived` and is judged as follows.
+  - Target or reference unusable → `blocked`: two failed probes never establish
+    agreement.
+  - Outcomes, codes, messages or data differ → `failed`.
+  - Equal → `passed`. Equal business errors pass with flag `both-failed`, because
+    the shared fault needs its own issue record. A code listed in `expectedErrors`
+    is a rejection the contract expects and gets no flag. Codes compare by type and
+    value.
 - `{ "type": "specified", "basis", "value" | "file" }`: a stated result
   `{ "outcome": "ok", "data" }` or `{ "outcome": "error", "code", "message"? }`.
   `basis` names the document and its revision and is required. `file` is relative
@@ -138,13 +144,35 @@ Expectation sources:
 Paths are dot paths relative to `data`; `[]` stands for every array element, as in
 `items[].id`. Reported diff paths use indices: `items[0].id`.
 
+In a comparison with a reference, every rule except `unordered` leaves some
+differences unjudged. Use such a rule there only for an approved difference.
+`commonKeysOnly` once hid that the reference also lacked a value, and the fault was
+blamed on the target alone.
+
+The tool counts what `ignore` and `paths` hide. A key either rule skips counts once
+when its two sides differ: one side lacks it, or the values differ. Equal sides do
+not count, and nothing below the skipped key is counted again.
+
+- Each check records `hidden: [{ rule, path, count }]`, present only when nonempty.
+  `path` is the `ignore` entry, or the pattern of the key outside `paths`.
+- A scenario with any hidden difference gets flag `hidden-differences`; its verdict
+  does not change.
+- `run.finish` writes the totals to `run.hidden` as `[{ rule, path, count, scenarios }]`
+  and prints one line each, as the merge does:
+  `hidden by compare rules: ignore items[].code -- 668 difference(s) in 35 scenario(s)`.
+
+Copy each of these lines into the report, with the source that approved its rule.
+When you cannot name that source, delete the rule and run again. In one real run,
+an unsupported `ignore` hid several hundred differences of one kind, so dozens of
+cases read as equal.
+
 | Rule | Effect |
 |---|---|
 | `paths: [path]` | Compare only these subtrees. |
 | `ignore: [path]` | Skip these subtrees. Wins over `paths`. |
 | `unordered: [path]` | Match these arrays' elements as a multiset under the other rules. |
 | `keys: { path: [key] }` | At the object at each path, compare only the listed keys; a listed key on one side only still counts. |
-| `commonKeysOnly: true` | Compare keys present on both sides; list one-sided keys as patterns in `onlyInExpected` / `onlyInActual` instead of diffs. |
+| `commonKeysOnly: true` | Compare keys present in both expected and actual; list one-sided keys as patterns in `onlyInExpected` / `onlyInActual` instead of diffs. |
 
 Diff kinds: `value` (different value or type), `missing` (only expected has the key),
 `extra` (only actual has it), `length` (array lengths differ), `unmatched` (unordered
@@ -152,61 +180,26 @@ element without a partner). Unknown rule names are an error.
 
 ## Inventory
 
-`{ "items": [{ "id", "kind": "operation"|"control", "name", "triggers"?: [operationId] }] }`,
-generated by the project. With an inventory, totals per kind come from it; an item is
-tested once a scenario covering it reached the system (`triggered`); `uncovered`
-lists items no scenario maps to; `unknownCovers` lists covered IDs the inventory
-lacks; when controls declare `triggers`, `operationsWithoutControl` lists operations
-no control triggers. Without an inventory the total counts only the IDs scenarios
-declare, and `coverage.basis` says so.
+The inventory is the shared inventory format.
 
 ## Command line
 
 ```
-node cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
+node scripts/interface-check/cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
                  [--allow-writes] [--update-baseline] [--target LABEL]
-node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
+node scripts/interface-check/cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
 ```
 
 `--grep` selects scenario IDs by regular expression. Use a fresh `--out` per run;
-evidence files from earlier runs in the same directory are not removed. `merge`
-combines results files from any layer and prints tested/total per kind, overall and
-per layer, plus status counts per layer. Exit codes: 0 when the selection is
-nonempty and every scenario passed, 1 otherwise, 2 for usage or configuration errors.
+the tool does not remove evidence files that earlier runs left there. `merge` is
+the results merge with the same arguments and output.
+Exit codes: 0 when the selection is nonempty and every scenario passed, 1 otherwise,
+2 for usage or configuration errors.
 
 ## Results format (`scenario-results/1`)
 
-Shared by every layer; a page-level runner converts its results to this shape.
-
-```
-{
-  "format": "scenario-results/1",
-  "run": { "startedAt", "finishedAt", "target", "selection", "allowWrites", "declaredCovers": [id] },
-  "counts": { "passed", "failed", "blocked", "unverified", "skipped", "passedBothFailed", "selected" },
-  "coverage": { "basis", "operation"?: { "tested", "total", "untested" }, "control"?: {...},
-                "byLayer": { "<layer>": {...} }, "uncovered", "unknownCovers", "operationsWithoutControl"? },
-  "scenarios": [scenario]
-}
-```
-
-Scenario record:
-
-| Field | Meaning |
-|---|---|
-| `id`, `title` | Scenario ID and title. |
-| `layer` | `interface` or `page`. |
-| `kind` | `read` or `write`. |
-| `status` | `passed`, `failed`, `blocked`, `unverified` or `skipped`. |
-| `category`, `reason` | For non-passing records: `tooling`, `environment`, `plan`, `product` or `unknown`, and the cause. |
-| `expectationSources` | Distinct sources of its checks: `specified`, `derived`, `observed`. |
-| `covers` | Inventory item IDs. |
-| `triggered` | Whether any step reached the system; coverage counts only triggered records. |
-| `durationMs` | Wall time. |
-| `evidence` | Path of its evidence file, relative to the results file. |
-| `flags` | `both-failed` when a comparison passed on equal business errors. |
-| `remarks` | Free-text remarks. |
-| `checks` | `[{ name, status, source, basis?, reason?, diffs, onlyInExpected, onlyInActual }]`. |
+`results.json` is the shared results format.
 
 Evidence file `evidence/<id>.json`: `{ id, title, calls: [{ adapter, operation, input,
 exitCode, durationMs, reason?, stdout }], checks: [check with expected value] }`.
-`stdout` is the adapter's parsed output (raw text when it was not JSON).
+`stdout` is the adapter's parsed output (raw text when it was not one valid output).

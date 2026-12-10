@@ -2,9 +2,10 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
 
-export const FORMAT = 'scenario-results/1';
-export const STATUSES = ['passed', 'failed', 'blocked', 'unverified', 'skipped'];
+// The results format, counts and coverage are shared by every layer; re-exported for existing importers.
+export { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory, summaryLines } from '../results/results.mjs';
 const RULE_KEYS = new Set(['paths', 'ignore', 'unordered', 'keys', 'commonKeysOnly']);
 const OUTCOMES = new Set(['ok', 'error', 'unavailable']);
 
@@ -85,10 +86,25 @@ export function checkRules(rules = {}) {
 const under = (p, q) => q === '' || p === q || p.startsWith(q + '.') || p.startsWith(q + '[');
 const typeOf = (x) => (x === null ? 'null' : Array.isArray(x) ? 'array' : typeof x);
 const join = (base, key) => (base ? `${base}.${key}` : key);
+const same = (x, y) => { const t = []; walkPlain(x, y, t); return t.length === 0; };
+// Deep equality with no rules, used to tell whether a key a rule skipped differed.
+function walkPlain(e, a, out) {
+  const te = typeOf(e), ta = typeOf(a);
+  if (te !== ta) return out.push(1);
+  if (te === 'object') {
+    const ks = new Set([...Object.keys(e), ...Object.keys(a)]);
+    for (const k of ks) { if (!(k in e) || !(k in a)) return out.push(1); walkPlain(e[k], a[k], out); if (out.length) return; }
+  } else if (te === 'array') {
+    if (e.length !== a.length) return out.push(1);
+    for (let i = 0; i < e.length && !out.length; i++) walkPlain(e[i], a[i], out);
+  } else if (e !== a) out.push(1);
+}
 
 /**
  * Structural diff of expected vs actual under rules { paths, ignore, unordered, keys, commonKeysOnly }.
- * Returns { diffs: [{ path, kind, expected?, actual? }], onlyInExpected: [pattern], onlyInActual: [pattern] }.
+ * Returns { diffs: [{ path, kind, expected?, actual? }], onlyInExpected: [pattern], onlyInActual: [pattern],
+ * hidden?: [{ rule: 'ignore'|'paths', path, count }] }. `hidden` counts keys that `ignore` or `paths` skipped
+ * while the two sides differed there (a key on one side only, or unequal values); it is present only when nonempty.
  */
 export function diff(expected, actual, rules = {}) {
   checkRules(rules);
@@ -97,10 +113,17 @@ export function diff(expected, actual, rules = {}) {
   const unordered = new Set(rules.unordered ?? []);
   const keep = rules.keys ?? {};
   const sides = { e: new Set(), a: new Set() };
-  const visible = (pat) => !ignore.some((q) => under(pat, q))
-    && (!only || only.some((q) => under(pat, q) || under(q, pat)));
+  const hidden = new Map();
+  // The rule that skips a key pattern, or null when the key is compared; ignore wins over paths.
+  const skippedBy = (pat) => {
+    const q = ignore.find((x) => under(pat, x));
+    if (q !== undefined) return { rule: 'ignore', path: q };
+    if (only && !only.some((x) => under(pat, x) || under(x, pat))) return { rule: 'paths', path: pat };
+    return null;
+  };
 
-  function walk(e, a, conc, pat, out) {
+  // hide is false while unordered matching tries candidate pairs, so trials count nothing.
+  function walk(e, a, conc, pat, out, hide = true) {
     const te = typeOf(e), ta = typeOf(a);
     if (te !== ta) return out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     if (te === 'object') {
@@ -108,25 +131,32 @@ export function diff(expected, actual, rules = {}) {
       for (const k of [...new Set([...Object.keys(e), ...Object.keys(a)])].sort()) {
         if (listed && !listed.includes(k)) continue;
         const cp = join(pat, k), cc = join(conc, k);
-        if (!visible(cp)) continue;
+        const skip = skippedBy(cp);
+        if (skip) {
+          if (hide && (!(k in a) || !(k in e) || !same(e[k], a[k]))) {
+            const key = `${skip.rule}\u0000${skip.path}`;
+            hidden.set(key, { ...skip, count: (hidden.get(key)?.count ?? 0) + 1 });
+          }
+          continue;
+        }
         if (!(k in a)) { if (rules.commonKeysOnly) sides.e.add(cp); else out.push({ path: cc, kind: 'missing', expected: e[k] }); continue; }
         if (!(k in e)) { if (rules.commonKeysOnly) sides.a.add(cp); else out.push({ path: cc, kind: 'extra', actual: a[k] }); continue; }
-        walk(e[k], a[k], cc, cp, out);
+        walk(e[k], a[k], cc, cp, out, hide);
       }
     } else if (te === 'array') {
       const cp = pat + '[]';
       if (unordered.has(pat)) {
         const free = a.map((_, i) => i);
         e.forEach((x, i) => {
-          const j = free.findIndex((k) => { const t = []; walk(x, a[k], '', cp, t); return t.length === 0; });
+          const j = free.findIndex((k) => { const t = []; walk(x, a[k], '', cp, t, false); return t.length === 0; });
           if (j < 0) out.push({ path: `${conc}[${i}]`, kind: 'unmatched', expected: x });
-          else free.splice(j, 1);
+          else { if (hide) walk(x, a[free[j]], `${conc}[${i}]`, cp, [], true); free.splice(j, 1); }
         });
         for (const k of free) out.push({ path: `${conc}[${k}]`, kind: 'unmatched', actual: a[k] });
         return;
       }
       if (e.length !== a.length) out.push({ path: conc || '$', kind: 'length', expected: e.length, actual: a.length });
-      for (let i = 0; i < Math.min(e.length, a.length); i++) walk(e[i], a[i], `${conc}[${i}]`, cp, out);
+      for (let i = 0; i < Math.min(e.length, a.length); i++) walk(e[i], a[i], `${conc}[${i}]`, cp, out, hide);
     } else if (e !== a) {
       out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     }
@@ -134,7 +164,8 @@ export function diff(expected, actual, rules = {}) {
 
   const diffs = [];
   walk(expected, actual, '', '', diffs);
-  return { diffs, onlyInExpected: [...sides.e].sort(), onlyInActual: [...sides.a].sort() };
+  const h = [...hidden.values()].sort((x, y) => x.rule.localeCompare(y.rule) || x.path.localeCompare(y.path));
+  return { diffs, onlyInExpected: [...sides.e].sort(), onlyInActual: [...sides.a].sort(), ...(h.length && { hidden: h }) };
 }
 
 /** Compare two business results ({ outcome: ok, data } or { outcome: error, code, message? }). Data paths are relative to data. */
@@ -170,7 +201,7 @@ export function judgeReference(target, reference, { compare = {}, expectedErrors
   const v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
   if (v.status === 'passed' && target.outcome === 'error' && !expectedErrors.includes(target.code)) {
     v.flags = ['both-failed'];
-    v.reason = `both sides returned business error ${target.code}; equivalence holds, the shared fault needs its own issue`;
+    v.reason = `target and reference returned business error ${target.code}; equivalence holds, the shared fault needs its own issue`;
   }
   return v;
 }
@@ -338,9 +369,9 @@ export function openRun(options) {
       ...(verdict.reason && { reason: verdict.reason }),
       expectationSources: [...new Set(checks.map((c) => c.source))],
       covers, triggered, durationMs: Date.now() - started, evidence: evidencePath,
-      flags: [...new Set(checks.flatMap((c) => c.flags ?? []))], remarks,
-      checks: checks.map(({ name, status, source, basis, diffs, onlyInExpected, onlyInActual, reason }) =>
-        ({ name, status, source, ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual })),
+      flags: [...new Set([...checks.flatMap((c) => c.flags ?? []), ...(checks.some((c) => c.hidden) ? ['hidden-differences'] : [])])], remarks,
+      checks: checks.map(({ name, status, source, basis, diffs, onlyInExpected, onlyInActual, hidden, reason }) =>
+        ({ name, status, source, ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }) })),
     };
     scenarios.push(entry);
     const first = checks.find((c) => c.status === 'failed')?.diffs[0];
@@ -350,9 +381,10 @@ export function openRun(options) {
   }
 
   function finish(inventory) {
+    const hidden = hiddenTotals(scenarios);
     const results = {
       format: FORMAT,
-      run: { startedAt, finishedAt: new Date().toISOString(), target: o.target ?? null, selection: o.selection ?? (o.grep ? String(o.grep) : 'all'), allowWrites: o.allowWrites, declaredCovers: [...declared].sort() },
+      run: { startedAt, finishedAt: new Date().toISOString(), target: o.target ?? null, selection: o.selection ?? (o.grep ? String(o.grep) : 'all'), allowWrites: o.allowWrites, declaredCovers: [...declared].sort(), ...(hidden.length && { hidden }) },
       counts: countStatuses(scenarios),
       coverage: coverage(scenarios, inventory, [...declared]),
       scenarios,
@@ -364,71 +396,4 @@ export function openRun(options) {
   }
 
   return { scenario, finish };
-}
-
-// ---------- counts and coverage ----------
-
-export function countStatuses(scenarios) {
-  const c = Object.fromEntries(STATUSES.map((s) => [s, 0]));
-  for (const x of scenarios) c[x.status]++;
-  c.passedBothFailed = scenarios.filter((x) => x.status === 'passed' && x.flags?.includes('both-failed')).length;
-  c.selected = scenarios.length;
-  return c;
-}
-
-/** Load and validate an inventory file: { items: [{ id, kind: operation|control, name, triggers? }] }. */
-export function loadInventory(file) {
-  const inv = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const seen = new Set();
-  for (const it of inv.items ?? []) {
-    if (!it.id || !it.name || !['operation', 'control'].includes(it.kind)) throw new Error(`inventory item ${JSON.stringify(it)}: needs id, name and kind operation|control`);
-    if (seen.has(it.id)) throw new Error(`inventory: duplicate id ${it.id}`);
-    seen.add(it.id);
-  }
-  return inv;
-}
-
-/**
- * tested/total per item kind, overall and per layer. An item is tested once a scenario that covers it
- * reached the system (triggered). Without an inventory the total is only the IDs scenarios declare.
- */
-export function coverage(scenarios, inventory, declared = []) {
-  const items = inventory
-    ? inventory.items
-    : [...new Set([...declared, ...scenarios.flatMap((s) => s.covers)])].sort().map((id) => ({ id, kind: 'operation', name: id }));
-  const known = new Set(items.map((i) => i.id));
-  const tally = (list) => {
-    const out = {};
-    for (const kind of ['operation', 'control']) {
-      const ofKind = items.filter((i) => i.kind === kind);
-      if (!ofKind.length) continue;
-      const tested = ofKind.filter((i) => list.some((s) => s.triggered && s.covers.includes(i.id)));
-      out[kind] = { tested: tested.length, total: ofKind.length, untested: ofKind.filter((i) => !tested.includes(i)).map((i) => i.id) };
-    }
-    return out;
-  };
-  const layers = [...new Set(scenarios.map((s) => s.layer))].sort();
-  const controls = items.filter((i) => i.kind === 'control');
-  return {
-    basis: inventory ? 'inventory' : 'scenarios-only: total counts only the IDs the scenarios declare, not the full scope',
-    ...tally(scenarios),
-    byLayer: Object.fromEntries(layers.map((l) => [l, tally(scenarios.filter((s) => s.layer === l))])),
-    uncovered: items.filter((i) => !scenarios.some((s) => s.covers.includes(i.id)) && !declared.includes(i.id)).map((i) => i.id),
-    unknownCovers: [...new Set(scenarios.flatMap((s) => s.covers).filter((c) => !known.has(c)))],
-    ...(controls.some((c) => c.triggers) && {
-      operationsWithoutControl: items.filter((i) => i.kind === 'operation' && !controls.some((c) => c.triggers?.includes(i.id))).map((i) => i.id),
-    }),
-  };
-}
-
-export function summaryLines(results) {
-  const c = results.counts, cov = results.coverage;
-  const lines = [`selected ${c.selected}: ${STATUSES.map((s) => `${s} ${c[s]}`).join(', ')}${c.passedBothFailed ? ` (passed includes ${c.passedBothFailed} where both sides failed the business operation)` : ''}`];
-  const fmt = (t) => ['operation', 'control'].filter((k) => t[k]).map((k) => `${k}s ${t[k].tested}/${t[k].total}${t[k].untested.length ? ` untested: ${t[k].untested.join(', ')}` : ''}`).join('; ');
-  lines.push(`coverage (${cov.basis}): ${fmt(cov) || 'no items'}`);
-  for (const [layer, t] of Object.entries(cov.byLayer)) if (Object.keys(cov.byLayer).length > 1) lines.push(`  ${layer}: ${fmt(t)}`);
-  if (cov.uncovered.length) lines.push(`no scenario covers: ${cov.uncovered.join(', ')}`);
-  if (cov.unknownCovers.length) lines.push(`covers not in inventory: ${cov.unknownCovers.join(', ')}`);
-  if (cov.operationsWithoutControl?.length) lines.push(`operations no control triggers: ${cov.operationsWithoutControl.join(', ')}`);
-  return lines;
 }

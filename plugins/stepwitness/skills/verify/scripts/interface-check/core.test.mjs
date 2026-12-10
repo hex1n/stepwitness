@@ -136,17 +136,19 @@ test('adapter: valid output is usable; unavailable is an environment block', asy
 
 test('adapter: crash, timeout, non-JSON and malformed output are tooling blocks', async () => {
   const req = { caseId: 'c', operation: 'o', input: {} };
-  const crash = await callAdapter(nodeAdapter('process.exit(3)'), req);
+  // Calls that must finish get a bound a loaded machine's process start cannot reach; only `slow` must time out.
+  const roomy = 120000;
+  const crash = await callAdapter(nodeAdapter('process.exit(3)', roomy), req);
   assert.deepEqual([crash.usable, crash.category], [false, 'tooling']);
   assert.match(crash.reason, /exited with 3/);
-  const slow = await callAdapter(nodeAdapter('setTimeout(()=>{}, 5000)', 300), req);
+  const slow = await callAdapter(nodeAdapter('setTimeout(()=>{}, 600000)', 300), req);
   assert.match(slow.reason, /timed out/);
-  const text = await callAdapter(nodeAdapter('process.stdout.write("hello")'), req);
+  const text = await callAdapter(nodeAdapter('process.stdout.write("hello")', roomy), req);
   assert.match(text.reason, /not one JSON/);
   assert.equal(text.stdout, 'hello');
-  const shape = await callAdapter(echo({ outcome: 'ok', data: 1 }), req);
+  const shape = await callAdapter({ ...echo({ outcome: 'ok', data: 1 }), timeoutMs: roomy }, req);
   assert.match(shape.reason, /missing "raw"/);
-  const missing = await callAdapter({ command: ['no-such-command-xyz'], cwd: process.cwd(), timeoutMs: 5000 }, req);
+  const missing = await callAdapter({ command: ['no-such-command-xyz'], cwd: process.cwd(), timeoutMs: roomy }, req);
   assert.equal(missing.category, 'tooling');
 });
 
@@ -269,4 +271,89 @@ test('coverage: totals come from the inventory, per kind and per layer', () => {
   assert.deepEqual(c.uncovered, ['OP3']);
   assert.deepEqual(c.unknownCovers, ['OPX']);
   assert.deepEqual(c.operationsWithoutControl, ['OP2', 'OP3']);
+});
+
+// Run tests below must finish: give their adapters a bound a loaded machine's process start cannot reach.
+const roomy = (out) => ({ ...echo(out), timeoutMs: 120000 });
+
+test('hidden: a key ignore skips counts when one side lacks it or the values differ, not when equal', () => {
+  const e = { l: [{ id: 1, sync: null, at: 1, same: 'x' }, { id: 2, sync: null, at: 1, same: 'x' }] };
+  const a = { l: [{ id: 1, at: 2, same: 'x' }, { id: 2, at: 1, same: 'x' }] };
+  const r = diff(e, a, { ignore: ['l[].sync', 'l[].at', 'l[].same'] });
+  assert.deepEqual(r.diffs, []);
+  assert.deepEqual(r.hidden, [{ rule: 'ignore', path: 'l[].at', count: 1 }, { rule: 'ignore', path: 'l[].sync', count: 2 }]);
+  assert.equal('hidden' in diff({ a: { b: [1] } }, { a: { b: [1] } }, { ignore: ['a'] }), false);
+  // Counted once at the skipped key, however deep the difference below it.
+  assert.deepEqual(diff({ a: { b: { c: 1, d: 1 } } }, { a: { b: { c: 2, d: 2 } } }, { ignore: ['a'] }).hidden, [{ rule: 'ignore', path: 'a', count: 1 }]);
+});
+
+test('hidden: a key outside paths that differs counts under paths with its own pattern', () => {
+  const r = diff({ items: [{ id: 1, t: 'a' }], total: 5, meta: { v: 1 } }, { items: [{ id: 1, t: 'b' }], total: 5, meta: { v: 1 } }, { paths: ['items[].id', 'total'] });
+  assert.deepEqual(r.diffs, []);
+  assert.deepEqual(r.hidden, [{ rule: 'paths', path: 'items[].t', count: 1 }]);
+  assert.deepEqual(diff({ x: 1, y: 1 }, { x: 1, y: 2 }, { paths: ['x'], ignore: ['y'] }).hidden, [{ rule: 'ignore', path: 'y', count: 1 }]);
+});
+
+test('hidden: keys, commonKeysOnly and unordered add nothing; ignore inside matched unordered elements counts once', () => {
+  assert.equal('hidden' in diff({ f: { a: 1, x: 1 } }, { f: { a: 1, x: 2 } }, { keys: { f: ['a'] } }), false);
+  assert.equal('hidden' in diff({ l: [{ id: 1, old: 1 }] }, { l: [{ id: 1, neu: 1 }] }, { commonKeysOnly: true }), false);
+  assert.equal('hidden' in diff({ l: [1, 2] }, { l: [2, 1] }, { unordered: ['l'] }), false);
+  const r = diff({ l: [{ id: 1, at: 1 }, { id: 2, at: 1 }] }, { l: [{ id: 2, at: 1 }, { id: 1, at: 9 }] }, { unordered: ['l'], ignore: ['l[].at'] });
+  assert.deepEqual([r.diffs, r.hidden], [[], [{ rule: 'ignore', path: 'l[].at', count: 1 }]]);
+});
+
+test('hidden: a reference comparison keeps its verdict and carries hidden on the check', () => {
+  const v = judgeReference(ok({ a: 1, s: null }), ok({ a: 1 }), { compare: { ignore: ['s'] } });
+  assert.equal(v.status, 'passed');
+  assert.deepEqual(v.hidden, [{ rule: 'ignore', path: 's', count: 1 }]);
+  assert.equal(judgeReference(ok({ a: 2, s: null }), ok({ a: 1 }), { compare: { ignore: ['s'] } }).status, 'failed');
+});
+
+test('run: hidden differences reach the check, the scenario flags, run.hidden and the summary lines', async () => {
+  const out = tmp(), lines = [];
+  const adapters = {
+    t: roomy({ outcome: 'ok', data: { l: [{ id: 1, s: null }, { id: 2, s: null }] }, raw: '' }),
+    r: roomy({ outcome: 'ok', data: { l: [{ id: 1 }, { id: 2 }] }, raw: '' }),
+  };
+  const run = openRun({ outDir: out, adapters, log: (l) => lines.push(l) });
+  const side = (adapter) => ({ adapter, operation: 'op', input: {} });
+  for (const id of ['H1', 'H2']) {
+    await run.scenario({ id, title: id, kind: 'read' }, async (s) => { await s.compare('eq', side('t'), side('r'), { compare: { ignore: ['l[].s'] } }); });
+  }
+  const plain = await run.scenario({ id: 'H3', title: 'H3', kind: 'read' }, async (s) => { await s.compare('eq', side('r'), side('r')); });
+  const { results, exitCode } = run.finish();
+  assert.equal(exitCode, 0);
+  const [h1] = results.scenarios;
+  assert.deepEqual([h1.status, h1.flags, h1.checks[0].hidden], ['passed', ['hidden-differences'], [{ rule: 'ignore', path: 'l[].s', count: 2 }]]);
+  assert.deepEqual([plain.flags, 'hidden' in plain.checks[0]], [[], false]);
+  assert.deepEqual(results.run.hidden, [{ rule: 'ignore', path: 'l[].s', count: 4, scenarios: 2 }]);
+  assert.equal(lines.at(-1), 'hidden by compare rules: ignore l[].s -- 4 difference(s) in 2 scenario(s)');
+  assert.match(lines[0], /^PASSED +H1 +H1 \[hidden-differences\]$/);
+  const saved = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8'));
+  assert.deepEqual(saved.run.hidden, results.run.hidden);
+  assert.deepEqual(saved.scenarios[0].checks[0].hidden, [{ rule: 'ignore', path: 'l[].s', count: 2 }]);
+});
+
+test('run: without hidden differences the output, the run header and the records stay as before', async () => {
+  const lines = [];
+  const run = openRun({ outDir: tmp(), adapters: { r: roomy({ outcome: 'ok', data: { a: 1 }, raw: '' }) }, log: (l) => lines.push(l) });
+  await run.scenario({ id: 'N1', title: 'n', kind: 'read' }, async (s) => {
+    await s.compare('eq', { adapter: 'r', operation: 'op', input: {} }, { adapter: 'r', operation: 'op', input: {} }, { compare: { ignore: ['a'] } });
+  });
+  const { results } = run.finish();
+  assert.equal('hidden' in results.run, false);
+  assert.deepEqual(results.scenarios[0].flags, []);
+  assert.deepEqual(Object.keys(results.scenarios[0].checks[0]), ['name', 'status', 'source', 'basis', 'diffs', 'onlyInExpected', 'onlyInActual']);
+  assert.deepEqual(lines, ['PASSED     N1  n', 'selected 1: passed 1, failed 0, blocked 0, unverified 0, skipped 0', 'coverage (scenarios-only: total counts only the IDs the scenarios declare, not the full scope): no items']);
+});
+
+test('cli: a case table run prints the hidden line', () => {
+  const dir = tmp();
+  const write = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  write('adapters.json', { t: roomy({ outcome: 'ok', data: { a: 1, s: null }, raw: '' }), r: roomy({ outcome: 'ok', data: { a: 1 }, raw: '' }) });
+  write('cases.json', { cases: [{ id: 'C1', title: 'c', kind: 'read', target: { adapter: 't', operation: 'op', input: {} },
+    expect: { type: 'reference', adapter: 'r' }, compare: { ignore: ['s'] } }] });
+  const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', 'out'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /^hidden by compare rules: ignore s -- 1 difference\(s\) in 1 scenario\(s\)$/m);
 });

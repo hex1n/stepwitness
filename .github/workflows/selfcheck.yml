@@ -19,6 +19,10 @@ jobs:
           node-version: 22
       - name: Markdown links and anchors
         run: python3 ci/check_links.py
+      - name: Skill routing (only SKILL.md links to other files; no ./ or ../ targets)
+        run: python3 ci/check_skill_routing.py
+      - name: Skill wording (rules stated for every kind of requirement)
+        run: python3 ci/check_skill_wording.py
       - name: Plugin manifests
         run: python3 ci/check_manifests.py
       - name: Ignore-rule regression
@@ -27,3 +31,7 @@ jobs:
         run: node --test plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
       - name: Plan-check tests
         run: node --test plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs
+      - name: Results format and merge tests
+        run: node --test plugins/stepwitness/skills/verify/scripts/results/results.test.mjs
+      - name: Capture-check tests
+        run: node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
