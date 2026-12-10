@@ -142,11 +142,14 @@ reason.
 ## 5. Judge on the capture
 
 - Write field rules for each operation in scope from the contract, each with its
-  expectation source. Mark a reference page's operations `reference`; without
-  rules, their requests count as `unverified` and dilute the counts.
+  expectation source. Keep a reference page's requests out of the target's
+  verdicts and coverage. The capture adapter marks each of them `reference`. An
+  operation that only the reference page sends can be marked `reference` in the
+  rules instead. Unmarked, they count as the target's own requests.
 - Convert the exploration's capture with the project's adapter, and run
   capture-check. Before you read its verdicts, settle the operation names it lists
-  as unmatched.
+  as unmatched, and check its `requests by side` lines: a reference page's requests
+  counted as target requests mean the marks are missing.
 - One rules file judges the whole run's request shapes, parameter formats, fields
   that never carried a value, fields seen with more than one type, and error
   responses. Do not write a script per filter for this.

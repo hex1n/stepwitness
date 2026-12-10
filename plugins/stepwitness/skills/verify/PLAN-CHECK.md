@@ -45,7 +45,9 @@ grouping nodes and named-definition form that PLAN-FORMAT.md sets. Beyond those:
   A label written in a paragraph is still read, and reported.
 - **Actions**: the numbered list in the Actions item. An inline value instead
   takes its steps from what it names: a named route, or another scenario's steps
-  (`same as SC-01 steps 1–2`, or the localized `同 SC-01 第 1–2 步`).
+  (`same as SC-01 steps 1–2`, or the localized `同 SC-01 第 1–2 步`). Steps named
+  after a route (`R-BUY(item=A) steps 1–2`) select from it the same way; without
+  them the value takes every step.
 - **Named definition**: a footprint that names one also carries the lifecycle
   stated in its definition.
 - **Pointer**: a fact whose whole value is `same as <ID>`, `as in <ID>`, `see <ID>`,
@@ -74,6 +76,7 @@ have been lost and needs the author's confirmation.
 | `duplicate-id` | error | An ID, or a fact in one block, is defined twice. |
 | `variant-id-prefix` | error | A row or dotted child-block ID does not start with its scenario's ID and a dot. |
 | `variant-step-range` | error | A row names a step its base lacks. |
+| `reference-step-range` | error | An Actions reference names a step the scenario or route it points at lacks. The steps that exist are still taken. |
 | `start-variant-missing` | error | A row starts from a variant that does not exist. |
 | `variant-no-expected` | error | A row's Expected Results is empty or a dash. |
 | `unknown-id` | error | A referenced ID, either end of a range (`SC-01.B1–B3`), or a wildcard (`SC-01.*`) matches nothing. |
@@ -108,7 +111,7 @@ Record:
 | `id`, `kind`, `title`, `line` | `kind` is `scenario` or `variant`; a row has no title. |
 | `parent` | Enclosing block ID; for a row, the block holding its table. |
 | `status` | `[{ token, from }]`: markers on the ID, its ancestors, or its base and start variant. |
-| `facts` | One entry per fact name, `null` when unresolved: `{ text, from, line, origin, via?, note?, steps?, stepsFrom? }`. `origin` is `own`, `inherited` (from the ancestor or base `from`), `reference` (copied through a pointer at `via`; `note` is the pointer's text) or `variant-row`. Actions carries `steps: [{ n, text, line, written?, changes? }]`; `stepsFrom` names the route or scenario an inline value took them from. |
+| `facts` | One entry per fact name, `null` when unresolved: `{ text, from, line, origin, via?, note?, steps?, stepsFrom? }`. `origin` is `own`, `inherited` (from the ancestor or base `from`), `reference` (copied through a pointer at `via`; `note` is the pointer's text) or `variant-row`. Actions carries `steps: [{ n, text, line, written?, changes? }]`; `stepsFrom` names the route or scenario an inline value took them from. A pointer that names steps (`same as SC-01 step 2`) resolves to those steps alone, in `steps` and in `text`. |
 | `covers` | `{ ids, from: [id] }`. |
 | `variant` | Rows only: `{ base, startsFrom, change, step: [n], stepSource, stepFrom?, expectedResults }`. `stepSource` is `row`, `previous-row` (with `stepFrom`, the row that names it) or `null`. The change, kept verbatim, is also attached to the named step as `changes: [{ variant, text }]`; a row that starts from a variant carries that variant's changes too. |
 

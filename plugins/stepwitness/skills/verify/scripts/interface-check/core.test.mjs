@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases } from './cli.mjs';
+import { holds, seeded } from '../testing/random.mjs';
 import { callAdapter, coverage, diff, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -56,6 +57,25 @@ test('unordered matches array elements as a multiset under the other rules', () 
 test('commonKeysOnly compares shared keys and lists one-sided keys as patterns', () => {
   const r = diff({ l: [{ id: 1, old: 1 }, { id: 2, old: 2 }] }, { l: [{ id: 1, neu: 1 }, { id: 2, neu: 2 }] }, { commonKeysOnly: true });
   assert.deepEqual(r, { diffs: [], onlyInExpected: ['l[].old'], onlyInActual: ['l[].neu'] });
+});
+
+test('unordered with commonKeysOnly: element order does not change the verdict, and only final pairs list one-sided keys', () => {
+  const rules = { unordered: ['l'], commonKeysOnly: true };
+  // {x:1} fits both {} and {x:1}; {x:2} fits only {}. Every order has the full pairing {x:1}-{x:1}, {x:2}-{}.
+  const e = { l: [{ x: 1 }, { x: 2 }] };
+  for (const l of [[{}, { x: 1 }], [{ x: 1 }, {}]]) {
+    assert.deepEqual(diff(e, { l }, rules), { diffs: [], onlyInExpected: ['l[].x'], onlyInActual: [] });
+    assert.deepEqual(diff({ l }, e, rules), { diffs: [], onlyInExpected: [], onlyInActual: ['l[].x'] });
+  }
+  // Equal objects in another order pair with themselves, so no key is one-sided.
+  assert.deepEqual(diff({ l: [{ x: 1, y: 1 }, { x: 2 }] }, { l: [{ x: 2 }, { x: 1, y: 1 }] }, rules), { diffs: [], onlyInExpected: [], onlyInActual: [] });
+  // No full pairing exists: one element stays unmatched on each side, whatever the order.
+  for (const l of [[{ x: 1 }, { x: 3 }], [{ x: 3 }, { x: 1 }]]) {
+    assert.deepEqual(diff(e, { l }, rules).diffs.map((d) => [d.kind, d.expected ?? d.actual]), [['unmatched', { x: 2 }], ['unmatched', { x: 3 }]]);
+  }
+  // A longer chain: each expected element has to give up its first fit for the next one.
+  const chain = diff({ l: [{ a: 1 }, { a: 1, b: 1 }, { a: 1, b: 1, c: 1 }] }, { l: [{ a: 1, b: 1, c: 1 }, { b: 1, c: 2 }, { c: 2 }] }, rules);
+  assert.deepEqual(chain.diffs, []);
 });
 
 test('keys compares only the listed keys of the object at a path', () => {
@@ -194,6 +214,35 @@ test('run: statuses, write gate, grep, evidence and results file', async () => {
   const ev = JSON.parse(fs.readFileSync(path.join(out, passed.evidence), 'utf8'));
   assert.deepEqual(ev.calls[0].stdout.raw, { body: 'v=1' });
   assert.ok(fs.existsSync(path.join(out, 'results.json')));
+});
+
+test('run: two scenario ids or two observed check names that would share a file are refused, naming both', async () => {
+  const dir = tmp(), baselineDir = path.join(dir, 'baseline');
+  const adapters = { one: echo({ outcome: 'ok', data: { v: 1 }, raw: {} }), two: echo({ outcome: 'ok', data: { v: 2 }, raw: {} }) };
+  const value = (v) => ({ type: 'specified', basis: 'spec', value: { outcome: 'ok', data: { v } } });
+  const run = openRun({ outDir: path.join(dir, 'out'), adapters, baselineDir, updateBaseline: true, log: quiet });
+  const first = await run.scenario({ id: 'read.one/2', title: 'first', kind: 'read' }, async (s) => { s.check('v', await s.call('one', 'op', {}), value(1)); });
+  await assert.rejects(run.scenario({ id: 'read.one_2', title: 'second', kind: 'read' }, async () => {}), /scenario ids read\.one\/2 and read\.one_2 map to the same evidence and baseline file name read\.one_2/);
+  await assert.rejects(run.scenario({ id: 'READ.one/2', title: 'case only', kind: 'read' }, async () => {}), /scenario ids read\.one\/2 and READ\.one\/2 map to the same/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'out', first.evidence), 'utf8')).id, 'read.one/2');
+
+  const points = await run.scenario({ id: 'SC-1', title: 'two points', kind: 'read' }, async (s) => {
+    s.check('point/a', await s.call('one', 'op', {}), { type: 'observed' });
+    s.check('point/a', await s.call('one', 'op', {}), { type: 'observed' });
+    s.check('point_a', await s.call('two', 'op', {}), { type: 'observed' });
+  });
+  assert.deepEqual([points.status, points.category], ['blocked', 'plan']);
+  assert.match(points.reason, /checks "point\/a" and "point_a" of SC-1 map to the same baseline file name point_a\.json/);
+  // The first name's baseline is intact: the refused check wrote nothing over it.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(baselineDir, 'SC-1', 'point_a.json'), 'utf8')).result, { outcome: 'ok', data: { v: 1 } });
+  // Distinct file names in one scenario, and the same check name in another scenario, are fine.
+  const apart = await run.scenario({ id: 'SC-2', title: 'apart', kind: 'read' }, async (s) => {
+    s.check('point/a', await s.call('one', 'op', {}), { type: 'observed' });
+    s.check('point/b', await s.call('two', 'op', {}), { type: 'observed' });
+    s.check('v', await s.call('one', 'op', {}), value(1));
+    s.check('V', await s.call('one', 'op', {}), value(1));
+  });
+  assert.deepEqual([apart.status, apart.checks.map((c) => c.status)], ['unverified', ['unverified', 'unverified', 'passed', 'passed']]);
 });
 
 test('run: an all-passed nonempty selection exits 0; an empty selection does not', async () => {
@@ -356,4 +405,64 @@ test('cli: a case table run prints the hidden line', () => {
   const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', 'out'], { cwd: dir, encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, /^hidden by compare rules: ignore s -- 1 difference\(s\) in 1 scenario\(s\)$/m);
+});
+
+// ---------- invariants: what the comparison rules and a run promise for every input, on seeded random inputs ----------
+
+const J = JSON.stringify;
+const randomLists = (R) => {
+  const element = () => Object.fromEntries(['x', 'y', 'z'].filter(() => R.chance(0.6)).map((k) => [k, R.int(2) + 1]));
+  const list = () => Array.from({ length: R.int(4) }, element);
+  const rules = () => ({ ...(R.chance(0.85) && { unordered: ['l'] }), ...(R.chance(0.5) && { commonKeysOnly: true }), ...(R.chance(0.3) && { ignore: ['l[].z'] }), ...(R.chance(0.2) && { keys: { 'l[]': ['x', 'y'] } }) });
+  return { list, rules };
+};
+const kinds = (r) => J(r.diffs.map((d) => `${d.kind}/${'expected' in d ? 'expected' : 'actual'}`).sort());
+
+test('invariant: reordering an unordered array keeps the number and kind of differences', async () => {
+  const R = seeded(1), { list, rules } = randomLists(R);
+  await holds(3000, () => {
+    const e = list(), a = list(), r = { ...rules(), unordered: ['l'] };
+    const one = kinds(diff({ l: e }, { l: a }, r)), two = kinds(diff({ l: R.shuffle(e) }, { l: R.shuffle(a) }, r));
+    return one !== two && `e=${J(e)} a=${J(a)} rules=${J(r)}: ${one}, reordered ${two}`;
+  });
+});
+
+test('invariant: a list compared with itself in another order has no difference, one-sided key or hidden difference', async () => {
+  const R = seeded(2), { list, rules } = randomLists(R);
+  await holds(3000, () => {
+    const e = list(), r = { ...rules(), unordered: ['l'] };
+    const d = diff({ l: e }, { l: R.shuffle(e) }, r);
+    return J(d) !== J({ diffs: [], onlyInExpected: [], onlyInActual: [] }) && `e=${J(e)} rules=${J(r)}: ${J(d)}`;
+  });
+});
+
+test('invariant: swapping expected and actual keeps the number of differences', async () => {
+  const R = seeded(3), { list, rules } = randomLists(R);
+  await holds(3000, () => {
+    const e = list(), a = list(), r = rules();
+    const one = diff({ l: e }, { l: a }, r).diffs.length, two = diff({ l: a }, { l: e }, r).diffs.length;
+    return one !== two && `e=${J(e)} a=${J(a)} rules=${J(r)}: ${one} differences, swapped ${two}`;
+  });
+});
+
+test('invariant: adding an ignore rule never adds a difference', async () => {
+  const R = seeded(4), { list, rules } = randomLists(R);
+  await holds(3000, () => {
+    const e = list(), a = list(), { ignore, ...r } = rules();
+    const base = diff({ l: e }, { l: a }, r).diffs.length, more = diff({ l: e }, { l: a }, { ...r, ignore: ['l[].z'] }).diffs.length;
+    return more > base && `e=${J(e)} a=${J(a)} rules=${J(r)}: ${base} differences, ${more} with ignore l[].z`;
+  });
+});
+
+test('invariant: every scenario id a run accepts keeps its own evidence file', async () => {
+  const R = seeded(5);
+  const name = () => Array.from({ length: 1 + R.int(4) }, () => R.pick(['a', 'A', 'b', '/', '_', '.', '-', ' ', ':'])).join('');
+  await holds(25, async () => {
+    const dir = tmp(), run = openRun({ outDir: dir, adapters: {}, log: quiet });
+    const ids = [...new Set(Array.from({ length: 6 }, () => `S-${name()}`))], kept = [];
+    for (const id of ids) { try { kept.push(await run.scenario({ id, title: id, kind: 'read' }, async () => {})); } catch { /* refused: it would share a file */ } }
+    const held = (s) => JSON.parse(fs.readFileSync(path.join(dir, s.evidence), 'utf8')).id;
+    const bad = kept.find((s) => held(s) !== s.id);
+    return bad && `ids ${J(ids)}: ${J(bad.id)} points at ${bad.evidence}, which holds ${J(held(bad))}`;
+  });
 });

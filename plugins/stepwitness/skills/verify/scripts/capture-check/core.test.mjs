@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyze, analyzeOperation, checkRulesFile, judgeOperation, loadCapture, nameCheck, neverCalled, parseCapture, parsePath, renderSummary, runCheck, select, toResults, CAPTURE_FORMAT, RULES_FORMAT } from './core.mjs';
+import { analyze, analyzeOperation, checkRulesFile, isJudged, judgeOperation, loadCapture, sideCounts, sideLines, nameCheck, neverCalled, parseCapture, parsePath, renderSummary, runCheck, select, toResults, CAPTURE_FORMAT, RULES_FORMAT } from './core.mjs';
 import { mergeFiles, FORMAT } from '../results/results.mjs';
+import { holds, seeded } from '../testing/random.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'capture-check-'));
@@ -25,8 +26,10 @@ test('parsePath and select handle nested keys and array elements', () => {
   assert.throws(() => parsePath('a..b'), /bad field path/);
   const s = select({ a: { b: [{ c: 1 }, {}, 'x'] } }, parsePath('a.b[].c'));
   assert.deepEqual(s.values, [{ path: 'a.b[0].c', value: 1 }]);
-  assert.deepEqual(s.absent, ['a.b[1].c']);
+  assert.deepEqual(s.absent, ['a.b[1].c', 'a.b[2].c']);
   assert.deepEqual(select({}, parsePath('a.b')), { values: [], absent: [] });
+  assert.deepEqual(select({ a: 'x' }, parsePath('a.b')), { values: [], absent: [] });
+  assert.deepEqual(select({ a: [[1]] }, parsePath('a[].b')).absent, ['a[0].b']);
 });
 
 test('type: a single type rejects others; several types accept any of them', () => {
@@ -70,6 +73,21 @@ test('required applies within each existing parent, including array elements; ne
   const m = Object.fromEntries(a.rules.map((x) => [x.field, x.mismatches.map((g) => `${g.kind}@${g.example}x${g.count}`)]));
   assert.deepEqual(m, { sorts: ['required@sortsx1'], 'sorts[].field': ['required@sorts[1].fieldx1'], 'sorts[].direction': [], 'filter.range.start': ['required@filter.range.startx1'] });
   assert.equal(v.status, 'failed');
+});
+
+test('required: an array element that is not an object lacks the key, null included; a rule on the elements themselves still judges their type', () => {
+  const r = rules({ op: { fields: { orderList: { type: 'array', required: true }, 'orderList[].orderType': { type: 'string', required: true }, 'orderList[].note.text': { type: 'string', required: true } } } });
+  const verdict = (orderList) => {
+    const { a, v } = one('op', [req('op', { orderList })], r);
+    return [v.status, a.rules[1].mismatches.map((g) => `${g.kind}@${g.example}x${g.count}`)];
+  };
+  assert.deepEqual(verdict([17]), ['failed', ['required@orderList[0].orderTypex1']]);
+  assert.deepEqual(verdict([null]), ['failed', ['required@orderList[0].orderTypex1']]);
+  assert.deepEqual(verdict([{}, 'x', { orderType: 'A' }]), ['failed', ['required@orderList[0].orderTypex2']]);
+  assert.deepEqual(verdict([{ orderType: 'A' }]), ['passed', []]);
+  assert.deepEqual(verdict([]), ['passed', []]);
+  // A nested path stays required only where its parent is present: a scalar element has no `note`.
+  assert.equal(one('op', [req('op', { orderList: [17] })], r).a.rules[2].applied, 0);
 });
 
 test('a closed operation lists fields outside the rules and stays unverified; an open one only lists them', () => {
@@ -276,4 +294,130 @@ test('reference operations are listed apart and stay out of the statuses, the co
   assert.equal(runCheck({ capture: [cap], rules: unmarked, out: path.join(dir, 'out2'), log: () => {} }), 1);
   assert.throws(() => checkRulesFile({ ...raw, operations: { r: { reference: true, fields: { a: {} } } } }), /a reference operation is not judged/);
   assert.throws(() => checkRulesFile({ ...raw, operations: { r: { reference: 'yes' } } }), /reference must be a boolean/);
+});
+
+test('requests the capture marks reference never enter the target verdict or coverage of the same operation name', () => {
+  const dir = tmp();
+  const raw = { format: RULES_FORMAT, ...SPEC, operations: { 'orders.list': { fields: { page: { type: 'integer' } } }, 'orders.detail': { fields: { id: { type: 'integer-string' } } } } };
+  const rulesFile = write(dir, 'rules.json', raw);
+  const inv = write(dir, 'inv.json', { items: ['orders.list', 'orders.detail', 'orders.export'].map((n) => ({ id: `op:${n}`, kind: 'operation', name: n })) });
+  // Only the reference page sent orders.list and orders.export; both pages sent orders.detail, the target with a wrong type.
+  const cap = write(dir, 'c.jsonl', jsonl([
+    req('orders.list', { page: 1 }, { reference: true }),
+    req('orders.export', { all: true }, { reference: true }),
+    req('orders.detail', { id: '7' }, { reference: true }), req('orders.detail', { id: 'x' }, { reference: true, outcome: 'error', code: 'E9', message: 'nope' }),
+    req('orders.detail', { id: 7 }),
+  ]));
+  const out = path.join(dir, 'out'), lines = [];
+  assert.equal(runCheck({ capture: [cap], rules: rulesFile, inventory: inv, out, log: (l) => lines.push(l) }), 1);
+  const res = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8'));
+  assert.deepEqual(res.scenarios.map((s) => [s.id, s.status, s.triggered, s.flags]), [['CAP/orders.detail', 'failed', true, []], ['CAP/orders.list', 'unverified', false, []]]);
+  assert.equal(res.scenarios[1].reason, 'no request for this operation in the capture');
+  assert.deepEqual(res.coverage.operation, { tested: 1, total: 3, untested: ['op:orders.list', 'op:orders.export'] });
+  assert.deepEqual(res.run.reference, ['orders.detail', 'orders.export', 'orders.list']);
+  assert.deepEqual(res.run.unmatched, { rulesOnly: ['orders.list'], captureOnly: [], pairs: [] });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'evidence', 'CAP_orders.detail.json'), 'utf8')).requests, 1);
+  const md = fs.readFileSync(path.join(out, 'summary.md'), 'utf8');
+  assert.match(md, /## Inventory operations never called\n\n- `op:orders\.list` orders\.list\n- `op:orders\.export` orders\.export/);
+  assert.match(md, /\| orders\.detail \| 2 \| 2 \| 0 \| 0 \| E9 "nope" x1 \|/);
+  assert.match(md, /\| orders\.detail \| failed \| 1 \| 1 \|/);
+  assert.ok(lines.includes('reference operations, not judged: orders.detail, orders.export, orders.list'));
+  // The same capture without the marks counts every request for the target.
+  const plain = write(dir, 'plain.jsonl', fs.readFileSync(cap, 'utf8').replace(/"reference":true,?/g, '').replace(/,}/g, '}'));
+  runCheck({ capture: [plain], rules: rulesFile, inventory: inv, out: path.join(dir, 'out2'), log: () => {} });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'out2', 'results.json'), 'utf8')).coverage.operation.tested, 3);
+  assert.throws(() => parseCapture(jsonl([req('a', {}, { reference: 'yes' })])), /"reference" must be a boolean/);
+});
+
+test('requests by side: totals, then one line per source; a reference page without marks shows as target requests', () => {
+  const ruleSet = rules({ 'ref.list': { reference: true }, list: { fields: {} } });
+  const records = [req('list', {}, { label: 'workbench' }), req('list', {}, { label: 'old', reference: true }), req('ref.list', {}, { label: 'old' }), req('detail', {}, { label: 'old' })];
+  const sides = sideCounts(parseCapture(jsonl(records), 'cap.jsonl'), ruleSet);
+  assert.deepEqual(sides, [{ source: 'old', target: 1, reference: 2 }, { source: 'workbench', target: 1, reference: 0 }]);
+  assert.deepEqual(sideLines(sides), ['requests by side: target 2, reference 2', '  old: target 1, reference 2', '  workbench: target 1, reference 0']);
+  // Without labels the source is the capture file, and one source needs no breakdown.
+  const bare = sideCounts(parseCapture(jsonl([req('list', {}), req('list', {}, { reference: true })]), 'dir/cap.jsonl'), ruleSet);
+  assert.deepEqual(bare, [{ source: 'dir/cap.jsonl', target: 1, reference: 1 }]);
+  assert.deepEqual(sideLines(bare), ['requests by side: target 1, reference 1']);
+  const dir = tmp(), out = path.join(dir, 'out'), lines = [];
+  runCheck({ capture: [write(dir, 'c.jsonl', jsonl(records))], rules: write(dir, 'rules.json', { format: RULES_FORMAT, ...SPEC, operations: { 'ref.list': { reference: true }, list: { fields: {} } } }), out, log: (l) => lines.push(l) });
+  assert.deepEqual(lines.filter((l) => /by side|^  (old|workbench):/.test(l)), sideLines(sides));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8')).run.sides, sides);
+  assert.match(fs.readFileSync(path.join(out, 'summary.md'), 'utf8'), /- requests by side: target 2, reference 2\n  - old: target 1, reference 2\n  - workbench: target 1, reference 0\n/);
+});
+
+test('operation names that fold to one file name keep one evidence file each', () => {
+  const dir = tmp();
+  const cap = write(dir, 'c.jsonl', jsonl([req('read.one/2', { a: 1 }), req('read.one_2', { b: 1 }), req('READ.one_2', { c: 1 }), req('plain', { d: 1 })]));
+  const rulesFile = write(dir, 'rules.json', { format: RULES_FORMAT, ...SPEC, operations: {} });
+  const out = path.join(dir, 'out');
+  runCheck({ capture: [cap], rules: rulesFile, out, log: () => {} });
+  const res = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8'));
+  assert.deepEqual(res.scenarios.map((s) => [s.id, s.evidence]), [
+    ['CAP/READ.one_2', 'evidence/CAP_READ.one_2.json'], ['CAP/plain', 'evidence/CAP_plain.json'],
+    ['CAP/read.one/2', 'evidence/CAP_read.one_2-2.json'], ['CAP/read.one_2', 'evidence/CAP_read.one_2-3.json'],
+  ]);
+  for (const s of res.scenarios) assert.equal(JSON.parse(fs.readFileSync(path.join(out, s.evidence), 'utf8')).id, s.id);
+});
+
+// ---------- invariants: what the tool promises for every capture, on seeded random inputs ----------
+
+const J = JSON.stringify;
+const checked = (dir, n, records, operations) => {
+  const out = path.join(dir, `out${n}`);
+  runCheck({ capture: [write(dir, `c${n}.jsonl`, jsonl(records))], rules: write(dir, `r${n}.json`, { format: RULES_FORMAT, ...SPEC, operations }), out, log: () => {} });
+  return { out, res: JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8')) };
+};
+
+test('invariant: every operation keeps its own evidence file, whatever characters its name has', async () => {
+  const R = seeded(11);
+  const name = () => Array.from({ length: 1 + R.int(4) }, () => R.pick(['a', 'A', 'b', '/', '_', '.', '-', ' ', ':'])).join('');
+  await holds(25, (i) => {
+    const ops = [...new Set(Array.from({ length: 6 }, name))];
+    const { out, res } = checked(tmp(), i, ops.map((o) => req(o, { a: 1 })), {});
+    const bad = res.scenarios.find((s) => JSON.parse(fs.readFileSync(path.join(out, s.evidence), 'utf8')).id !== s.id);
+    return (bad && `ops ${J(ops)}: ${J(bad.id)} points at ${bad.evidence}, which holds another id`) || (res.scenarios.length !== ops.length && `ops ${J(ops)}: ${res.scenarios.length} records`);
+  });
+});
+
+test('invariant: adding requests marked reference leaves every target record and the coverage unchanged', async () => {
+  const R = seeded(12);
+  const ops = ['list', 'detail', 'save'];
+  const operations = { list: { fields: { page: { type: 'integer' } } }, detail: { fields: { page: { type: 'integer' } } } };
+  const view = (x) => J([x.res.scenarios.map((s) => [s.id, s.status, s.triggered, s.checks.map((c) => c.status)]), x.res.coverage.operation]);
+  await holds(25, (i) => {
+    const dir = tmp();
+    const target = Array.from({ length: R.int(5) }, () => req(R.pick(ops), { page: R.pick([1, 'x']) }));
+    const reference = Array.from({ length: 1 + R.int(5) }, () => req(R.pick([...ops, 'legacy.only']), { page: 1 }, { reference: true }));
+    const alone = view(checked(dir, `${i}a`, target, operations)), mixed = view(checked(dir, `${i}b`, R.shuffle([...target, ...reference]), operations));
+    return alone !== mixed && `target ${J(target.map((t) => [t.op, t.params.page]))} + reference ${J(reference.map((t) => t.op))}: ${alone} became ${mixed}`;
+  });
+});
+
+test('invariant: every request is counted once, on the target side or the reference side, and the side counts say the same', async () => {
+  const R = seeded(13);
+  const ruleSet = rules({ 'ref.only': { reference: true } });
+  await holds(300, () => {
+    const records = Array.from({ length: 1 + R.int(8) }, () => req(R.pick(['list', 'detail', 'ref.only']), { page: 1 },
+      { ...(R.chance(0.3) && { reference: true }), ...(R.chance(0.2) && { blocked: true, outcome: undefined }), ...(R.chance(0.5) && { label: R.pick(['target page', 'reference page']) }) }));
+    const requests = parseCapture(jsonl(records));
+    const analyses = analyze(requests, ruleSet);
+    const marked = records.filter((r) => r.reference || r.op === 'ref.only').length;
+    const sum = (list, k) => list.reduce((n, x) => n + x[k], 0);
+    const judged = sum(analyses.filter(isJudged), 'requests'), apart = sum(analyses.filter((a) => !isJudged(a)), 'requests');
+    const sides = sideCounts(requests, ruleSet);
+    return J([judged, apart, sum(sides, 'target'), sum(sides, 'reference')]) !== J([records.length - marked, marked, records.length - marked, marked])
+      && `${records.length} requests, ${marked} reference: judged ${judged}, apart ${apart}, sides ${J(sides)}`;
+  });
+});
+
+test('invariant: a required key under [] is reported once per element that lacks it', async () => {
+  const R = seeded(14);
+  const ruleSet = rules({ op: { fields: { 'list[].k': { required: true } } } });
+  const has = (x) => x !== null && typeof x === 'object' && !Array.isArray(x) && Object.hasOwn(x, 'k');
+  await holds(2000, () => {
+    const list = Array.from({ length: R.int(5) }, () => R.pick([{}, { k: 'v' }, { k: null }, 17, null, 'x', [1], { other: 1 }]));
+    const reported = analyze([req('op', { list })], ruleSet)[0].rules[0].violations;
+    return reported !== list.filter((x) => !has(x)).length && `list=${J(list)}: ${reported} reported`;
+  });
 });

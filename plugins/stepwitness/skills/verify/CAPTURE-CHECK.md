@@ -28,6 +28,7 @@ one request:
 | `reason` | Optional text for `unavailable`. |
 | `blocked` | Optional `true`: the run's write gate stopped the request before it left. Such a record has no `outcome`. |
 | `label` | Optional page or step label. |
+| `reference` | Optional `true`: a reference page or entry sent the request, not the target. Such requests are counted apart and never judged, even when the target sends the same `op`. |
 
 Other keys are ignored. Only `ok` and `error` requests reached the system. Write no
 cookies, tokens or response bodies into a capture; parameters, error codes and
@@ -61,17 +62,21 @@ IDs as strings.
 - **`required`**: the key must be present in every parent object that exists. A
   nested path is required only where its parent is present; mark the parent
   required to require the whole chain. For `orderList[].orderType`, every element
-  must have the key.
+  must have the key; an element that is not an object, `null` included, lacks it.
 - **`closed: true`** declares that the listed fields are all the operation takes.
   Keys a request carries that are neither a rule path nor an ancestor of one are
   then *fields outside the rules*. A rule with no rules below it covers its whole
   subtree.
-- **`reference: true`** marks an operation sent only for comparison, such as a
-  reference page's request. The tool counts it and lists its error responses apart
-  from the judged operations. It never enters the statuses, the coverage or the
-  exit code. It takes no `fields` and no `closed`. An operation in the capture that
-  the rules do not name stays judged (`unverified`, no rules). So nothing drops out
-  of the counts unless the rules name it.
+- **`reference: true`** marks an operation that only a reference sends. The tool
+  counts it and lists its error responses apart from the judged operations. It
+  never enters the statuses, the coverage or the exit code. It takes no `fields`
+  and no `closed`. The mark covers every request of that name, so use it only when
+  the target never sends the operation. When both sides send one name, leave the
+  rule unmarked and have the capture adapter mark the reference's requests
+  (`"reference": true` on the record): the target's requests are then judged and
+  counted alone. An unmarked request of an operation the rules do not name stays
+  judged (`unverified`, no rules). So nothing drops out of the counts unless the
+  rules or the capture say so.
 - **Expectation source**: `source` is `specified`, `derived` or `observed`
   (verdict model); `basis` names the document
   section, derivation or pinned observation. A level with its own `source` replaces
@@ -83,7 +88,9 @@ IDs as strings.
 ## Judging
 
 The tool writes one results record per operation that appears in the rules or the
-capture, except `reference` operations. Each record has:
+capture, except `reference` operations. It builds the record from the target's
+requests only: requests the capture marks `reference` are left out. A name that
+only such requests carry and no rule names gets no record. Each record has:
 
 - id `CAP/<op>` and `covers: ["op:<op>"]`.
 - `triggered` when at least one of its requests reached the system.
@@ -113,9 +120,16 @@ capture, except `reference` operations. Each record has:
    remark per code and message. The summary lists each with the parameters it was
    sent with, because a person must decide whether the input was valid.
 7. `run.declaredCovers` holds `op:<op>` for every judged operation; `run.reference`
-   names the reference operations. With `--inventory` the shared coverage counts
-   against it; an inventory operation no reached request maps to is listed as never
-   called.
+   names the reference operations and the operations with reference requests, so
+   a name both sides sent appears in both. With `--inventory` the shared coverage
+   counts against it; an inventory operation no reached target request maps to is
+   listed as never called.
+8. `run.sides` holds `[{ source, target, reference }]`: how many requests each
+   source contributed to each side. A source is the request's `label`, or its
+   capture file when it has none. The console and the summary print the totals as
+   `requests by side`, with one line per source when there are several. Read it
+   before the verdicts: a reference page whose requests carry no mark shows there
+   as target requests.
 
 Field coverage counts only requests that reached the system. For each rule path:
 `non-empty` (held a value other than `null`, `""`, `[]`, `{}` at least once),
@@ -144,14 +158,15 @@ They show:
 - `results.json` (`scenario-results/1`, readable by the results merge).
 - `summary.md`.
 - `evidence/CAP_<op>.json` with the full analysis of one operation. Characters
-  outside `[A-Za-z0-9._-]` in the name become `_`.
+  outside `[A-Za-z0-9._-]` in the name become `_`. When two operation names give
+  one file name this way, or differ only in letter case, the later one in name
+  order takes `-2`, `-3` and so on. Each record's `evidence` holds its path.
 
 The summary has, per operation: request counts, shape mismatches, field coverage,
 fields outside the rules, fields with more than one type, and error responses. When
 the operation is not closed, it lists fields without a rule instead of fields
 outside the rules. It also lists inventory operations never called and a table of
-reference operations. Reference operations
-get no evidence file.
+reference operations and reference requests. Neither gets an evidence file.
 
 ## Command line
 

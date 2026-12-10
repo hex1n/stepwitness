@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { holds, seeded } from '../testing/random.mjs';
 import { coverageMarkdown, lintPlan, parsePlan, planCoverage, resolvePlan, stepRefs } from './core.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -133,6 +134,29 @@ test('variant-id-prefix: a row or child block ID must start with its scenario ID
   assert.deepEqual(rules(full('SC-1', { extra: table([['B1', 'at step 1 add B', 'B ordered']]) })), ['variant-id-prefix']);
   assert.deepEqual(rules(full('SC-1', { extra: `\n${full('SC-2.B1').replace('###', '####')}` })), ['variant-id-prefix']);
   assert.deepEqual(rules(full('SC-1', { extra: table([['SC-1.B1', 'at step 1 add B', 'B ordered']]) })), []);
+});
+
+test('reference-step-range: an Actions reference naming a step its source lacks is an error; the resolved text holds only the steps taken', () => {
+  const two = (actions) => `${full('SC-1')}\n${full('SC-2').replace(/- \*\*Actions\*\*:\n  1\. add item A\n  2\. submit the cart\n/, `- **Actions**: ${actions}\n`)}`;
+  const actions = (body) => { const a = rec(resolve(body), 'SC-2').facts.Actions; return a && [a.steps.map((s) => s.n), a.text]; };
+  // A pointer: step 99 does not exist, so nothing is taken and the missing Actions is reported too.
+  const gone = lint(two('same as SC-1 step 99'));
+  assert.deepEqual(gone.map((f) => [f.rule, f.level, f.id]), [['missing-anchor', 'error', 'SC-2'], ['reference-step-range', 'error', 'SC-2']]);
+  assert.equal(gone[1].message, 'Actions of SC-2 names step 99 of SC-1, which has 2 steps');
+  assert.deepEqual(actions(two('same as SC-1 step 99')), [[], '']);
+  // A range that runs past the end: the existing step is taken, the rest named.
+  assert.deepEqual(lint(two('same as SC-1 steps 2–4')).map((f) => f.message), ['Actions of SC-2 names step 3, 4 of SC-1, which has 2 steps']);
+  assert.deepEqual(actions(two('same as SC-1 steps 2–4')), [[2], '2. submit the cart']);
+  assert.deepEqual(rules(two('同 SC-1 第 3 步')), ['missing-anchor', 'reference-step-range']);
+  // An inline value that names another scenario's steps keeps its own text.
+  assert.deepEqual(rules(two('repeat SC-1 steps 1–3, then reload')), ['reference-step-range']);
+  assert.deepEqual(actions(two('repeat SC-1 steps 1–3, then reload')), [[1, 2], 'repeat SC-1 steps 1–3, then reload']);
+  // Steps that exist, or a whole-scenario pointer, are no finding; a step pointer's text is that step alone.
+  assert.deepEqual(rules(two('same as SC-1 step 2')), []);
+  assert.deepEqual(actions(two('same as SC-1 step 2')), [[2], '2. submit the cart']);
+  assert.deepEqual(rules(two('repeat SC-1 steps 1–2, then reload')), []);
+  assert.deepEqual(rules(two('same as SC-1')), []);
+  assert.deepEqual(actions(two('same as SC-1')), [[1, 2], '1. add item A\n2. submit the cart']);
 });
 
 test('variant-step-range: a row naming a step the base lacks is an error', () => {
@@ -306,4 +330,39 @@ test('cli: exit codes, not-v1, resolve output and coverage without an inventory'
   assert.equal(c.status, 0);
   assert.match(c.stdout, /operations 1\/1 planned/);
   assert.ok(fs.existsSync(path.join(dir, 'cov.md')));
+});
+
+// ---------- invariants: step references, on seeded random references ----------
+
+const J = JSON.stringify;
+const ROUTE = 'Route **R-BUY(item)**, shared by the scenarios below:\n\n1. open the shop\n2. add the item\n3. pay\n\n';
+const three = (id, actions) => full(id).replace(/- \*\*Actions\*\*:\n  1\. add item A\n  2\. submit the cart\n/, `- **Actions**:${actions}\n`);
+const referring = (ref) => parsePlan(`${V1}${ROUTE}${three('SC-1', '\n  1. add item A\n  2. submit the cart\n  3. pay')}\n${three('SC-2', ` ${ref}`)}`);
+
+test('invariant: the steps a reference names are the steps taken, and lint reports each one its source lacks', async () => {
+  const R = seeded(31);
+  await holds(300, () => {
+    const a = 1 + R.int(5), b = a + R.int(3);
+    const range = a === b ? `step ${a}` : `steps ${a}–${b}`, source = R.pick(['SC-1', 'R-BUY(item=A)']);
+    const ref = R.pick([`same as ${source} ${range}`, `${source} ${range}`, `repeat ${source} ${range}, then reload`, `同 ${source} 第 ${a}${a === b ? '' : `–${b}`} 步`]);
+    const plan = referring(ref);
+    const findings = lintPlan(plan).filter((f) => f.rule === 'reference-step-range');
+    const taken = (rec(resolvePlan(plan), 'SC-2').facts.Actions?.steps ?? []).map((s) => s.n);
+    const named = Array.from({ length: b - a + 1 }, (_, k) => a + k);
+    const want = named.filter((n) => n <= 3), gone = named.filter((n) => n > 3);
+    if (J(taken) !== J(want)) return `"${ref}": names ${J(named)} of 3 steps, resolve took ${J(taken)}`;
+    const said = findings.map((f) => f.message.match(/names step ([\d, ]+) of/)?.[1]).join();
+    return said !== gone.join(', ') && `"${ref}": steps ${J(gone)} do not exist, lint said ${J(said)}`;
+  });
+});
+
+test('invariant: a pointer that names steps resolves to text holding exactly those steps', async () => {
+  const R = seeded(32);
+  await holds(300, () => {
+    const a = 1 + R.int(3), b = Math.min(3, a + R.int(3));
+    const ref = `same as SC-1 ${a === b ? `step ${a}` : `steps ${a}–${b}`}`;
+    const f = rec(resolvePlan(referring(ref)), 'SC-2').facts.Actions;
+    const inText = ['add item A', 'submit the cart', 'pay'].map((t, i) => (f.text.includes(t) ? i + 1 : 0)).filter(Boolean);
+    return J(inText) !== J(f.steps.map((s) => s.n)) && `"${ref}": steps ${J(f.steps.map((s) => s.n))}, text holds steps ${J(inText)}`;
+  });
 });

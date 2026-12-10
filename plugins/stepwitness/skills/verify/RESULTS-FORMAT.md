@@ -96,4 +96,6 @@ Scenario record:
 | `checks` | `[{ name, status, source, basis?, reason?, diffs, onlyInExpected, onlyInActual, hidden? }]`; `hidden` as in interface-check's comparison rules. |
 
 A merged file's `run` holds only `merged` (the input paths), `runs` (their `run`
-objects) and `hidden` when nonempty, and the file adds `countsByLayer`.
+objects) and `hidden` when nonempty, and the file adds `countsByLayer`. Each
+record's `evidence` is rewritten to be relative to the merged file, so the inputs
+can sit in different directories.

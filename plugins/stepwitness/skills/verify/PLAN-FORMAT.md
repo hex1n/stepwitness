@@ -102,7 +102,8 @@ and replaces it like a fact; a row adds its cell to its base's.
   several scenarios share as a bold capitalized name with a digit, a hyphen or
   parameters, such as `**F1(sync)**` or `**R-BUY**`. Put a route's steps in a
   numbered list right after the name, at the start of the line. Reference it with
-  values, as in `F1(sync=off)`. The parser does not read a definition in another
+  values, as in `F1(sync=off)`. To take part of a route, name the steps after it,
+  as in `R-BUY(item=A) steps 1–2`. The parser does not read a definition in another
   form.
 - **Revisions** edit the field that owns the fact.
 

@@ -54,7 +54,8 @@ export function parsePath(p) {
 
 /**
  * Values at a parsed path: { values: [{ path, value }], absent: [path] }. `absent` lists concrete paths whose
- * parent object exists but lacks the last key; a missing intermediate object yields nothing.
+ * parent object exists but lacks the last key; a missing intermediate object yields nothing. An array element
+ * that is not an object lacks the key like an empty object does.
  */
 export function select(root, tokens) {
   const values = [], absent = [];
@@ -62,7 +63,7 @@ export function select(root, tokens) {
     if (i === tokens.length) return values.push({ path: at, value: node });
     const t = tokens[i];
     if (t === '[]') { if (Array.isArray(node)) node.forEach((x, k) => walk(x, i + 1, `${at}[${k}]`)); return; }
-    if (!isObject(node)) return;
+    if (!isObject(node)) { if (i === tokens.length - 1 && tokens[i - 1] === '[]') absent.push(`${at}.${t}`); return; }
     const p = at ? `${at}.${t}` : t;
     if (Object.hasOwn(node, t)) walk(node[t], i + 1, p);
     else if (i === tokens.length - 1) absent.push(p);
@@ -84,6 +85,7 @@ function checkRecord(r) {
   if (r.ref.line != null && !(Number.isInteger(r.ref.line) && r.ref.line > 0)) return '"ref.line" must be a positive integer';
   if (r.blocked !== undefined && typeof r.blocked !== 'boolean') return '"blocked" must be a boolean';
   if (r.label !== undefined && typeof r.label !== 'string') return '"label" must be a string';
+  if (r.reference !== undefined && typeof r.reference !== 'boolean') return '"reference" must be a boolean';
   if (r.blocked) {
     if (r.outcome !== undefined) return 'a blocked request has no "outcome"';
   } else if (!OUTCOMES.has(r.outcome)) return `"outcome" must be one of ${[...OUTCOMES].join('/')} unless "blocked" is true`;
@@ -223,8 +225,11 @@ function walkFields(node, pat, visit) {
   }
 }
 
-/** Analyze one operation's requests against its rules (or none). */
-export function analyzeOperation(name, requests, op) {
+/**
+ * Analyze one operation's requests against its rules (or none). `reference` marks the side that is only
+ * compared with, never judged: a whole operation the rules mark, or the requests a capture marks.
+ */
+export function analyzeOperation(name, requests, op, reference = !!op?.reference) {
   const reached = requests.filter(reachedOf);
   const gated = requests.filter((r) => r.blocked);
   const unanswered = requests.filter((r) => r.outcome === 'unavailable');
@@ -298,7 +303,7 @@ export function analyzeOperation(name, requests, op) {
 
   const ts = requests.map((r) => Date.parse(r.ts)).filter(Number.isFinite);
   return {
-    name, op, requests: requests.length, reached: reached.length, gated: gated.length, unanswered: unanswered.length,
+    name, op, reference, requests: requests.length, reached: reached.length, gated: gated.length, unanswered: unanswered.length,
     labels: [...new Set(requests.map((r) => r.label).filter(Boolean))].sort(),
     spanMs: ts.length ? Math.max(...ts) - Math.min(...ts) : 0,
     rules: fields.map((rule, i) => {
@@ -368,6 +373,21 @@ export function judgeOperation(a) {
 // ---------- outputs ----------
 
 const safeName = (s) => s.replace(/[^A-Za-z0-9._-]/g, '_');
+/**
+ * One evidence file name per ID. Operation names come from the system under test, so two that fold to one
+ * file name (a replaced character, or letter case on some file systems) both stay: the later takes -2, -3, ….
+ */
+function evidenceNames(ids) {
+  const taken = new Set(), out = new Map();
+  for (const id of ids) {
+    const base = safeName(id);
+    let name = base;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base}-${n}`;
+    taken.add(name.toLowerCase());
+    out.set(id, name);
+  }
+  return out;
+}
 export const scenarioId = (name) => `CAP/${name}`;
 export const opItem = (name) => `op:${name}`;
 
@@ -384,8 +404,30 @@ function remarksOf(a) {
   return out;
 }
 
-/** Whether an analysis is judged: every operation except those the rules mark `reference`. */
-export const isJudged = (a) => !a.op?.reference;
+/**
+ * Requests counted for the target and for the reference side, per source: a request's `label`, else its capture
+ * file. A reference page whose requests carry no mark shows here as target requests.
+ */
+export function sideCounts(requests, rules) {
+  const by = new Map();
+  for (const r of requests) {
+    const source = r.label ?? r.at.slice(0, r.at.lastIndexOf(':'));
+    const c = by.get(source) ?? { source, target: 0, reference: 0 };
+    c[r.reference || rules?.ops.get(r.op)?.reference ? 'reference' : 'target']++;
+    by.set(source, c);
+  }
+  return [...by.values()].sort((x, y) => x.source.localeCompare(y.source));
+}
+
+/** The side counts as lines: the totals, then one line per source when there is more than one. */
+export function sideLines(sides) {
+  const sum = (k) => sides.reduce((n, s) => n + s[k], 0);
+  return [`requests by side: target ${sum('target')}, reference ${sum('reference')}`,
+    ...(sides.length > 1 ? sides.map((s) => `  ${s.source}: target ${s.target}, reference ${s.reference}`) : [])];
+}
+
+/** Whether an analysis is judged: every one except an operation the rules mark `reference` and the requests a capture marks `reference`. */
+export const isJudged = (a) => !a.reference;
 
 /** Separator before a name's last part, so "pkg.Svc.list" ends with "Svc.list" but not with "c.list". */
 const endsWithPart = (long, short) => long.length > short.length && long.endsWith(short) && /[./:#]/.test(long[long.length - short.length - 1]);
@@ -395,7 +437,9 @@ const endsWithPart = (long, short) => long.length > short.length && long.endsWit
  * likely pairs between them (same name ignoring case, or one is the other with a qualifying prefix).
  * `noOverlap` is true when both sides are nonempty and share no name, which leaves every operation unverified.
  */
-export function nameCheck(analyses) {
+export function nameCheck(all) {
+  // Requests a capture marks `reference` are not a side to name-match: the rules never judge them.
+  const analyses = all.filter((a) => a.op || !a.reference);
   const rulesOnly = analyses.filter((a) => a.op && !a.requests).map((a) => a.name);
   const captureOnly = analyses.filter((a) => !a.op && a.requests).map((a) => a.name);
   const pairs = [];
@@ -412,14 +456,15 @@ export function nameWarnings(names) {
   const out = [];
   if (names.noOverlap) out.push('WARNING: no operation in the rules appears in the capture, so every operation is unverified for that reason alone. Compare the names on both sides, for example a qualified name in the rules against short names in the capture.');
   if (names.rulesOnly.length) out.push(`rule operations with no request in the capture (never sent, or named differently): ${names.rulesOnly.join(', ')}`);
-  if (names.captureOnly.length) out.push(`capture operations with no rule (no rule written, or named differently; mark a reference page's operations "reference"): ${names.captureOnly.join(', ')}`);
+  if (names.captureOnly.length) out.push(`capture operations with no rule (no rule written, or named differently; a reference page's requests carry "reference": true in the capture): ${names.captureOnly.join(', ')}`);
   for (const p of names.pairs) out.push(`possibly the same operation: rule "${p.rule}" and capture "${p.capture}"`);
   return out;
 }
 
-/** Build the scenario-results/1 object from analyses; operations the rules mark `reference` are listed apart and never judged. */
-export function toResults(analyses, { startedAt, target = null, inventory, layer = 'page', capture = [], rules = null }) {
+/** Build the scenario-results/1 object from analyses; the reference side is listed apart and never judged. */
+export function toResults(analyses, { startedAt, target = null, inventory, layer = 'page', capture = [], rules = null, sides = [] }) {
   const judged = analyses.filter(isJudged);
+  const files = evidenceNames(judged.map((a) => scenarioId(a.name)));
   const scenarios = judged.map((a) => {
     const v = judgeOperation(a);
     const id = scenarioId(a.name);
@@ -427,7 +472,7 @@ export function toResults(analyses, { startedAt, target = null, inventory, layer
       id, title: a.op?.title ?? a.name, layer, kind: a.op?.kind ?? (a.gated ? 'write' : 'read'), status: v.status,
       ...(v.reason && { reason: v.reason }),
       expectationSources: [...new Set(v.checks.map((c) => c.source).filter(Boolean))],
-      covers: [opItem(a.name)], triggered: a.reached > 0, durationMs: a.spanMs, evidence: `evidence/${safeName(id)}.json`,
+      covers: [opItem(a.name)], triggered: a.reached > 0, durationMs: a.spanMs, evidence: `evidence/${files.get(id)}.json`,
       flags: a.errors.length ? ['error-responses'] : [], remarks: remarksOf(a), checks: v.checks,
     };
   });
@@ -436,9 +481,9 @@ export function toResults(analyses, { startedAt, target = null, inventory, layer
   return {
     format: FORMAT,
     run: {
-      startedAt, finishedAt: new Date().toISOString(), target, selection: 'operations in the rules or the capture, except reference operations',
+      startedAt, finishedAt: new Date().toISOString(), target, selection: 'operations in the rules or the capture, except reference operations and reference requests',
       allowWrites: false, declaredCovers: declared, tool: 'capture-check', capture, rules,
-      reference: analyses.filter((a) => !isJudged(a)).map((a) => a.name),
+      reference: analyses.filter((a) => !isJudged(a)).map((a) => a.name), sides,
       unmatched: { rulesOnly: names.rulesOnly, captureOnly: names.captureOnly, pairs: names.pairs },
     },
     counts: countStatuses(scenarios),
@@ -451,10 +496,10 @@ const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const refsText = (refs, n = 3) => refs.slice(0, n).map((r) => `\`${r}\``).join(' ') + (refs.length > n ? ` +${refs.length - n}` : '');
 const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)];
 
-/** Inventory operation items no reached request maps to. */
+/** Inventory operation items no reached target request maps to; the reference side does not count. */
 export function neverCalled(analyses, inventory) {
   if (!inventory) return [];
-  const reached = new Set(analyses.filter((a) => a.reached).map((a) => opItem(a.name)));
+  const reached = new Set(analyses.filter((a) => isJudged(a) && a.reached).map((a) => opItem(a.name)));
   return inventory.items.filter((i) => i.kind === 'operation' && !reached.has(i.id));
 }
 
@@ -469,13 +514,14 @@ export function renderSummary(analyses, results, inventory) {
   const judged = analyses.filter(isJudged), reference = analyses.filter((a) => !isJudged(a));
   L.push(`Target: ${results.run.target ?? 'not given'}. Capture: ${results.run.capture.length} file(s). Rules: ${results.run.rules ?? 'none'}.`, '');
   for (const line of summaryLines(results)) L.push(`- ${line}`);
+  if (results.run.sides.length) L.push(...sideLines(results.run.sides).map((l, i) => (i ? `  - ${l.trim()}` : `- ${l}`)));
   L.push('', '## Operations', '');
   const byId = new Map(results.scenarios.map((s) => [s.id, s]));
   L.push(...table(['Operation', 'Status', 'Requests', 'Reached', 'Gated', 'No response', 'Mismatches', 'Error responses'],
     judged.map((a) => [a.name, byId.get(scenarioId(a.name)).status, a.requests, a.reached, a.gated, a.unanswered,
       a.rules.reduce((n, r) => n + r.violations, 0), a.errors.reduce((n, e) => n + e.count, 0)])));
   if (reference.length) {
-    L.push('', '## Reference operations (not judged)', '', 'Marked `reference` in the rules: counted here only, outside the statuses, the coverage and the exit code.', '');
+    L.push('', '## Reference operations (not judged)', '', 'Operations the rules mark `reference` and requests the capture marks `reference`: counted here only, outside the statuses, the coverage and the exit code.', '');
     L.push(...table(['Operation', 'Requests', 'Reached', 'Gated', 'No response', 'Error responses'],
       reference.map((a) => [a.name, a.requests, a.reached, a.gated, a.unanswered,
         a.errors.map((e) => `${e.code}${e.message ? ` "${e.message}"` : ''} x${e.count}`).join('; ') || 0])));
@@ -522,10 +568,19 @@ export function renderSummary(analyses, results, inventory) {
   return L.join('\n') + '\n';
 }
 
-/** Analyze every operation in the rules or the capture, sorted by name. */
+/**
+ * Analyze every operation in the rules or the capture, sorted by name. Requests the capture marks `reference`
+ * are analyzed apart from the target's requests of the same name, so they never enter its verdict or coverage.
+ * A name that only such requests carry and no rule names has no target side.
+ */
 export function analyze(requests, rules) {
   const names = [...new Set([...(rules?.ops.keys() ?? []), ...requests.map((r) => r.op)])].sort();
-  return names.map((n) => analyzeOperation(n, requests.filter((r) => r.op === n), rules?.ops.get(n)));
+  return names.flatMap((n) => {
+    const op = rules?.ops.get(n), all = requests.filter((r) => r.op === n);
+    if (op?.reference) return [analyzeOperation(n, all, op)];
+    const own = all.filter((r) => !r.reference), ref = all.filter((r) => r.reference);
+    return [...(op || own.length ? [analyzeOperation(n, own, op)] : []), ...(ref.length ? [analyzeOperation(n, ref, undefined, true)] : [])];
+  });
 }
 
 /**
@@ -541,7 +596,7 @@ export function runCheck({ capture, rules, inventory, out, target, layer = 'page
   const ruleSet = loadRules(rules);
   const inv = inventory ? loadInventory(inventory) : undefined;
   const analyses = analyze(cap.requests, ruleSet);
-  const results = toResults(analyses, { startedAt, target: target ?? null, inventory: inv, layer, capture: cap.files, rules });
+  const results = toResults(analyses, { startedAt, target: target ?? null, inventory: inv, layer, capture: cap.files, rules, sides: sideCounts(cap.requests, ruleSet) });
   fs.mkdirSync(path.join(out, 'evidence'), { recursive: true });
   for (const [i, a] of analyses.filter(isJudged).entries()) {
     const s = results.scenarios[i];
@@ -554,6 +609,7 @@ export function runCheck({ capture, rules, inventory, out, target, layer = 'page
   if (results.run.reference.length) log(`reference operations, not judged: ${results.run.reference.join(', ')}`);
   for (const s of results.scenarios) log(`${s.status.toUpperCase().padEnd(10)} ${s.id}${s.flags.length ? ` [${s.flags.join(',')}]` : ''}${s.reason ? `  -- ${s.reason}` : ''}`);
   for (const line of summaryLines(results)) log(line);
+  for (const line of sideLines(results.run.sides)) log(line);
   log(`summary: ${path.join(out, 'summary.md')}`);
   return results.scenarios.length && results.scenarios.every((s) => s.status === 'passed') ? 0 : 1;
 }

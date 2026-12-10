@@ -1,5 +1,6 @@
 // The scenario-results/1 format every layer writes: status counts, inventory coverage, summary lines, merge.
 import fs from 'node:fs';
+import path from 'node:path';
 
 export const FORMAT = 'scenario-results/1';
 export const STATUSES = ['passed', 'failed', 'blocked', 'unverified', 'skipped'];
@@ -97,12 +98,17 @@ export function summaryLines(results) {
 /**
  * Merge results files from any layer: write the merged file when `out` is given, log the summary and
  * per-layer counts, and return the exit code (0 only for a nonempty selection that all passed).
+ * A record's `evidence` is relative to the file that holds it, so the merged file re-anchors each on itself.
  */
 export function mergeFiles({ paths, inventory, out, log = console.log }) {
   if (!paths?.length) throw new Error('merge needs at least one results file');
   const files = paths.map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
   for (const [i, r] of files.entries()) if (r.format !== FORMAT) throw new Error(`${paths[i]}: format is ${r.format}, expected ${FORMAT}`);
-  const scenarios = files.flatMap((r) => r.scenarios);
+  const outDir = out ? path.dirname(path.resolve(out)) : null;
+  const moved = (s, from) => (outDir && typeof s.evidence === 'string' && s.evidence
+    ? { ...s, evidence: path.relative(outDir, path.resolve(path.dirname(from), s.evidence)).split(path.sep).join('/') }
+    : s);
+  const scenarios = files.flatMap((r, i) => r.scenarios.map((s) => moved(s, paths[i])));
   const declared = files.flatMap((r) => r.run.declaredCovers ?? []);
   const inv = inventory ? loadInventory(inventory) : undefined;
   const hidden = hiddenTotals(scenarios);

@@ -18,6 +18,7 @@ export const RULES = {
   'duplicate-id': ['error', 'a scenario or variant ID is defined twice'],
   'variant-id-prefix': ['error', 'a variant ID does not start with its scenario ID'],
   'variant-step-range': ['error', 'a variant row names a step its scenario does not have'],
+  'reference-step-range': ['error', 'an Actions reference names a step the scenario or route it points at does not have'],
   'start-variant-missing': ['error', 'a variant row starts from a variant that does not exist'],
   'variant-no-expected': ['error', 'a variant row has empty Expected Results'],
   'unknown-id': ['error', 'a referenced scenario ID does not exist, or a wildcard matches none'],
@@ -308,7 +309,12 @@ function resolver(plan) {
     } else if (f && ptr) {
       const target = plan.byId.get(ptr.id);
       const tv = target.children ? fact(target, name) : variantFacts(target)?.facts[name];
-      if (tv) v = { ...tv, origin: 'reference', via: ptr.id, note: f.text, from: tv.from, line: tv.line, ...(name === 'Actions' && { steps: subset(tv.steps, ptr.steps) }) };
+      if (tv) v = { ...tv, origin: 'reference', via: ptr.id, note: f.text, from: tv.from, line: tv.line };
+      if (tv && name === 'Actions') {
+        v.steps = subset(tv.steps, ptr.steps);
+        // A pointer that names steps takes only those, so the text holds those steps and no others.
+        if (tv.steps && ptr.steps) v.text = v.steps.map((s) => `${s.n}. ${s.text}`).join('\n');
+      }
     } else if (f) {
       v = { text: f.text, from: node.id, line: f.line, origin: 'own' };
       if (name === 'Actions' && f.steps.length) v.steps = f.steps;
@@ -326,20 +332,38 @@ function resolver(plan) {
   }
 
   const subset = (steps, wanted) => (steps && wanted ? steps.filter((s) => wanted.includes(s.n)) : steps);
+  const lacking = (steps, wanted) => (wanted ?? []).filter((n) => !steps.some((s) => s.n === n));
+  const actionsOf = (target) => (target.children ? fact(target, 'Actions') : variantFacts(target)?.facts.Actions);
 
-  /** { steps, via } of an inline Actions value that names a route or another scenario; null when there are none to take. */
-  function referencedSteps(text) {
+  /** Steps the node's own Actions reference names that the scenario or route it points at lacks: { via, missing: [n], has } or null. */
+  function stepGaps(node) {
+    const f = node.fields.Actions;
+    if (!f || f.steps.length) return null;
+    const ptr = pointer(node, f);
+    const ref = ptr ? { via: ptr.id, steps: actionsOf(plan.byId.get(ptr.id))?.steps, wanted: ptr.steps } : inlineRef(f.text);
+    const missing = ref?.steps ? lacking(ref.steps, ref.wanted) : [];
+    return missing.length ? { via: ref.via, missing, has: ref.steps.length } : null;
+  }
+
+  /**
+   * The route or scenario an inline Actions value names: { via, steps, wanted }. `steps` are the source's
+   * (null when it has none), `wanted` the step numbers the text names after it, or null for all of them.
+   */
+  function inlineRef(text) {
+    const wantedAfter = (m) => { const w = stepRefs(text.slice(m.index + m[0].length).split(/[；;。]/)[0]); return w.length ? w : null; };
     for (const [name, def] of plan.named) {
-      if (def.steps.length && new RegExp(`(?<![A-Za-z0-9-])${esc(name)}(?![A-Za-z0-9-])`).test(text)) return { steps: def.steps, via: name };
+      const m = def.steps.length ? text.match(new RegExp(`(?<![A-Za-z0-9-])${esc(name)}(?![A-Za-z0-9-])`)) : null;
+      if (m) return { via: name, steps: def.steps, wanted: wantedAfter(m) };
     }
     const m = text.match(new RegExp(ID_CORE));
     const target = m && plan.byId.get(m[0]);
-    if (!target) return null;
-    const tv = target.children ? fact(target, 'Actions') : variantFacts(target)?.facts.Actions;
-    if (!tv?.steps) return null;
-    const after = text.slice(m.index + m[0].length);
-    const wanted = stepRefs(after.split(/[；;。]/)[0]);
-    return { steps: subset(tv.steps, wanted.length ? wanted : null), via: target.id };
+    return target ? { via: target.id, steps: actionsOf(target)?.steps ?? null, wanted: wantedAfter(m) } : null;
+  }
+
+  /** { steps, via } of an inline Actions value that names a route or another scenario; null when there are none to take. */
+  function referencedSteps(text) {
+    const ref = inlineRef(text);
+    return ref?.steps ? { steps: subset(ref.steps, ref.wanted), via: ref.via } : null;
   }
 
   const executable = (node) => !!fact(node, 'Actions') || !node.children.length;
@@ -409,7 +433,7 @@ function resolver(plan) {
     return out;
   }
 
-  return { fact, executable, statusOf, coversOf, variantFacts, startOf, rowSteps, pointer };
+  return { fact, executable, statusOf, coversOf, variantFacts, startOf, rowSteps, pointer, stepGaps };
 }
 
 /** Every executable ID with its resolved facts, status and covers. */
@@ -482,6 +506,8 @@ export function lintPlan(plan) {
     if (a) {
       for (const l of a.rangeLines) add('actions-not-numbered', l, n.id, `a step written as a range ("N–M.") is not a list item; write each step`);
       if (!a.steps.length && !R.pointer(n, a) && !R.fact(n, 'Actions')?.steps) add('actions-not-numbered', a.line, n.id, `Actions of ${n.id} is not a numbered list and names no route or scenario whose steps it takes`);
+      const gap = R.stepGaps(n);
+      if (gap) add('reference-step-range', a.line, n.id, `Actions of ${n.id} names step ${gap.missing.join(', ')} of ${gap.via}, which has ${gap.has} steps`);
     }
     const o = n.fields.Observes;
     if (o && !R.pointer(n, o) && !THRESHOLD_RE.test(o.text)) add('observes-threshold', o.line, n.id, `Observes of ${n.id} states no time threshold and not "business threshold: none specified"`);

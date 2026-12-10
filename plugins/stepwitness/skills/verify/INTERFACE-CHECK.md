@@ -41,6 +41,11 @@ process.exitCode = run.finish(inventory).exitCode;
 
 `run.scenario(meta, body)`: `meta` is `{ id, title, kind: 'read'|'write', covers: [itemId],
 remarks?: [text] }`; `remarks` start the record's remarks. IDs are unique within a run.
+An ID names its evidence file and baseline directory, with characters outside
+`[A-Za-z0-9._-]` replaced by `_`. Two IDs that give one file name this way, or
+differ only in letter case, stop the run like a duplicate ID. Two `observed` check
+names of one scenario that give one baseline file name block that scenario
+(`plan`). The message names both; rename one.
 A scenario not matching `grep` is not run and returns `null`; its `covers` still count
 as mapped. A `write` scenario without `allowWrites`
 is `skipped` and its body never runs. `body(s)` receives:
@@ -170,7 +175,7 @@ cases read as equal.
 |---|---|
 | `paths: [path]` | Compare only these subtrees. |
 | `ignore: [path]` | Skip these subtrees. Wins over `paths`. |
-| `unordered: [path]` | Match these arrays' elements as a multiset under the other rules. |
+| `unordered: [path]` | Match these arrays' elements as a multiset under the other rules. The pairing leaves as few elements unmatched as the rules allow, whatever the element order. Identical elements pair first. With `commonKeysOnly`, an element can fit several partners, so the one-sided keys listed for the other pairs depend on the pairing. |
 | `keys: { path: [key] }` | At the object at each path, compare only the listed keys; a listed key on one side only still counts. |
 | `commonKeysOnly: true` | Compare keys present in both expected and actual; list one-sided keys as patterns in `onlyInExpected` / `onlyInActual` instead of diffs. |
 

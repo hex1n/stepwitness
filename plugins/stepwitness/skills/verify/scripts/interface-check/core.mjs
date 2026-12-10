@@ -122,8 +122,8 @@ export function diff(expected, actual, rules = {}) {
     return null;
   };
 
-  // hide is false while unordered matching tries candidate pairs, so trials count nothing.
-  function walk(e, a, conc, pat, out, hide = true) {
+  // final is false while unordered matching tries candidate pairs, so trials record no hidden difference and no one-sided key.
+  function walk(e, a, conc, pat, out, final = true) {
     const te = typeOf(e), ta = typeOf(a);
     if (te !== ta) return out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     if (te === 'object') {
@@ -133,30 +133,48 @@ export function diff(expected, actual, rules = {}) {
         const cp = join(pat, k), cc = join(conc, k);
         const skip = skippedBy(cp);
         if (skip) {
-          if (hide && (!(k in a) || !(k in e) || !same(e[k], a[k]))) {
+          if (final && (!(k in a) || !(k in e) || !same(e[k], a[k]))) {
             const key = `${skip.rule}\u0000${skip.path}`;
             hidden.set(key, { ...skip, count: (hidden.get(key)?.count ?? 0) + 1 });
           }
           continue;
         }
-        if (!(k in a)) { if (rules.commonKeysOnly) sides.e.add(cp); else out.push({ path: cc, kind: 'missing', expected: e[k] }); continue; }
-        if (!(k in e)) { if (rules.commonKeysOnly) sides.a.add(cp); else out.push({ path: cc, kind: 'extra', actual: a[k] }); continue; }
-        walk(e[k], a[k], cc, cp, out, hide);
+        if (!(k in a)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'missing', expected: e[k] }); else if (final) sides.e.add(cp); continue; }
+        if (!(k in e)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'extra', actual: a[k] }); else if (final) sides.a.add(cp); continue; }
+        walk(e[k], a[k], cc, cp, out, final);
       }
     } else if (te === 'array') {
       const cp = pat + '[]';
       if (unordered.has(pat)) {
-        const free = a.map((_, i) => i);
-        e.forEach((x, i) => {
-          const j = free.findIndex((k) => { const t = []; walk(x, a[k], '', cp, t, false); return t.length === 0; });
-          if (j < 0) out.push({ path: `${conc}[${i}]`, kind: 'unmatched', expected: x });
-          else { if (hide) walk(x, a[free[j]], `${conc}[${i}]`, cp, [], true); free.splice(j, 1); }
+        // A maximum matching, so element order cannot change the verdict: under commonKeysOnly one element can
+        // fit several partners, and taking the first would leave another element without its only partner.
+        // Identical elements pair first, so two equal lists in another order report no one-sided key and no hidden difference.
+        const tried = e.map(() => new Map());
+        const fits = (i, k) => {
+          if (!tried[i].has(k)) { const t = []; walk(e[i], a[k], '', cp, t, false); tried[i].set(k, t.length === 0); }
+          return tried[i].get(k);
+        };
+        const owner = a.map(() => -1);
+        const place = (i, seen) => {
+          for (let k = 0; k < a.length; k++) if (owner[k] < 0 && same(e[i], a[k])) { owner[k] = i; return true; }
+          for (let k = 0; k < a.length; k++) if (owner[k] < 0 && fits(i, k)) { owner[k] = i; return true; }
+          for (let k = 0; k < a.length; k++) {
+            if (owner[k] < 0 || seen.has(k) || !fits(i, k)) continue;
+            seen.add(k);
+            if (place(owner[k], seen)) { owner[k] = i; return true; }
+          }
+          return false;
+        };
+        const alone = e.map((_, i) => i).filter((i) => !place(i, new Set()));
+        for (const i of alone) out.push({ path: `${conc}[${i}]`, kind: 'unmatched', expected: e[i] });
+        owner.forEach((i, k) => {
+          if (i < 0) out.push({ path: `${conc}[${k}]`, kind: 'unmatched', actual: a[k] });
+          else if (final) walk(e[i], a[k], `${conc}[${i}]`, cp, [], true);
         });
-        for (const k of free) out.push({ path: `${conc}[${k}]`, kind: 'unmatched', actual: a[k] });
         return;
       }
       if (e.length !== a.length) out.push({ path: conc || '$', kind: 'length', expected: e.length, actual: a.length });
-      for (let i = 0; i < Math.min(e.length, a.length); i++) walk(e[i], a[i], `${conc}[${i}]`, cp, out, hide);
+      for (let i = 0; i < Math.min(e.length, a.length); i++) walk(e[i], a[i], `${conc}[${i}]`, cp, out, final);
     } else if (e !== a) {
       out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     }
@@ -259,6 +277,18 @@ class Blocked extends Error {
 
 const safeName = (s) => s.replace(/[^A-Za-z0-9._-]/g, '_');
 
+/**
+ * Record that `name` owns its file name in `taken`; the other name when a different one already owns it.
+ * File names fold every character `safeName` replaces, and letter case on some file systems.
+ */
+function fileTakenBy(taken, name) {
+  const key = safeName(name).toLowerCase();
+  const other = taken.get(key);
+  if (other !== undefined && other !== name) return other;
+  taken.set(key, name);
+  return null;
+}
+
 /** Remarks given up front (basis, pending decision, sample change) must be an array of strings. */
 export function checkRemarks(remarks, where) {
   if (remarks !== undefined && !(Array.isArray(remarks) && remarks.every((r) => typeof r === 'string'))) throw new Error(`${where}: remarks must be an array of strings`);
@@ -275,6 +305,7 @@ export function openRun(options) {
   const scenarios = [];
   const declared = new Set();
   const ids = new Set();
+  const idFiles = new Map();
   fs.mkdirSync(path.join(o.outDir, 'evidence'), { recursive: true });
 
   async function scenario(meta, body) {
@@ -284,11 +315,14 @@ export function openRun(options) {
     checkRemarks(meta.remarks, `scenario ${id}`);
     if (ids.has(id)) throw new Error(`duplicate scenario id ${id}`);
     ids.add(id);
+    const sameFile = fileTakenBy(idFiles, id);
+    if (sameFile !== null) throw new Error(`scenario ids ${sameFile} and ${id} map to the same evidence and baseline file name ${safeName(id)}; rename one`);
     covers.forEach((c) => declared.add(c));
     if (o.grep && !o.grep.test(id)) return null;
     const started = Date.now();
     const evidence = { id, title, calls: [], checks: [] };
     const checks = [], remarks = [...(meta.remarks ?? [])];
+    const baselineFiles = new Map();
     let thrown = null;
 
     const s = {
@@ -304,6 +338,8 @@ export function openRun(options) {
         let v;
         if (type === 'observed') {
           if (!o.baselineDir) throw new Error('observed expectations need baselineDir');
+          const sameBaseline = fileTakenBy(baselineFiles, name);
+          if (sameBaseline !== null) throw new Blocked('plan', `checks "${sameBaseline}" and "${name}" of ${id} map to the same baseline file name ${safeName(name)}.json; rename one`);
           v = judgeObserved(obs, { baselineFile: path.join(o.baselineDir, safeName(id), safeName(name) + '.json'), update: o.updateBaseline, compare, target: o.target ?? null });
         } else if (type === 'specified' || type === 'derived') {
           v = judgeValue(obs, { source: type, basis: expectation.basis, value: expectation.value, compare });

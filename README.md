@@ -74,7 +74,7 @@ codex plugin add stepwitness@stepwitness
 
 ## 维护：脚本自测
 
-技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的四个工具各带一套测试，只用 Node 自带的测试运行器，不装依赖包。工具按 Node 20 或更高版本编写；四套测试在 Node 26.7.0 上全部通过（2026-12-10：capture-check 16、interface-check 26、plan-check 24、results 17），其他版本没有实跑过。
+技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的四个工具各带一套测试，只用 Node 自带的测试运行器，不装依赖包。每套里除了举例的测试，还有一组不变量测试：把约定里“每个”“从不”“只有”这类句子写成性质，用固定种子的随机输入（`scripts/testing/random.mjs`）去验，失败时打印反例。工具按 Node 20 或更高版本编写；四套测试在 Node 26.7.0 上全部通过（2026-12-10：capture-check 24、interface-check 33、plan-check 27、results 19），其他版本没有实跑过。
 
 ```sh
 node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs

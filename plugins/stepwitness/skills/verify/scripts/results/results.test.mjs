@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { holds, seeded } from '../testing/random.mjs';
 import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, summaryLines, writeReached, FORMAT } from './results.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +67,29 @@ test('mergeFiles combines layers into one tested/total and exits 0 only when eve
   assert.ok(lines.includes('  page: selected 1, passed 1, failed 0, blocked 0, unverified 0, skipped 0'));
   const f = write(dir, 'f.json', results([sc('F1', 'page', 'failed', ['C1'])]));
   assert.equal(mergeFiles({ paths: [a, f], log: () => {} }), 1);
+});
+
+test('mergeFiles re-anchors each evidence path on the merged file, whatever directory each input sits in', () => {
+  const dir = tmp();
+  const put = (sub, id, layer) => {
+    fs.mkdirSync(path.join(dir, sub, 'evidence'), { recursive: true });
+    fs.writeFileSync(path.join(dir, sub, 'evidence', 'observation.json'), JSON.stringify({ id }));
+    return write(path.join(dir, sub), 'results.json', results([{ ...sc(id, layer, 'passed', ['OP1']), evidence: 'evidence/observation.json' }, sc(`${id}-bare`, layer, 'passed', ['OP1'])]));
+  };
+  const page = put('page', 'P1', 'page'), iface = put(path.join('runs', 'interface'), 'A1', 'interface');
+  const out = path.join(dir, 'merged.json');
+  assert.equal(mergeFiles({ paths: [page, iface], out, log: () => {} }), 0);
+  const m = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.deepEqual(m.scenarios.map((s) => [s.id, s.evidence]), [
+    ['P1', 'page/evidence/observation.json'], ['P1-bare', undefined],
+    ['A1', 'runs/interface/evidence/observation.json'], ['A1-bare', undefined],
+  ]);
+  for (const s of m.scenarios.filter((x) => x.evidence)) assert.equal(JSON.parse(fs.readFileSync(path.resolve(dir, s.evidence), 'utf8')).id, s.id);
+  // Merging the merged file again from another directory keeps the paths resolvable.
+  fs.mkdirSync(path.join(dir, 'final'));
+  const again = path.join(dir, 'final', 'all.json');
+  mergeFiles({ paths: [out], out: again, log: () => {} });
+  assert.deepEqual(JSON.parse(fs.readFileSync(again, 'utf8')).scenarios.filter((x) => x.evidence).map((s) => s.evidence), ['../page/evidence/observation.json', '../runs/interface/evidence/observation.json']);
 });
 
 test('mergeFiles rejects an empty list and a file in another format', () => {
@@ -196,4 +220,26 @@ test('mergeFiles sums hidden differences across files into run.hidden and prints
   mergeFiles({ paths: [plain], out: out2, log: (l) => lines2.push(l) });
   assert.equal('hidden' in JSON.parse(fs.readFileSync(out2, 'utf8')).run, false);
   assert.ok(!lines2.some((l) => l.startsWith('hidden')));
+});
+
+// ---------- invariant, on seeded random directory layouts ----------
+
+test('invariant: every evidence path in a merged file resolves from that file, wherever the inputs and the output sit', async () => {
+  const R = seeded(21);
+  await holds(25, () => {
+    const dir = tmp();
+    const where = () => path.join(dir, ...Array.from({ length: R.int(3) }, () => R.pick(['page', 'interface', 'runs', 'x'])), `d${R.int(1e6)}`);
+    const inputs = Array.from({ length: 1 + R.int(3) }, (_, i) => {
+      const d = where();
+      fs.mkdirSync(path.join(d, 'evidence'), { recursive: true });
+      fs.writeFileSync(path.join(d, 'evidence', 'e.json'), JSON.stringify({ id: `S${i}` }));
+      return write(d, 'results.json', results([{ ...sc(`S${i}`, 'page', 'passed', []), evidence: 'evidence/e.json' }]));
+    });
+    const outDir = where();
+    fs.mkdirSync(outDir, { recursive: true });
+    mergeFiles({ paths: inputs, out: path.join(outDir, 'merged.json'), log: () => {} });
+    const wrong = JSON.parse(fs.readFileSync(path.join(outDir, 'merged.json'), 'utf8')).scenarios
+      .filter((s) => { const f = path.resolve(outDir, s.evidence); return !fs.existsSync(f) || JSON.parse(fs.readFileSync(f, 'utf8')).id !== s.id; });
+    return wrong.length && `${wrong.length} of ${inputs.length} evidence path(s) do not resolve to their own file, e.g. ${wrong[0].evidence}`;
+  });
 });
