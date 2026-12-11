@@ -41,11 +41,14 @@ process.exitCode = run.finish(inventory).exitCode;
 
 `run.scenario(meta, body)`: `meta` is `{ id, title, kind: 'read'|'write', covers: [itemId],
 remarks?: [text] }`; `remarks` start the record's remarks. IDs are unique within a run.
-An ID names its evidence file and baseline directory, with characters outside
-`[A-Za-z0-9._-]` replaced by `_`. Two IDs that give one file name this way, or
-differ only in letter case, stop the run like a duplicate ID. Two `observed` check
-names of one scenario that give one baseline file name block that scenario
-(`plan`). The message names both; rename one.
+An ID names its evidence file and baseline directory, and an `observed` check name
+names its baseline file. The file name is the name with characters outside
+`[A-Za-z0-9._-]` replaced by `_`, then `-` and the first 12 hex digits of the
+SHA-256 of the original name, as in `read.one_2-<hash>`. So IDs such as
+`read.one/2`, `read.one_2` and `READ.one/2` each keep their own files, on any file
+system; `fileName(name)` is exported. A repeated ID stops the run. Only a hash
+collision could still give two names one file; that stops the run too (an ID) or
+blocks the scenario (`plan`, a check name), naming both.
 A scenario not matching `grep` is not run and returns `null`; its `covers` still count
 as mapped. A `write` scenario without `allowWrites`
 is `skipped` and its body never runs. `body(s)` receives:
@@ -55,7 +58,7 @@ is `skipped` and its body never runs. `body(s)` receives:
   `blocked`; an unknown adapter name blocks it with category `plan`.
 - `s.check(name, observation, expectation)` → records one check. `expectation` is
   `{ type: 'specified'|'derived', basis, value, compare }` or `{ type: 'observed', compare }`.
-  For `observed`, the baseline is `<baselineDir>/<id>/<name>.json`.
+  For `observed`, the baseline is `<baselineDir>/<file name of id>/<file name of name>.json`.
 - `s.compare(name, target, reference, { compare, expectedErrors })` → calls both
   `{ adapter, operation, input }` concurrently and records an equivalence check (source `derived`).
 - `s.remark(text)` → a remark on the scenario record.
@@ -138,11 +141,20 @@ Expectation sources:
   `{ "outcome": "ok", "data" }` or `{ "outcome": "error", "code", "message"? }`.
   `basis` names the document and its revision and is required. `file` is relative
   to the case table. A message is compared only when the value gives one.
-- `{ "type": "observed" }`: the baseline `baselines/<id>/result.json` beside the case
-  table, holding when and against which target it was recorded, the request and the result. No baseline, or a baseline for a different
-  request, → `unverified` and nothing is written. `--update-baseline` writes the
-  current observation (the verdict stays `unverified` when there was none to compare).
-  A difference from the baseline → `failed`: behavior changed, correctness open.
+- `{ "type": "observed" }`: the baseline `baselines/<file name of id>/<file name of result>.json`
+  beside the case table (file names as under `run.scenario`), holding the scenario ID
+  and check name it belongs to, when and against which target it was recorded, the
+  request and the result. No baseline, or a baseline for a different request, →
+  `unverified` and nothing is written. A baseline whose recorded scenario ID or check
+  name differs from this one's → `blocked` (`tooling`); it is neither compared nor
+  overwritten. `--update-baseline` writes the current observation (the verdict stays
+  `unverified` when there was none to compare). A difference from the baseline →
+  `failed`: behavior changed, correctness open.
+  A baseline in the old layout (`baselines/<id>/result.json`, characters replaced
+  but no hash) records no owner, and another ID may have shared its file, so it is
+  never compared: the check is `unverified` and its reason says whether the old file
+  matches. Check that reason, then run once with `--update-baseline` to record each
+  baseline under its new name; the old files are left in place.
 
 ## Comparison rules
 
@@ -201,10 +213,16 @@ the results merge with the same arguments and output.
 Exit codes: 0 when the selection is nonempty and every scenario passed, 1 otherwise,
 2 for usage or configuration errors.
 
+The whole case table is checked before the first adapter call and before any file is
+written: IDs (missing, repeated, sharing a file name), kinds, targets, expectations,
+compare rules, remarks, adapter names against the adapters file, and `covers`
+against `--inventory`. Every error found is printed, one line per case, and the run
+exits 2 having called no adapter and written nothing.
+
 ## Results format (`scenario-results/1`)
 
 `results.json` is the shared results format.
 
-Evidence file `evidence/<id>.json`: `{ id, title, calls: [{ adapter, operation, input,
+Evidence file `evidence/<file name of id>.json`: `{ id, title, calls: [{ adapter, operation, input,
 exitCode, durationMs, reason?, stdout }], checks: [check with expected value] }`.
 `stdout` is the adapter's parsed output (raw text when it was not one valid output).

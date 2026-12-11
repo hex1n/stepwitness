@@ -1,5 +1,6 @@
 // Interface-check core: call adapters, compare, judge, and write results with evidence.
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
@@ -288,14 +289,30 @@ export function judgeValue(obs, { source = 'specified', basis, value, compare = 
   return { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
 }
 
-/** Check one observation against a pinned baseline file; writes it, with its provenance, only when update is true. */
-export function judgeObserved(obs, { baselineFile, update = false, compare = {}, target = null }) {
+/**
+ * Check one observation against a pinned baseline file; writes it, with its provenance and owner, only when update is true.
+ * `scenario` and `check` name the owner: a baseline records them and is compared only when both match. `legacyFile`
+ * is where the old layout kept it; such a file records no owner, so it is reported but never compared.
+ */
+export function judgeObserved(obs, { baselineFile, legacyFile = null, scenario, check, update = false, compare = {}, target = null }) {
+  if (typeof scenario !== 'string' || typeof check !== 'string') throw new Error('an observed expectation needs the scenario id and check name its baseline belongs to');
   const base = { source: 'observed', basis: baselineFile, flags: [], diffs: [], onlyInExpected: [], onlyInActual: [] };
   if (!obs.usable) return { ...base, status: 'blocked', category: obs.category, reason: obs.reason };
   const current = { request: obs.request, result: resultOf(obs) };
   const old = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null;
+  if (old && (old.scenario !== scenario || old.check !== check)) {
+    // Another scenario or check owns this file (or it names no owner); comparing or overwriting it would mix the two.
+    return { ...base, status: 'blocked', category: 'tooling',
+      reason: `baseline file belongs to scenario ${JSON.stringify(old.scenario)} check ${JSON.stringify(old.check)}, not ${JSON.stringify(scenario)} ${JSON.stringify(check)}; it is neither compared nor overwritten` };
+  }
   let v;
-  if (!old) v = { ...base, status: 'unverified', reason: 'no baseline; this observation is recorded only' };
+  if (!old && legacyFile && fs.existsSync(legacyFile)) {
+    const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
+    const hint = JSON.stringify(legacy.request) !== JSON.stringify(current.request) ? 'its request differs'
+      : compareResults(legacy.result, current.result, compare).diffs.length ? 'it differs from this observation' : 'it matches this observation';
+    v = { ...base, status: 'unverified',
+      reason: `only an old-layout baseline exists (${legacyFile}); it records no scenario or check and another one may share its file name, so it is not compared (${hint}); --update-baseline records this observation under the new name` };
+  } else if (!old) v = { ...base, status: 'unverified', reason: 'no baseline; this observation is recorded only' };
   else if (JSON.stringify(old.request) !== JSON.stringify(current.request)) v = { ...base, status: 'unverified', reason: 'baseline request differs; not comparable' };
   else {
     const r = compareResults(old.result, current.result, compare);
@@ -304,7 +321,7 @@ export function judgeObserved(obs, { baselineFile, update = false, compare = {},
   }
   if (update) {
     fs.mkdirSync(path.dirname(baselineFile), { recursive: true });
-    fs.writeFileSync(baselineFile, JSON.stringify({ recordedAt: new Date().toISOString(), target, ...current }, null, 1) + '\n');
+    fs.writeFileSync(baselineFile, JSON.stringify({ scenario, check, recordedAt: new Date().toISOString(), target, ...current }, null, 1) + '\n');
     v.reason = [v.reason, 'baseline written'].filter(Boolean).join('; ');
   }
   return v;
@@ -333,11 +350,19 @@ class Blocked extends Error {
 const safeName = (s) => s.replace(/[^A-Za-z0-9._-]/g, '_');
 
 /**
- * Record that `name` owns its file name in `taken`; the other name when a different one already owns it.
- * File names fold every character `safeName` replaces, and letter case on some file systems.
+ * The file name of a scenario id or check name: its readable safe form, then a short hash of the original name.
+ * The safe form folds characters and some file systems fold letter case; the hash keeps every name apart.
  */
-function fileTakenBy(taken, name) {
-  const key = safeName(name).toLowerCase();
+export const fileName = (name) => `${safeName(name)}-${crypto.createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 12)}`;
+// The file name the old layout used, read only to report that such a baseline exists.
+const legacyName = (name) => safeName(name);
+
+/**
+ * Record that `name` owns its file name in `taken`; the other name when a different one already owns it.
+ * With the hash in every name this fires only on a hash collision; it is kept so such a run stops instead of mixing files.
+ */
+export function fileTakenBy(taken, name) {
+  const key = fileName(name).toLowerCase();
   const other = taken.get(key);
   if (other !== undefined && other !== name) return other;
   taken.set(key, name);
@@ -371,7 +396,7 @@ export function openRun(options) {
     if (ids.has(id)) throw new Error(`duplicate scenario id ${id}`);
     ids.add(id);
     const sameFile = fileTakenBy(idFiles, id);
-    if (sameFile !== null) throw new Error(`scenario ids ${sameFile} and ${id} map to the same evidence and baseline file name ${safeName(id)}; rename one`);
+    if (sameFile !== null) throw new Error(`scenario ids ${sameFile} and ${id} map to the same evidence and baseline file name ${fileName(id)}; rename one`);
     covers.forEach((c) => declared.add(c));
     if (o.grep && !o.grep.test(id)) return null;
     const started = Date.now();
@@ -394,8 +419,12 @@ export function openRun(options) {
         if (type === 'observed') {
           if (!o.baselineDir) throw new Error('observed expectations need baselineDir');
           const sameBaseline = fileTakenBy(baselineFiles, name);
-          if (sameBaseline !== null) throw new Blocked('plan', `checks "${sameBaseline}" and "${name}" of ${id} map to the same baseline file name ${safeName(name)}.json; rename one`);
-          v = judgeObserved(obs, { baselineFile: path.join(o.baselineDir, safeName(id), safeName(name) + '.json'), update: o.updateBaseline, compare, target: o.target ?? null });
+          if (sameBaseline !== null) throw new Blocked('plan', `checks "${sameBaseline}" and "${name}" of ${id} map to the same baseline file name ${fileName(name)}.json; rename one`);
+          v = judgeObserved(obs, {
+            baselineFile: path.join(o.baselineDir, fileName(id), fileName(name) + '.json'),
+            legacyFile: path.join(o.baselineDir, legacyName(id), legacyName(name) + '.json'),
+            scenario: id, check: name, update: o.updateBaseline, compare, target: o.target ?? null,
+          });
         } else if (type === 'specified' || type === 'derived') {
           v = judgeValue(obs, { source: type, basis: expectation.basis, value: expectation.value, compare });
         } else throw new Error(`scenario ${id}: unknown expectation type ${type}`);
@@ -452,7 +481,7 @@ export function openRun(options) {
       ? { status: 'skipped', reason: 'write scenario; writes are not allowed in this run' }
       : aggregate(checks, thrown);
     if (verdict.status === 'failed' && thrown && thrown !== 'skip') remarks.push(`later step blocked: ${thrown.reason}`);
-    const evidencePath = `evidence/${safeName(id)}.json`;
+    const evidencePath = `evidence/${fileName(id)}.json`;
     fs.writeFileSync(path.join(o.outDir, evidencePath), JSON.stringify(evidence, null, 1) + '\n');
     const entry = {
       id, title, layer: o.layer, kind, status: verdict.status,

@@ -7,12 +7,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases } from './cli.mjs';
 import { holds, seeded } from '../testing/random.mjs';
-import { callAdapter, coverage, diff, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
+import { callAdapter, coverage, diff, fileName, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
 // An adapter is any command; these run small inline Node programs.
-const nodeAdapter = (code, timeoutMs = 10000) => ({ command: [process.execPath, '-e', code], cwd: process.cwd(), timeoutMs });
+// Calls that must finish get a bound a loaded machine's process start cannot reach; tests that need a timeout set their own.
+const nodeAdapter = (code, timeoutMs = 120000) => ({ command: [process.execPath, '-e', code], cwd: process.cwd(), timeoutMs });
 const echo = (out) => nodeAdapter(`process.stdin.resume();process.stdin.on('end',()=>process.stdout.write(${JSON.stringify(JSON.stringify(out))}))`);
 const ok = (data) => ({ usable: true, outcome: 'ok', data });
 const err = (code, message) => ({ usable: true, outcome: 'error', code, message });
@@ -135,15 +136,46 @@ test('specified: needs a basis; compares outcome, code and optional message', ()
 test('observed: no baseline is unverified and writes nothing unless asked; then it pins', () => {
   const dir = tmp();
   const file = path.join(dir, 'b', 'x.json');
+  const owner = { baselineFile: file, scenario: 'S', check: 'c' };
   const obs = { ...ok({ a: 1 }), request: { adapter: 'a', operation: 'op', input: {} } };
-  assert.equal(judgeObserved(obs, { baselineFile: file }).status, 'unverified');
+  assert.throws(() => judgeObserved(obs, { baselineFile: file }), /needs the scenario id and check name/);
+  assert.equal(judgeObserved(obs, owner).status, 'unverified');
   assert.equal(fs.existsSync(file), false);
-  assert.equal(judgeObserved(obs, { baselineFile: file, update: true }).status, 'unverified');
-  assert.equal(judgeObserved(obs, { baselineFile: file }).status, 'passed');
-  const changed = judgeObserved({ ...obs, data: { a: 2 } }, { baselineFile: file });
+  assert.equal(judgeObserved(obs, { ...owner, update: true }).status, 'unverified');
+  assert.deepEqual([JSON.parse(fs.readFileSync(file, 'utf8')).scenario, JSON.parse(fs.readFileSync(file, 'utf8')).check], ['S', 'c']);
+  assert.equal(judgeObserved(obs, owner).status, 'passed');
+  const changed = judgeObserved({ ...obs, data: { a: 2 } }, owner);
   assert.equal(changed.status, 'failed');
   assert.match(changed.reason, /correctness is open/);
-  assert.equal(judgeObserved({ ...obs, request: { ...obs.request, input: { k: 1 } } }, { baselineFile: file }).status, 'unverified');
+  assert.equal(judgeObserved({ ...obs, request: { ...obs.request, input: { k: 1 } } }, owner).status, 'unverified');
+});
+
+test('observed: a baseline another scenario or check owns is neither compared nor overwritten', () => {
+  const dir = tmp(), file = path.join(dir, 'x.json');
+  const obs = { ...ok({ a: 1 }), request: { adapter: 'a', operation: 'op', input: {} } };
+  judgeObserved(obs, { baselineFile: file, scenario: 'S', check: 'c', update: true });
+  const before = fs.readFileSync(file, 'utf8');
+  for (const [scenario, check] of [['T', 'c'], ['S', 'd']]) {
+    const v = judgeObserved(obs, { baselineFile: file, scenario, check, update: true });
+    assert.deepEqual([v.status, v.category], ['blocked', 'tooling']);
+    assert.match(v.reason, /belongs to scenario "S" check "c"/);
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('observed: an old-layout baseline is reported, never compared, and updating records the new one', () => {
+  const dir = tmp(), legacyFile = path.join(dir, 'old', 'result.json'), baselineFile = path.join(dir, 'new', 'result.json');
+  const obs = { ...ok({ a: 1 }), request: { adapter: 'a', operation: 'op', input: {} } };
+  fs.mkdirSync(path.dirname(legacyFile));
+  fs.writeFileSync(legacyFile, JSON.stringify({ request: obs.request, result: { outcome: 'ok', data: { a: 1 } } }));
+  const opts = { baselineFile, legacyFile, scenario: 'S', check: 'result' };
+  const v = judgeObserved(obs, opts);
+  assert.equal(v.status, 'unverified');
+  assert.match(v.reason, /old-layout baseline .* not compared \(it matches this observation\)/);
+  assert.match(judgeObserved({ ...obs, data: { a: 2 } }, opts).reason, /it differs from this observation/);
+  judgeObserved(obs, { ...opts, update: true });
+  assert.equal(judgeObserved(obs, opts).status, 'passed');
+  assert.ok(fs.existsSync(legacyFile));
 });
 
 test('adapter: valid output is usable; unavailable is an environment block', async () => {
@@ -216,33 +248,26 @@ test('run: statuses, write gate, grep, evidence and results file', async () => {
   assert.ok(fs.existsSync(path.join(out, 'results.json')));
 });
 
-test('run: two scenario ids or two observed check names that would share a file are refused, naming both', async () => {
+test('run: ids and check names that fold to one safe name keep files of their own; a repeated id is refused', async () => {
   const dir = tmp(), baselineDir = path.join(dir, 'baseline');
   const adapters = { one: echo({ outcome: 'ok', data: { v: 1 }, raw: {} }), two: echo({ outcome: 'ok', data: { v: 2 }, raw: {} }) };
-  const value = (v) => ({ type: 'specified', basis: 'spec', value: { outcome: 'ok', data: { v } } });
   const run = openRun({ outDir: path.join(dir, 'out'), adapters, baselineDir, updateBaseline: true, log: quiet });
-  const first = await run.scenario({ id: 'read.one/2', title: 'first', kind: 'read' }, async (s) => { s.check('v', await s.call('one', 'op', {}), value(1)); });
-  await assert.rejects(run.scenario({ id: 'read.one_2', title: 'second', kind: 'read' }, async () => {}), /scenario ids read\.one\/2 and read\.one_2 map to the same evidence and baseline file name read\.one_2/);
-  await assert.rejects(run.scenario({ id: 'READ.one/2', title: 'case only', kind: 'read' }, async () => {}), /scenario ids read\.one\/2 and READ\.one\/2 map to the same/);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'out', first.evidence), 'utf8')).id, 'read.one/2');
+  const recs = [];
+  for (const id of ['read.one/2', 'read.one_2', 'READ.one/2']) {
+    recs.push(await run.scenario({ id, title: id, kind: 'read' }, async (s) => { s.check('result', await s.call('one', 'op', {}), { type: 'observed' }); }));
+  }
+  assert.equal(new Set(recs.map((r) => r.evidence.toLowerCase())).size, 3);
+  for (const r of recs) assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'out', r.evidence), 'utf8')).id, r.id);
+  await assert.rejects(run.scenario({ id: 'read.one_2', title: 'again', kind: 'read' }, async () => {}), /duplicate scenario id read\.one_2/);
 
   const points = await run.scenario({ id: 'SC-1', title: 'two points', kind: 'read' }, async (s) => {
     s.check('point/a', await s.call('one', 'op', {}), { type: 'observed' });
-    s.check('point/a', await s.call('one', 'op', {}), { type: 'observed' });
     s.check('point_a', await s.call('two', 'op', {}), { type: 'observed' });
+    s.check('Point/a', await s.call('two', 'op', {}), { type: 'observed' });
   });
-  assert.deepEqual([points.status, points.category], ['blocked', 'plan']);
-  assert.match(points.reason, /checks "point\/a" and "point_a" of SC-1 map to the same baseline file name point_a\.json/);
-  // The first name's baseline is intact: the refused check wrote nothing over it.
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(baselineDir, 'SC-1', 'point_a.json'), 'utf8')).result, { outcome: 'ok', data: { v: 1 } });
-  // Distinct file names in one scenario, and the same check name in another scenario, are fine.
-  const apart = await run.scenario({ id: 'SC-2', title: 'apart', kind: 'read' }, async (s) => {
-    s.check('point/a', await s.call('one', 'op', {}), { type: 'observed' });
-    s.check('point/b', await s.call('two', 'op', {}), { type: 'observed' });
-    s.check('v', await s.call('one', 'op', {}), value(1));
-    s.check('V', await s.call('one', 'op', {}), value(1));
-  });
-  assert.deepEqual([apart.status, apart.checks.map((c) => c.status)], ['unverified', ['unverified', 'unverified', 'passed', 'passed']]);
+  assert.deepEqual(points.checks.map((c) => c.status), ['unverified', 'unverified', 'unverified']);
+  const held = (check) => JSON.parse(fs.readFileSync(path.join(baselineDir, fileName('SC-1'), fileName(check) + '.json'), 'utf8'));
+  assert.deepEqual(['point/a', 'point_a', 'Point/a'].map((c) => [held(c).check, held(c).result.data.v]), [['point/a', 1], ['point_a', 2], ['Point/a', 2]]);
 });
 
 test('run: an all-passed nonempty selection exits 0; an empty selection does not', async () => {
@@ -494,4 +519,74 @@ test('invariant: reordering an unordered array keeps the verdict and the number 
     const show = (d) => `${kinds(d)} hidden ${hiddenSum(d)}`;
     return show(one) !== show(two) && `e=${J(e)} a=${J(a)} rules=${J(r)}: ${show(one)}, reordered ${show(two)}`;
   });
+});
+
+// ---------- invariants: names and the case table ----------
+
+// Names that `safeName` folds together: the same letters with characters it replaces, and other letter case.
+const foldedPair = (R) => {
+  const stem = Array.from({ length: 1 + R.int(4) }, () => R.pick(['a', 'b', '1', '.', '-'])).join('');
+  const sep = () => R.pick(['_', '/', ' ', ':', '#', '中']);
+  const one = `S${sep()}${stem}`;
+  let two = `S${sep()}${stem}`;
+  if (two === one) two = one.toUpperCase() === one ? `s${one.slice(1)}` : one.toUpperCase();
+  return [one, two];
+};
+
+test('invariant: two ids or check names that fold to one safe name, run apart, never read each other\'s baseline', async () => {
+  const R = seeded(7);
+  const adapters = { one: echo({ outcome: 'ok', data: { v: 1 }, raw: {} }), two: echo({ outcome: 'ok', data: { v: 2 }, raw: {} }) };
+  await holds(12, async () => {
+    const [x, y] = foldedPair(R), dir = tmp(), baselineDir = path.join(dir, 'baselines');
+    const byId = R.chance(0.5);
+    const runOnce = async (n, name, adapter, update) => {
+      const run = openRun({ outDir: path.join(dir, `out${n}`), adapters, baselineDir, updateBaseline: update, log: quiet });
+      const id = byId ? name : 'SC-1', check = byId ? 'result' : name;
+      return run.scenario({ id, title: id, kind: 'read' }, async (s) => { s.check(check, await s.call(adapter, 'op', {}), { type: 'observed' }); });
+    };
+    await runOnce(1, x, 'one', true);
+    const second = await runOnce(2, y, R.pick(['one', 'two']), false);
+    if (second.status !== 'unverified' || !/no baseline/.test(second.reason)) return `${J(x)} then ${J(y)} (${byId ? 'ids' : 'checks'}): second run ${second.status} -- ${second.reason}`;
+    const again = await runOnce(3, x, 'one', false);
+    return again.status !== 'passed' && `${J(x)} rerun after ${J(y)}: ${again.status} -- ${again.reason}`;
+  });
+});
+
+test('invariant: a case table with any static error calls no adapter and writes nothing', async () => {
+  const R = seeded(8);
+  await holds(15, () => {
+    const dir = tmp(), calls = path.join(dir, 'calls.log');
+    const counting = nodeAdapter(`require('fs').appendFileSync(${J(calls)}, 'x');process.stdout.write(${J(J({ outcome: 'ok', data: 1, raw: '' }))})`);
+    fs.writeFileSync(path.join(dir, 'adapters.json'), J({ a: counting }));
+    fs.writeFileSync(path.join(dir, 'inv.json'), J({ format: 'scope-inventory/1', items: [{ id: 'OP1', name: 'op', kind: 'operation' }] }));
+    const good = (id, kind = 'read') => ({ id, title: id, kind, target: { adapter: 'a', operation: 'op', input: {} }, expect: { type: 'specified', basis: 'doc', value: { outcome: 'ok', data: 1 } } });
+    const breakers = [
+      (c) => ({ ...c, id: 'C-0' }), (c) => ({ ...c, kind: 'delete' }), (c) => ({ ...c, target: { adapter: 'nope', operation: 'op' } }),
+      (c) => ({ ...c, expect: { type: 'reference', adapter: 'missing' } }), (c) => ({ ...c, compare: { sorted: true } }),
+      (c) => ({ ...c, remarks: 'x' }), (c) => ({ ...c, covers: ['OP9'] }), (c) => ({ ...c, expect: { type: 'specified', basis: 'doc', file: 'none.json' } }),
+      (c) => ({ ...c, title: '' }), (c) => ({ ...c, expect: { type: 'guess' } }),
+    ];
+    const cases = Array.from({ length: 2 + R.int(4) }, (_, i) => good(`C-${i}`, R.pick(['read', 'write'])));
+    const broken = new Set(Array.from({ length: 1 + R.int(2) }, () => 1 + R.int(cases.length - 1)));
+    for (const i of broken) cases[i] = R.pick(breakers)(cases[i]);
+    fs.writeFileSync(path.join(dir, 'cases.json'), J({ cases }));
+    const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--inventory', 'inv.json', '--out', 'out', '--allow-writes'], { cwd: dir, encoding: 'utf8' });
+    if (cli.status !== 2) return `cases ${J(cases)}: exit ${cli.status}, stderr ${cli.stderr}`;
+    if (fs.existsSync(calls)) return `cases ${J(cases)}: ${fs.readFileSync(calls, 'utf8').length} adapter call(s) before the error`;
+    if (fs.existsSync(path.join(dir, 'out'))) return `cases ${J(cases)}: the output directory was written`;
+    const listed = cli.stderr.split('\n').filter((l) => /^ {2}case /.test(l)).length;
+    return listed < broken.size && `cases ${J(cases)}: ${broken.size} broken case(s), ${listed} reported\n${cli.stderr}`;
+  });
+});
+
+test('cli: the review\'s write run with read.one/2 and read.one_2 runs both, each with its own evidence', () => {
+  const dir = tmp();
+  const write = (name, value) => fs.writeFileSync(path.join(dir, name), J(value));
+  write('adapters.json', { a: echo({ outcome: 'ok', data: { v: 1 }, raw: '' }) });
+  const kase = (id) => ({ id, title: id, kind: 'write', target: { adapter: 'a', operation: 'op', input: {} }, expect: { type: 'specified', basis: 'doc', value: { outcome: 'ok', data: { v: 1 } } } });
+  write('cases.json', { cases: [kase('read.one/2'), kase('read.one_2')] });
+  const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', 'out', '--allow-writes'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  const results = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'results.json'), 'utf8'));
+  assert.deepEqual(results.scenarios.map((x) => JSON.parse(fs.readFileSync(path.join(dir, 'out', x.evidence), 'utf8')).id), ['read.one/2', 'read.one_2']);
 });

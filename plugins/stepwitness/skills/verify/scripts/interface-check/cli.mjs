@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkRemarks, checkRules, loadAdapters, loadInventory, openRun } from './core.mjs';
+import { checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun } from './core.mjs';
 import { mergeFiles } from '../results/results.mjs';
 
 const USAGE = `usage:
@@ -23,43 +23,69 @@ function parseArgs(argv) {
   return opts;
 }
 
-/** Validate a case table and resolve specified-value files relative to it. */
-export function loadCases(file) {
+/**
+ * Validate a whole case table before anything runs and resolve specified-value files relative to it.
+ * Every static error is collected and thrown together, so a table either runs whole or not at all:
+ * ids (missing, duplicate, sharing a file name), kinds, targets, expectations, compare rules, remarks,
+ * and, when given, adapter names against `adapters` and covers against `inventory`.
+ */
+export function loadCases(file, { adapters, inventory } = {}) {
   const dir = path.dirname(path.resolve(file));
   const table = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const ids = new Set();
-  for (const c of table.cases ?? []) {
-    const where = `case ${c.id ?? '?'}`;
-    if (!c.id || !c.title) throw new Error(`${where}: needs id and title`);
-    if (ids.has(c.id)) throw new Error(`${where}: duplicate id`);
-    ids.add(c.id);
-    if (c.kind !== 'read' && c.kind !== 'write') throw new Error(`${where}: kind must be read or write`);
-    if (!c.target?.adapter || !c.target?.operation) throw new Error(`${where}: target needs adapter and operation`);
-    checkRules(c.compare ?? {});
-    checkRemarks(c.remarks, where);
+  const cases = table.cases ?? [];
+  if (!Array.isArray(cases)) throw new Error(`${file}: "cases" must be an array`);
+  const errors = [];
+  const ids = new Set(), files = new Map();
+  const known = inventory && new Set(inventory.items.map((i) => i.id));
+  cases.forEach((c, n) => {
+    const where = `case ${typeof c?.id === 'string' && c.id ? c.id : `#${n + 1}`}`;
+    const bad = (msg) => errors.push(`${where}: ${msg}`);
+    const attempt = (fn) => { try { fn(); } catch (e) { errors.push(e.message.startsWith(where) ? e.message : `${where}: ${e.message}`); } };
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return bad('is not an object');
+    if (typeof c.id !== 'string' || !c.id || !c.title) bad('needs id and title');
+    if (typeof c.id === 'string' && c.id) {
+      if (ids.has(c.id)) bad('duplicate id');
+      else {
+        ids.add(c.id);
+        const other = fileTakenBy(files, c.id);
+        if (other !== null) bad(`shares its evidence and baseline file name with case ${other}; rename one`);
+      }
+    }
+    if (c.kind !== 'read' && c.kind !== 'write') bad('kind must be read or write');
+    if (!c.target?.adapter || !c.target?.operation) bad('target needs adapter and operation');
+    else if (adapters && !Object.hasOwn(adapters, c.target.adapter)) bad(`target adapter ${c.target.adapter} is not in the adapters file`);
+    attempt(() => checkRules(c.compare ?? {}));
+    attempt(() => checkRemarks(c.remarks, where));
+    if (c.covers !== undefined && !(Array.isArray(c.covers) && c.covers.every((x) => typeof x === 'string'))) bad('covers must be an array of strings');
+    else if (known) for (const id of c.covers ?? []) if (!known.has(id)) bad(`covers ${id}, which the inventory lacks`);
     const e = c.expect ?? {};
     if (e.type === 'reference') {
-      if (!e.adapter) throw new Error(`${where}: reference expectation needs adapter`);
+      if (!e.adapter) bad('reference expectation needs adapter');
+      else if (adapters && !Object.hasOwn(adapters, e.adapter)) bad(`reference adapter ${e.adapter} is not in the adapters file`);
     } else if (e.type === 'specified') {
-      if (!e.basis) throw new Error(`${where}: specified expectation needs basis`);
-      if (('value' in e) === ('file' in e)) throw new Error(`${where}: specified expectation needs exactly one of value or file`);
-      if (e.file) e.value = JSON.parse(fs.readFileSync(path.resolve(dir, e.file), 'utf8'));
-    } else if (e.type !== 'observed') throw new Error(`${where}: expect.type must be reference, specified or observed`);
+      if (!e.basis) bad('specified expectation needs basis');
+      if (('value' in e) === ('file' in e)) bad('specified expectation needs exactly one of value or file');
+      else if (e.file) attempt(() => { e.value = JSON.parse(fs.readFileSync(path.resolve(dir, e.file), 'utf8')); });
+    } else if (e.type !== 'observed') bad('expect.type must be reference, specified or observed');
+  });
+  if (errors.length) {
+    const err = new Error(`${file}: ${errors.length} error(s); nothing was run\n  ${errors.join('\n  ')}`);
+    err.errors = errors;
+    throw err;
   }
-  return { dir, cases: table.cases ?? [] };
+  return { dir, cases };
 }
 
 async function runTable(opts) {
   for (const k of ['cases', 'adapters', 'out']) if (!opts[k]) throw new Error(`--${k} is required`);
-  const { dir, cases } = loadCases(opts.cases);
+  // Everything static is read and checked before the first adapter call and before any file is written.
+  const adapters = loadAdapters(opts.adapters);
   const inventory = opts.inventory ? loadInventory(opts.inventory) : undefined;
-  if (inventory) {
-    const known = new Set(inventory.items.map((i) => i.id));
-    for (const c of cases) for (const id of c.covers ?? []) if (!known.has(id)) throw new Error(`case ${c.id}: covers ${id}, which the inventory lacks`);
-  }
+  const grep = opts.grep ? new RegExp(opts.grep) : undefined;
+  const { dir, cases } = loadCases(opts.cases, { adapters, inventory });
   const run = openRun({
-    outDir: opts.out, adapters: loadAdapters(opts.adapters), target: opts.target,
-    grep: opts.grep ? new RegExp(opts.grep) : undefined, selection: opts.grep ? `--grep ${opts.grep}` : 'all',
+    outDir: opts.out, adapters, target: opts.target,
+    grep, selection: opts.grep ? `--grep ${opts.grep}` : 'all',
     allowWrites: !!opts['allow-writes'], updateBaseline: !!opts['update-baseline'], baselineDir: path.join(dir, 'baselines'),
   });
   for (const c of cases) {
