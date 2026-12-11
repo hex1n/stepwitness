@@ -47,7 +47,12 @@ grouping nodes and named-definition form that PLAN-FORMAT.md sets. Beyond those:
   takes its steps from what it names: a named route, or another scenario's steps
   (`same as SC-01 steps 1–2`, or the localized `同 SC-01 第 1–2 步`). Steps named
   after a route (`R-BUY(item=A) steps 1–2`) select from it the same way; without
-  them the value takes every step.
+  them the value takes every step. A reference reads as a call: the name, an
+  optional parameter list right after it, then the step selection. The whole
+  parameter list is skipped, brackets nested and quoted text included, so
+  `R-BUY(note="retry step 2")` takes every step and
+  `R-BUY(note="retry step 5") step 2` takes step 2. A list that does not close
+  is reported as `reference-unparsed`.
 - **Named definition**: a footprint that names one also carries the lifecycle
   stated in its definition.
 - **Pointer**: a fact whose whole value is `same as <ID>`, `as in <ID>`, `see <ID>`,
@@ -77,6 +82,7 @@ have been lost and needs the author's confirmation.
 | `variant-id-prefix` | error | A row or dotted child-block ID does not start with its scenario's ID and a dot. |
 | `variant-step-range` | error | A row names a step its base lacks. |
 | `reference-step-range` | error | An Actions reference names a step the scenario or route it points at lacks. The steps that exist are still taken. |
+| `reference-unparsed` | error | An Actions reference opens a parameter list after the route or scenario it names and does not close it, so the steps it takes cannot be read. |
 | `start-variant-missing` | error | A row starts from a variant that does not exist. |
 | `variant-no-expected` | error | A row's Expected Results is empty or a dash. |
 | `unknown-id` | error | A referenced ID, either end of a range (`SC-01.B1–B3`), or a wildcard (`SC-01.*`) matches nothing. |

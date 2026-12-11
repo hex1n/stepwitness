@@ -366,3 +366,31 @@ test('invariant: a pointer that names steps resolves to text holding exactly tho
     return J(inText) !== J(f.steps.map((s) => s.n)) && `"${ref}": steps ${J(f.steps.map((s) => s.n))}, text holds steps ${J(inText)}`;
   });
 });
+
+test('a route call reads its step selection after the parameter list, never inside it', () => {
+  const taken = (ref) => (rec(resolvePlan(referring(ref)), 'SC-2').facts.Actions?.steps ?? []).map((s) => s.n);
+  const found = (ref) => lintPlan(referring(ref)).map((f) => f.rule);
+  assert.deepEqual(taken('R-BUY(note="retry step 2")'), [1, 2, 3]);
+  assert.deepEqual(found('R-BUY(note="retry step 2")'), []);
+  assert.deepEqual(taken('R-BUY(note="retry step 5") step 2'), [2]);
+  assert.deepEqual(found('R-BUY(note="retry step 5") step 2'), []);
+  assert.deepEqual(taken('R-BUY(note="a (b) step 3", n=(1)) steps 1–2'), [1, 2]);
+  assert.deepEqual(taken('R-BUY（备注="第 3 步"）第 1 步'), [1]);
+  assert.deepEqual(found('R-BUY(note="retry step 2) step 1'), ['reference-unparsed']);
+  assert.deepEqual(found('R-BUY(item=A steps 1–2'), ['reference-unparsed']);
+});
+
+test('invariant: numbers inside a route call\'s parameters never change the steps it takes', async () => {
+  const R = seeded(33);
+  const word = () => R.pick(['step 2', 'steps 1–3', '第 4 步', 'step 9', 'x', '(y)', '"q)"', "'s (7)'", '“step 5”', '']);
+  await holds(300, () => {
+    const a = 1 + R.int(3), b = Math.min(3, a + R.int(3));
+    const tail = R.pick(['', ` step ${a}`, ` steps ${a}–${b}`, `, then reload`]);
+    const args = Array.from({ length: 1 + R.int(3) }, (_, k) => `p${k}=${word()}`).join(', ');
+    const bare = `R-BUY${tail}`, called = `R-BUY(${args})${tail}`;
+    const steps = (ref) => J((rec(resolvePlan(referring(ref)), 'SC-2').facts.Actions?.steps ?? []).map((s) => s.n));
+    const errs = (ref) => J(lintPlan(referring(ref)).map((f) => f.rule));
+    if (steps(bare) !== steps(called)) return `"${called}" took ${steps(called)}, "${bare}" took ${steps(bare)}`;
+    return errs(bare) !== errs(called) && `"${called}" lint ${errs(called)}, "${bare}" lint ${errs(bare)}`;
+  });
+});

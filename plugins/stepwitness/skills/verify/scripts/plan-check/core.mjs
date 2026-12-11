@@ -19,6 +19,7 @@ export const RULES = {
   'variant-id-prefix': ['error', 'a variant ID does not start with its scenario ID'],
   'variant-step-range': ['error', 'a variant row names a step its scenario does not have'],
   'reference-step-range': ['error', 'an Actions reference names a step the scenario or route it points at does not have'],
+  'reference-unparsed': ['error', 'an Actions reference opens a parameter list after the route or scenario it names that does not close'],
   'start-variant-missing': ['error', 'a variant row starts from a variant that does not exist'],
   'variant-no-expected': ['error', 'a variant row has empty Expected Results'],
   'unknown-id': ['error', 'a referenced scenario ID does not exist, or a wildcard matches none'],
@@ -51,6 +52,25 @@ const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
 const isBlank = (l) => !l.trim();
 const isTable = (l) => l.trim().startsWith('|');
 const unbold = (s) => s.replace(/^\*\*(.+?)\*\*/, '$1');
+
+const OPEN = { '(': ')', '（': '）' };
+const QUOTES = { '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’', '「': '」', '『': '』' };
+/**
+ * Where a call's parameter list ends: `i` itself when no list opens at `i`, the index after its closing bracket
+ * when one does, or -1 when it does not close. Brackets nest, either width closes either, and brackets inside quotes do not count.
+ */
+export function argsEnd(text, i) {
+  if (!OPEN[text[i]]) return i;
+  let depth = 0, quote = null;
+  for (let k = i; k < text.length; k++) {
+    const ch = text[k];
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (QUOTES[ch]) quote = QUOTES[ch];
+    else if (OPEN[ch]) depth++;
+    else if (ch === ')' || ch === '）') { if (--depth === 0) return k + 1; }
+  }
+  return -1;
+}
 
 /** Step numbers a piece of text names ("step 3", "steps 2–4", or the localized form), expanded. */
 export function stepRefs(text) {
@@ -350,14 +370,30 @@ function resolver(plan) {
    * (null when it has none), `wanted` the step numbers the text names after it, or null for all of them.
    */
   function inlineRef(text) {
-    const wantedAfter = (m) => { const w = stepRefs(text.slice(m.index + m[0].length).split(/[；;。]/)[0]); return w.length ? w : null; };
+    // Read the reference as a call: the name, an optional parameter list right after it, then the step selection.
+    // The whole parameter list is skipped, so a number inside it (note="retry step 2") never selects a step.
+    const after = (m) => {
+      const end = m.index + m[0].length;
+      const close = argsEnd(text, end);
+      if (close < 0) return { wanted: null, unclosed: true };
+      const w = stepRefs(text.slice(close).split(/[；;。]/)[0]);
+      return { wanted: w.length ? w : null };
+    };
     for (const [name, def] of plan.named) {
       const m = def.steps.length ? text.match(new RegExp(`(?<![A-Za-z0-9-])${esc(name)}(?![A-Za-z0-9-])`)) : null;
-      if (m) return { via: name, steps: def.steps, wanted: wantedAfter(m) };
+      if (m) return { via: name, steps: def.steps, ...after(m) };
     }
     const m = text.match(new RegExp(ID_CORE));
     const target = m && plan.byId.get(m[0]);
-    return target ? { via: target.id, steps: actionsOf(target)?.steps ?? null, wanted: wantedAfter(m) } : null;
+    return target ? { via: target.id, steps: actionsOf(target)?.steps ?? null, ...after(m) } : null;
+  }
+
+  /** The route or scenario whose parameter list, in the node's own inline Actions reference, does not close: { via } or null. */
+  function unclosedRef(node) {
+    const f = node.fields.Actions;
+    if (!f || f.steps.length || pointer(node, f)) return null;
+    const ref = inlineRef(f.text);
+    return ref?.unclosed ? { via: ref.via } : null;
   }
 
   /** { steps, via } of an inline Actions value that names a route or another scenario; null when there are none to take. */
@@ -433,7 +469,7 @@ function resolver(plan) {
     return out;
   }
 
-  return { fact, executable, statusOf, coversOf, variantFacts, startOf, rowSteps, pointer, stepGaps };
+  return { fact, executable, statusOf, coversOf, variantFacts, startOf, rowSteps, pointer, stepGaps, unclosedRef };
 }
 
 /** Every executable ID with its resolved facts, status and covers. */
@@ -508,6 +544,8 @@ export function lintPlan(plan) {
       if (!a.steps.length && !R.pointer(n, a) && !R.fact(n, 'Actions')?.steps) add('actions-not-numbered', a.line, n.id, `Actions of ${n.id} is not a numbered list and names no route or scenario whose steps it takes`);
       const gap = R.stepGaps(n);
       if (gap) add('reference-step-range', a.line, n.id, `Actions of ${n.id} names step ${gap.missing.join(', ')} of ${gap.via}, which has ${gap.has} steps`);
+      const open = R.unclosedRef(n);
+      if (open) add('reference-unparsed', a.line, n.id, `Actions of ${n.id} opens a parameter list after ${open.via} that does not close (a bracket or quote is left open), so which steps it takes cannot be read`);
     }
     const o = n.fields.Observes;
     if (o && !R.pointer(n, o) && !THRESHOLD_RE.test(o.text)) add('observes-threshold', o.line, n.id, `Observes of ${n.id} states no time threshold and not "business threshold: none specified"`);
