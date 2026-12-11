@@ -364,9 +364,13 @@ const ancestors = (n) => { const out = []; for (let p = n.parent; p; p = p.paren
 /** Build the resolver over a parsed plan: effective facts per node and per variant row, with their origin. */
 function resolver(plan) {
   const memo = new Map(), busy = new Set();
+  const actionRefs = new Map();
 
-  function pointer(node, field) {
-    if (field.name === 'Actions' && field.steps.length) return null;
+  function pointer(field) {
+    if (field.name === 'Actions') {
+      const ref = actionRef(field);
+      return ref?.copy ? { id: ref.name, steps: ref.wanted } : null;
+    }
     if (field.text.includes('\n')) return null;
     const m = field.text.match(POINTER_RE);
     if (!m || !plan.byId.has(m[1])) return null;
@@ -381,7 +385,7 @@ function resolver(plan) {
     busy.add(key);
     let v = null;
     const f = node.fields[name];
-    const ptr = f && pointer(node, f);
+    const ptr = f && pointer(f);
     if (f && ptr && ancestors(node).some((a) => a.id === ptr.id) && !ptr.steps) {
       v = inherited(node, name);
     } else if (f && ptr) {
@@ -396,7 +400,7 @@ function resolver(plan) {
     } else if (f) {
       v = { text: f.text, from: node.id, line: f.line, origin: 'own' };
       if (name === 'Actions' && f.steps.length) v.steps = f.steps;
-      else if (name === 'Actions') { const r = referencedSteps(f.text); v.steps = r?.steps ?? null; if (r) v.stepsFrom = r.via; }
+      else if (name === 'Actions') { const r = referencedSteps(f); v.steps = r?.steps ?? null; if (r) v.stepsFrom = r.via; }
     } else v = inherited(node, name);
     busy.delete(key);
     memo.set(key, v);
@@ -415,41 +419,45 @@ function resolver(plan) {
 
   /** Steps the node's own Actions reference names that the scenario or route it points at lacks: { via, missing: [n], has } or null. */
   function stepGaps(node) {
-    const f = node.fields.Actions;
-    if (!f || f.steps.length) return null;
-    const ptr = pointer(node, f);
-    const ref = ptr ? { via: ptr.id, steps: actionsOf(plan.byId.get(ptr.id))?.steps, wanted: ptr.steps } : inlineRef(f.text);
+    const ref = inlineRef(node.fields.Actions);
     const missing = ref?.steps ? lacking(ref.steps, ref.wanted) : [];
     return missing.length ? { via: ref.via, missing, has: ref.steps.length } : null;
   }
 
   const knownRef = (name) => !!(plan.named.get(name)?.steps.length || plan.byId.has(name));
 
+  function actionRef(field) {
+    if (!field || field.steps.length) return null;
+    if (!actionRefs.has(field)) {
+      const ref = parseRef(field.text, knownRef);
+      // The pointer form selects fact-copy semantics only after the Actions grammar validates it.
+      const copy = ref && !ref.error && plan.byId.has(ref.name)
+        && !field.text.includes('\n') && POINTER_RE.test(field.text);
+      actionRefs.set(field, copy ? { ...ref, copy } : ref);
+    }
+    return actionRefs.get(field);
+  }
+
   /**
-   * The route or scenario an inline Actions value names, read by the reference grammar: { via, steps, wanted, error? }.
+   * The route or scenario a valid inline Actions value names: { via, steps, wanted }.
    * `steps` are the source's (null when it has none), `wanted` the step numbers selected, or null for all of them.
-   * `error` says why the value could not be read; such a value takes no steps.
    */
-  function inlineRef(text) {
-    const r = parseRef(text, knownRef);
-    if (!r) return null;
-    if (r.error) return { via: r.name, steps: null, wanted: null, error: r.error };
-    const def = plan.named.get(r.name);
+  function inlineRef(field) {
+    const r = actionRef(field);
+    if (!r || r.error) return null;
+    const def = r.copy ? null : plan.named.get(r.name);
     const steps = def?.steps.length ? def.steps : actionsOf(plan.byId.get(r.name))?.steps ?? null;
     return { via: r.name, steps, wanted: r.wanted };
   }
 
-  /** Why the node's own inline Actions reference cannot be read: { via, error } or null. */
+  /** Why the node's own inline Actions reference cannot be read. */
   function refProblem(node) {
-    const f = node.fields.Actions;
-    if (!f || f.steps.length || pointer(node, f)) return null;
-    const ref = inlineRef(f.text);
-    return ref?.error ? { via: ref.via, error: ref.error } : null;
+    return actionRef(node.fields.Actions)?.error;
   }
 
   /** { steps, via } of an inline Actions value that names a route or another scenario; null when there are none to take. */
-  function referencedSteps(text) {
-    const ref = inlineRef(text);
+  function referencedSteps(field) {
+    const ref = inlineRef(field);
     return ref?.steps ? { steps: subset(ref.steps, ref.wanted), via: ref.via } : null;
   }
 
@@ -593,15 +601,15 @@ export function lintPlan(plan) {
     if (a) {
       for (const l of a.rangeLines) add('actions-not-numbered', l, n.id, `a step written as a range ("N–M.") is not a list item; write each step`);
       const problem = R.refProblem(n);
-      if (problem) add('reference-unparsed', a.line, n.id, `Actions of ${n.id} ${problem.error}, so which steps it takes cannot be read`);
-      else if (!a.steps.length && !R.pointer(n, a) && !R.fact(n, 'Actions')?.steps) add('actions-not-numbered', a.line, n.id, `Actions of ${n.id} is not a numbered list and names no route or scenario whose steps it takes`);
+      if (problem) add('reference-unparsed', a.line, n.id, `Actions of ${n.id} ${problem}, so which steps it takes cannot be read`);
+      else if (!a.steps.length && !R.pointer(a) && !R.fact(n, 'Actions')?.steps) add('actions-not-numbered', a.line, n.id, `Actions of ${n.id} is not a numbered list and names no route or scenario whose steps it takes`);
       const gap = R.stepGaps(n);
       if (gap) add('reference-step-range', a.line, n.id, `Actions of ${n.id} names step ${gap.missing.join(', ')} of ${gap.via}, which has ${gap.has} steps`);
     }
     const o = n.fields.Observes;
-    if (o && !R.pointer(n, o) && !THRESHOLD_RE.test(o.text)) add('observes-threshold', o.line, n.id, `Observes of ${n.id} states no time threshold and not "business threshold: none specified"`);
+    if (o && !R.pointer(o) && !THRESHOLD_RE.test(o.text)) add('observes-threshold', o.line, n.id, `Observes of ${n.id} states no time threshold and not "business threshold: none specified"`);
     const fp = n.fields['State Footprint'];
-    if (fp && !R.pointer(n, fp)) {
+    if (fp && !R.pointer(fp)) {
       const writes = writeClauses(fp.text);
       const refText = [...plan.named.values()].filter((d) => new RegExp(`(?<![A-Za-z0-9-])${esc(d.name)}(?![A-Za-z0-9-])`).test(fp.text)).map((d) => d.text).join('\n');
       if (writes.length && !LIFECYCLE_RE.test(fp.text) && !LIFECYCLE_RE.test(refText)) add('footprint-lifecycle', fp.line, n.id, `State Footprint of ${n.id} writes ("${writes[0].slice(0, 40)}") but names no retain, restore or delete`);
@@ -609,7 +617,7 @@ export function lintPlan(plan) {
     if (n.parent && n.id.includes('.') && !n.id.startsWith(n.parent.id + '.')) add('variant-id-prefix', n.line, n.id, `${n.id} sits under ${n.parent.id} but does not start with "${n.parent.id}."`);
     for (const [name, f] of Object.entries(n.fields)) {
       if (REWRITE_EXEMPT.has(name) || !n.parent) continue;
-      const ptr = R.pointer(n, f);
+      const ptr = R.pointer(f);
       if (ptr && ancestors(n).some((x) => x.id === ptr.id)) continue;
       const pv = R.fact(n.parent, name);
       if (!pv?.text) continue;

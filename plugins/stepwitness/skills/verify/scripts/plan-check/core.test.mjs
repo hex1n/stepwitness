@@ -431,6 +431,8 @@ test('reference grammar: what reads, and what is reported instead of guessed', (
     ['R-BUY(item=A step 1', /does not close/],
     ['R-BUY step 1 (and step 3)', /names steps again/],
     ['R-BUY step 1 (unclosed', /leaves a bracket or quote open/],
+    ['same as SC-1 step 2 (then R-OTHER step 1)', /names steps again/],
+    ['same as SC-1 step 2 (note="unfinished)', /leaves a bracket or quote open/],
     ['R-BUYstep 2', null], // one unknown name, not a reference
   ];
   for (const [ref, why] of bad) {

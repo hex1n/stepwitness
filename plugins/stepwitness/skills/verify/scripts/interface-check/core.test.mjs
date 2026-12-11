@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -164,21 +163,6 @@ test('observed: a baseline another scenario or check owns is neither compared no
     assert.match(v.reason, /belongs to scenario "S" check "c"/);
   }
   assert.equal(fs.readFileSync(file, 'utf8'), before);
-});
-
-test('observed: an old-layout baseline is reported, never compared, and updating records the new one', () => {
-  const dir = tmp(), legacyFile = path.join(dir, 'old', 'result.json'), baselineFile = path.join(dir, 'new', 'result.json');
-  const obs = { ...ok({ a: 1 }), request: { adapter: 'a', operation: 'op', input: {} } };
-  fs.mkdirSync(path.dirname(legacyFile));
-  fs.writeFileSync(legacyFile, JSON.stringify({ request: obs.request, result: { outcome: 'ok', data: { a: 1 } } }));
-  const opts = { baselineFile, legacyFile, scenario: 'S', check: 'result' };
-  const v = judgeObserved(obs, opts);
-  assert.equal(v.status, 'unverified');
-  assert.match(v.reason, /old-layout baseline .* not compared \(it matches this observation\)/);
-  assert.match(judgeObserved({ ...obs, data: { a: 2 } }, opts).reason, /it differs from this observation/);
-  judgeObserved(obs, { ...opts, update: true });
-  assert.equal(judgeObserved(obs, opts).status, 'passed');
-  assert.ok(fs.existsSync(legacyFile));
 });
 
 test('adapter: valid output is usable; unavailable is an environment block', async () => {
@@ -708,21 +692,53 @@ test('in-process adapters keep the output contract', async () => {
   assert.equal((await callAdapter(inProc({ outcome: 'unavailable', reason: 'down' }), {})).category, 'environment');
 });
 
-test('observed: a baseline under the earlier 12-digit file name is read, owner-checked, and moved by --update-baseline', () => {
-  const dir = tmp(), id = 'read.one/2';
-  const prev = (n) => `${n.replace(/[^A-Za-z0-9._-]/g, '_')}-${crypto.createHash('sha256').update(n, 'utf8').digest('hex').slice(0, 12)}`;
-  const previousFile = path.join(dir, prev(id), prev('result') + '.json');
-  const baselineFile = path.join(dir, fileName(id), fileName('result') + '.json');
-  fs.mkdirSync(path.dirname(previousFile), { recursive: true });
-  const obs = { usable: true, outcome: 'ok', data: { v: 1 }, request: { operation: 'op', input: {} } };
-  fs.writeFileSync(previousFile, J({ scenario: id, check: 'result', request: obs.request, result: { outcome: 'ok', data: { v: 1 } } }));
-  const opts = { baselineFile, previousFile, scenario: id, check: 'result' };
-  const v = judgeObserved(obs, opts);
-  assert.equal(v.status, 'passed');
-  assert.match(v.reason, /earlier file name/);
-  assert.equal(judgeObserved({ ...obs, data: { v: 2 } }, opts).status, 'failed');
-  assert.equal(judgeObserved(obs, { ...opts, scenario: 'other' }).status, 'blocked');
-  judgeObserved(obs, { ...opts, update: true });
-  assert.equal(JSON.parse(fs.readFileSync(baselineFile, 'utf8')).scenario, id);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')), { [`${fileName(id)}/${fileName('result')}.json`]: { scenario: id, check: 'result' } });
+test('in-process output that cannot be serialized is recorded as blocked and the run finishes', async () => {
+  const cycle = {};
+  cycle.self = cycle;
+  const dir = tmp();
+  const adapters = {
+    bigint: inProc({ outcome: 'ok', data: 1, raw: { id: 1n } }),
+    cycle: inProc({ outcome: 'ok', data: 1, raw: cycle }),
+    valid: inProc({ outcome: 'ok', data: 1, raw: {} }),
+  };
+  const run = openRun({ outDir: dir, adapters, log: quiet });
+  for (const id of Object.keys(adapters)) {
+    await run.scenario({ id, title: id, kind: 'read' }, async (s) => {
+      const obs = await s.call(id, 'op', {});
+      s.check('result', obs, { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: 1 } });
+    });
+  }
+
+  assert.equal(run.finish().exitCode, 1);
+  const report = JSON.parse(fs.readFileSync(path.join(dir, 'results.json'), 'utf8'));
+  assert.deepEqual(report.scenarios.map((s) => [s.id, s.status, s.category]), [
+    ['bigint', 'blocked', 'tooling'], ['cycle', 'blocked', 'tooling'], ['valid', 'passed', undefined],
+  ]);
+  for (const s of report.scenarios.slice(0, 2)) {
+    const evidence = JSON.parse(fs.readFileSync(path.join(dir, s.evidence), 'utf8'));
+    assert.deepEqual(evidence.calls.map((c) => [c.adapter, c.operation]), [[s.id, 'op']]);
+    assert.match(evidence.calls[0].reason, /JSON/);
+  }
+});
+
+test('observed updates write the current baseline without an index', async () => {
+  const dir = tmp(), id = 'index.json', outDir = path.join(dir, 'out');
+  const cases = path.join(dir, 'cases.json');
+  const adapters = { a: inProc({ outcome: 'ok', data: 1, raw: {} }) };
+  fs.writeFileSync(cases, J({ cases: [
+    { id, title: 'observe', kind: 'read', target: { adapter: 'a', operation: 'op', input: {} }, expect: { type: 'observed' } },
+  ] }));
+  const table = loadCases(cases, { adapters, outDir });
+  const { exitCode } = await runCases({ ...table, adapters, outDir, updateBaseline: true, log: quiet });
+  assert.equal(exitCode, 1);
+  const report = JSON.parse(fs.readFileSync(path.join(outDir, 'results.json'), 'utf8'));
+  assert.deepEqual(report.scenarios.map((s) => [s.id, s.status]), [[id, 'unverified']]);
+  const baselines = path.join(dir, 'baselines');
+  assert.deepEqual(fs.readdirSync(baselines), [fileName(id)]);
+  const baseline = JSON.parse(fs.readFileSync(path.join(baselines, fileName(id), fileName('result') + '.json'), 'utf8'));
+  assert.deepEqual([baseline.scenario, baseline.check, baseline.result], [id, 'result', { outcome: 'ok', data: 1 }]);
+
+  const rerun = await runCases({ ...table, adapters, outDir: path.join(dir, 'rerun'), log: quiet });
+  assert.equal(rerun.exitCode, 0);
+  assert.deepEqual(rerun.results.scenarios.map((s) => [s.id, s.status]), [[id, 'passed']]);
 });

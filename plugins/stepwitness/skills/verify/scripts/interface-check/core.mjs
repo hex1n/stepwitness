@@ -54,13 +54,7 @@ export function callAdapter(adapter, request) {
     child.on('close', (code, signal) => {
       if (timedOut) return tooling(`adapter timed out after ${adapter.timeoutMs ?? 60000} ms`, { exitCode: code });
       if (code !== 0) return tooling(`adapter exited with ${code ?? signal}`, { exitCode: code });
-      let out;
-      try { out = JSON.parse(stdout); } catch { return tooling('adapter stdout is not one JSON value', { exitCode: 0 }); }
-      const bad = checkOutput(out);
-      if (bad) return tooling(`adapter output invalid: ${bad}`, { exitCode: 0 });
-      stdout = out;
-      if (out.outcome === 'unavailable') return done({ usable: false, category: 'environment', reason: out.reason ?? 'target unavailable', exitCode: 0 });
-      done({ usable: true, outcome: out.outcome, code: out.code, message: out.message, data: out.data, exitCode: 0 });
+      done(decodeOutput(stdout));
     });
     child.stdin.on('error', () => {}); // an adapter may exit without reading its input
     child.stdin.end(JSON.stringify(request));
@@ -70,12 +64,25 @@ export function callAdapter(adapter, request) {
 /** An in-process adapter { fn: async (request) => output }: the same output contract as a command, without a process. */
 async function callInProcess(adapter, request) {
   const started = Date.now();
-  const tooling = (reason) => ({ usable: false, category: 'tooling', reason, stdout: '', exitCode: null, durationMs: Date.now() - started });
   let out;
-  try { out = structuredClone(await adapter.fn(structuredClone(request))); } catch (e) { return tooling(`adapter threw: ${e.message}`); }
+  try {
+    out = await adapter.fn(structuredClone(request));
+  } catch (e) {
+    const reason = `adapter threw: ${e?.message ?? String(e)}`;
+    return { usable: false, category: 'tooling', reason, stdout: '', exitCode: null, durationMs: Date.now() - started };
+  }
+  let stdout = '';
+  try { stdout = JSON.stringify(out) ?? ''; } catch { /* An unserializable result has no JSON value to decode. */ }
+  return { ...decodeOutput(stdout), durationMs: Date.now() - started };
+}
+
+function decodeOutput(stdout) {
+  const tooling = (reason) => ({ usable: false, category: 'tooling', reason, stdout, exitCode: 0 });
+  let out;
+  try { out = JSON.parse(stdout); } catch { return tooling('adapter stdout is not one JSON value'); }
   const bad = checkOutput(out);
   if (bad) return tooling(`adapter output invalid: ${bad}`);
-  const base = { stdout: out, exitCode: 0, durationMs: Date.now() - started };
+  const base = { stdout: out, exitCode: 0 };
   if (out.outcome === 'unavailable') return { ...base, usable: false, category: 'environment', reason: out.reason ?? 'target unavailable' };
   return { ...base, usable: true, outcome: out.outcome, code: out.code, message: out.message, data: out.data };
 }
@@ -330,58 +337,33 @@ export function judgeValue(obs, { source = 'specified', basis, value, compare = 
 
 /**
  * Check one observation against a pinned baseline file; writes it, with its provenance and owner, only when update is true.
- * `scenario` and `check` name the owner: a baseline records them and is compared only when both match. `legacyFile`
- * is where the old layout kept it; such a file records no owner, so it is reported but never compared.
+ * `scenario` and `check` name the owner: a baseline records them and is compared only when both match.
  */
-export function judgeObserved(obs, { baselineFile, previousFile = null, legacyFile = null, scenario, check, update = false, compare = {}, target = null }) {
+export function judgeObserved(obs, { baselineFile, scenario, check, update = false, compare = {}, target = null }) {
   if (typeof scenario !== 'string' || typeof check !== 'string') throw new Error('an observed expectation needs the scenario id and check name its baseline belongs to');
   const base = { source: 'observed', basis: baselineFile, flags: [], diffs: [], onlyInExpected: [], onlyInActual: [] };
   if (!obs.usable) return { ...base, status: 'blocked', category: obs.category, reason: obs.reason };
   const current = { request: obs.request, result: resultOf(obs) };
-  // `previousFile` is the layout with a 12-digit hash and an uncut name; its files record their owner, so they are read
-  // (and owner-checked) like current ones until --update-baseline writes the current name.
-  const from = fs.existsSync(baselineFile) ? baselineFile : previousFile && fs.existsSync(previousFile) ? previousFile : null;
-  const old = from ? JSON.parse(fs.readFileSync(from, 'utf8')) : null;
+  const old = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null;
   if (old && (old.scenario !== scenario || old.check !== check)) {
     // Another scenario or check owns this file (or it names no owner); comparing or overwriting it would mix the two.
     return { ...base, status: 'blocked', category: 'tooling',
       reason: `baseline file belongs to scenario ${JSON.stringify(old.scenario)} check ${JSON.stringify(old.check)}, not ${JSON.stringify(scenario)} ${JSON.stringify(check)}; it is neither compared nor overwritten` };
   }
   let v;
-  if (!old && legacyFile && fs.existsSync(legacyFile)) {
-    const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
-    const hint = JSON.stringify(legacy.request) !== JSON.stringify(current.request) ? 'its request differs'
-      : compareResults(legacy.result, current.result, compare).diffs.length ? 'it differs from this observation' : 'it matches this observation';
-    v = { ...base, status: 'unverified',
-      reason: `only an old-layout baseline exists (${legacyFile}); it records no scenario or check and another one may share its file name, so it is not compared (${hint}); --update-baseline records this observation under the new name` };
-  } else if (!old) v = { ...base, status: 'unverified', reason: 'no baseline; this observation is recorded only' };
+  if (!old) v = { ...base, status: 'unverified', reason: 'no baseline; this observation is recorded only' };
   else if (JSON.stringify(old.request) !== JSON.stringify(current.request)) v = { ...base, status: 'unverified', reason: 'baseline request differs; not comparable' };
   else {
     const r = compareResults(old.result, current.result, compare);
     v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
     if (r.diffs.length) v.reason = 'behavior changed since the baseline; correctness is open';
   }
-  if (old && from !== baselineFile) v.reason = [v.reason, `baseline read from the earlier file name ${from}; --update-baseline writes it under the current name`].filter(Boolean).join('; ');
   if (update) {
     fs.mkdirSync(path.dirname(baselineFile), { recursive: true });
     fs.writeFileSync(baselineFile, JSON.stringify({ scenario, check, recordedAt: new Date().toISOString(), target, ...current }, null, 1) + '\n');
-    indexBaseline(baselineFile, scenario, check);
     v.reason = [v.reason, 'baseline written'].filter(Boolean).join('; ');
   }
   return v;
-}
-
-/**
- * Record a baseline's owner in `index.json` two directories up (the baseline root): { "<dir>/<file>": { scenario, check } },
- * so the cut file names can be read back to full names. The file's own scenario and check stay the authority.
- */
-function indexBaseline(baselineFile, scenario, check) {
-  const root = path.dirname(path.dirname(baselineFile));
-  const file = path.join(root, 'index.json');
-  const index = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  index[path.relative(root, baselineFile).split(path.sep).join('/')] = { scenario, check };
-  const sorted = Object.fromEntries(Object.keys(index).sort().map((k) => [k, index[k]]));
-  fs.writeFileSync(file, JSON.stringify(sorted, null, 1) + '\n');
 }
 
 /** Scenario status from its checks: failed > blocked > unverified > passed. */
@@ -411,7 +393,7 @@ export const NAME_PREFIX_MAX = 40;
  * The file name of a scenario id or check name: at most 40 characters of its readable safe form, `-`, then 16 hex
  * digits of the SHA-256 of the whole original name. The length is at most 57 whatever the name; the hash, not the
  * prefix, keeps names apart (the prefix folds characters and is cut, and some file systems fold letter case).
- * The original name lives inside the file and in the index, never only in the file name.
+ * The original name lives inside the file, never only in the file name.
  */
 export const fileName = (name) => `${safeName(name).slice(0, NAME_PREFIX_MAX)}-${crypto.createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 16)}`;
 /** The longest full path a run writes: Windows' 260-character limit less its terminating NUL, on every platform so a table runs anywhere. */
@@ -421,10 +403,6 @@ export const caseFiles = ({ outDir, baselineDir, id, observed }) => [
   path.resolve(outDir, 'evidence', fileName(id) + '.json'),
   ...(observed ? [path.resolve(baselineDir, fileName(id), fileName('result') + '.json')] : []),
 ];
-// The file name the old layout used, read only to report that such a baseline exists.
-const legacyName = (name) => safeName(name);
-// The file name of the layout before the cut prefix (whole safe name, 12 hex digits), read until a baseline is rewritten.
-const previousName = (name) => `${safeName(name)}-${crypto.createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 12)}`;
 
 /**
  * Record that `name` owns its file name in `taken`; the other name when a different one already owns it.
@@ -493,8 +471,6 @@ export function openRun(options) {
           if (sameBaseline !== null) throw new Blocked('plan', `checks "${sameBaseline}" and "${name}" of ${id} map to the same baseline file name ${fileName(name)}.json; rename one`);
           v = judgeObserved(obs, {
             baselineFile: path.join(o.baselineDir, fileName(id), fileName(name) + '.json'),
-            previousFile: path.join(o.baselineDir, previousName(id), previousName(name) + '.json'),
-            legacyFile: path.join(o.baselineDir, legacyName(id), legacyName(name) + '.json'),
             scenario: id, check: name, update: o.updateBaseline, compare, target: o.target ?? null,
           });
         } else if (type === 'specified' || type === 'derived') {
