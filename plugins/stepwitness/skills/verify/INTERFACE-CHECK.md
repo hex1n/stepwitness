@@ -175,7 +175,7 @@ cases read as equal.
 |---|---|
 | `paths: [path]` | Compare only these subtrees. |
 | `ignore: [path]` | Skip these subtrees. Wins over `paths`. |
-| `unordered: [path]` | Match these arrays' elements as a multiset under the other rules. The pairing leaves as few elements unmatched as the rules allow, whatever the element order. Identical elements pair first. With `commonKeysOnly`, an element can fit several partners, so the one-sided keys listed for the other pairs depend on the pairing. |
+| `unordered: [path]` | Match these arrays' elements as a multiset under the other rules. The pairing pursues three goals in order: as few elements unmatched as the rules allow, then as many identical pairs as possible, then as few hidden differences as possible. Element order changes neither the verdict nor the number of hidden differences; among equally good pairings the earlier indices pair first, so the paths a count is filed under may differ. With `commonKeysOnly`, an element can fit several partners, so the one-sided keys listed for the other pairs depend on the pairing. |
 | `keys: { path: [key] }` | At the object at each path, compare only the listed keys; a listed key on one side only still counts. |
 | `commonKeysOnly: true` | Compare keys present in both expected and actual; list one-sided keys as patterns in `onlyInExpected` / `onlyInActual` instead of diffs. |
 

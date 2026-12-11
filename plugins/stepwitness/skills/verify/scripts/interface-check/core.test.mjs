@@ -466,3 +466,32 @@ test('invariant: every scenario id a run accepts keeps its own evidence file', a
     return bad && `ids ${J(ids)}: ${J(bad.id)} points at ${bad.evidence}, which holds ${J(held(bad))}`;
   });
 });
+
+const hiddenSum = (r) => (r.hidden ?? []).reduce((n, h) => n + h.count, 0);
+
+test('unordered: the pairing keeps identical elements together, so a near element cannot take an exact partner', () => {
+  const A = { id: 1, stamp: 1 }, B = { id: 1, stamp: 2 }, C = { id: 1, stamp: 3 };
+  const rules = { unordered: ['l'], ignore: ['l[].stamp'] };
+  for (const ref of [[A, B], [B, A]]) {
+    const r = diff({ l: ref }, { l: [A, C] }, rules);
+    assert.deepEqual([r.diffs, hiddenSum(r)], [[], 1], `reference ${J(ref)}`);
+  }
+  // Pairs come first: two pairs with hidden differences beat one exact pair that leaves an element alone.
+  const X = { id: 1, t: 1 }, Y = { id: 1, q: 1 }, X2 = { id: 1, t: 2, q: 2 };
+  const twoNear = diff({ l: [X, Y] }, { l: [X2, X] }, { unordered: ['l'], commonKeysOnly: true, ignore: ['l[].t'] });
+  assert.deepEqual(twoNear.diffs, []);
+  // Among pairings with as many pairs and as many exact pairs, the one with fewer hidden differences wins.
+  const fewer = diff({ l: [{ id: 1, x: 1, y: 1 }, { id: 1, x: 2, y: 1 }] }, { l: [{ id: 1, x: 2, y: 2 }, { id: 1, x: 1, y: 9 }] },
+    { unordered: ['l'], ignore: ['l[].x', 'l[].y'] });
+  assert.equal(hiddenSum(fewer), 2);
+});
+
+test('invariant: reordering an unordered array keeps the verdict and the number of hidden differences', async () => {
+  const R = seeded(6), { list, rules } = randomLists(R);
+  await holds(3000, () => {
+    const e = list(), a = list(), r = { ...rules(), unordered: ['l'], ignore: R.pick([['l[].z'], ['l[].z', 'l[].y'], ['l[].x']]) };
+    const one = diff({ l: e }, { l: a }, r), two = diff({ l: R.shuffle(e) }, { l: R.shuffle(a) }, r);
+    const show = (d) => `${kinds(d)} hidden ${hiddenSum(d)}`;
+    return show(one) !== show(two) && `e=${J(e)} a=${J(a)} rules=${J(r)}: ${show(one)}, reordered ${show(two)}`;
+  });
+});

@@ -112,8 +112,6 @@ export function diff(expected, actual, rules = {}) {
   const ignore = rules.ignore ?? [];
   const unordered = new Set(rules.unordered ?? []);
   const keep = rules.keys ?? {};
-  const sides = { e: new Set(), a: new Set() };
-  const hidden = new Map();
   // The rule that skips a key pattern, or null when the key is compared; ignore wins over paths.
   const skippedBy = (pat) => {
     const q = ignore.find((x) => under(pat, x));
@@ -122,8 +120,9 @@ export function diff(expected, actual, rules = {}) {
     return null;
   };
 
-  // final is false while unordered matching tries candidate pairs, so trials record no hidden difference and no one-sided key.
-  function walk(e, a, conc, pat, out, final = true) {
+  // A walk writes its diffs to `out` and the rest of what it found to `rec`: hidden differences and one-sided key patterns.
+  // Unordered matching walks every candidate pair into a record of its own and keeps the records of the pairs it chooses.
+  function walk(e, a, conc, pat, out, rec) {
     const te = typeOf(e), ta = typeOf(a);
     if (te !== ta) return out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     if (te === 'object') {
@@ -133,57 +132,113 @@ export function diff(expected, actual, rules = {}) {
         const cp = join(pat, k), cc = join(conc, k);
         const skip = skippedBy(cp);
         if (skip) {
-          if (final && (!(k in a) || !(k in e) || !same(e[k], a[k]))) {
-            const key = `${skip.rule}\u0000${skip.path}`;
-            hidden.set(key, { ...skip, count: (hidden.get(key)?.count ?? 0) + 1 });
-          }
+          if (!(k in a) || !(k in e) || !same(e[k], a[k])) addHidden(rec, skip, 1);
           continue;
         }
-        if (!(k in a)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'missing', expected: e[k] }); else if (final) sides.e.add(cp); continue; }
-        if (!(k in e)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'extra', actual: a[k] }); else if (final) sides.a.add(cp); continue; }
-        walk(e[k], a[k], cc, cp, out, final);
+        if (!(k in a)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'missing', expected: e[k] }); else rec.e.add(cp); continue; }
+        if (!(k in e)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'extra', actual: a[k] }); else rec.a.add(cp); continue; }
+        walk(e[k], a[k], cc, cp, out, rec);
       }
     } else if (te === 'array') {
       const cp = pat + '[]';
       if (unordered.has(pat)) {
-        // A maximum matching, so element order cannot change the verdict: under commonKeysOnly one element can
-        // fit several partners, and taking the first would leave another element without its only partner.
-        // Identical elements pair first, so two equal lists in another order report no one-sided key and no hidden difference.
-        const tried = e.map(() => new Map());
-        const fits = (i, k) => {
-          if (!tried[i].has(k)) { const t = []; walk(e[i], a[k], '', cp, t, false); tried[i].set(k, t.length === 0); }
-          return tried[i].get(k);
-        };
-        const owner = a.map(() => -1);
-        const place = (i, seen) => {
-          for (let k = 0; k < a.length; k++) if (owner[k] < 0 && same(e[i], a[k])) { owner[k] = i; return true; }
-          for (let k = 0; k < a.length; k++) if (owner[k] < 0 && fits(i, k)) { owner[k] = i; return true; }
-          for (let k = 0; k < a.length; k++) {
-            if (owner[k] < 0 || seen.has(k) || !fits(i, k)) continue;
-            seen.add(k);
-            if (place(owner[k], seen)) { owner[k] = i; return true; }
-          }
-          return false;
-        };
-        const alone = e.map((_, i) => i).filter((i) => !place(i, new Set()));
-        for (const i of alone) out.push({ path: `${conc}[${i}]`, kind: 'unmatched', expected: e[i] });
+        // A pair fits when it has no difference under the rules. The pairing is the optimum of three goals in order:
+        // the most pairs, so element order cannot change the verdict; then the most identical pairs; then the fewest
+        // hidden differences. The optimum's value does not depend on order, so neither do the counts it reports.
+        const fit = e.map((x) => a.map((y) => {
+          const t = [], r = newRecord();
+          walk(x, y, '', cp, t, r);
+          return t.length ? null : { record: r, exact: same(x, y), cost: hiddenCount(r) };
+        }));
+        const owner = bestPairing(fit, e.length, a.length);
+        const paired = new Set(owner.filter((i) => i >= 0));
+        e.forEach((x, i) => { if (!paired.has(i)) out.push({ path: `${conc}[${i}]`, kind: 'unmatched', expected: x }); });
         owner.forEach((i, k) => {
           if (i < 0) out.push({ path: `${conc}[${k}]`, kind: 'unmatched', actual: a[k] });
-          else if (final) walk(e[i], a[k], `${conc}[${i}]`, cp, [], true);
+          else mergeRecord(rec, fit[i][k].record);
         });
         return;
       }
       if (e.length !== a.length) out.push({ path: conc || '$', kind: 'length', expected: e.length, actual: a.length });
-      for (let i = 0; i < Math.min(e.length, a.length); i++) walk(e[i], a[i], `${conc}[${i}]`, cp, out, final);
+      for (let i = 0; i < Math.min(e.length, a.length); i++) walk(e[i], a[i], `${conc}[${i}]`, cp, out, rec);
     } else if (e !== a) {
       out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     }
   }
 
-  const diffs = [];
-  walk(expected, actual, '', '', diffs);
-  const h = [...hidden.values()].sort((x, y) => x.rule.localeCompare(y.rule) || x.path.localeCompare(y.path));
-  return { diffs, onlyInExpected: [...sides.e].sort(), onlyInActual: [...sides.a].sort(), ...(h.length && { hidden: h }) };
+  const diffs = [], rec = newRecord();
+  walk(expected, actual, '', '', diffs, rec);
+  const h = [...rec.hidden.values()].sort((x, y) => x.rule.localeCompare(y.rule) || x.path.localeCompare(y.path));
+  return { diffs, onlyInExpected: [...rec.e].sort(), onlyInActual: [...rec.a].sort(), ...(h.length && { hidden: h }) };
+}
+
+const newRecord = () => ({ hidden: new Map(), e: new Set(), a: new Set() });
+function addHidden(rec, skip, count) {
+  const key = `${skip.rule}\u0000${skip.path}`;
+  rec.hidden.set(key, { rule: skip.rule, path: skip.path, count: (rec.hidden.get(key)?.count ?? 0) + count });
+}
+function mergeRecord(into, from) {
+  for (const h of from.hidden.values()) addHidden(into, h, h.count);
+  from.e.forEach((x) => into.e.add(x));
+  from.a.forEach((x) => into.a.add(x));
+}
+const hiddenCount = (rec) => [...rec.hidden.values()].reduce((n, h) => n + h.count, 0);
+
+/**
+ * The pairing of e (n elements) and a (m elements) that has the most pairs, then the most exact pairs, then the
+ * fewest hidden differences: owner[k] is the e index paired with a[k], or -1. fit[i][k] is null when the two cannot
+ * pair, else { exact, cost }. The three goals fold into one integer weight per pair, each level outweighing
+ * everything below it, and the Hungarian method finds the maximum-weight assignment.
+ */
+function bestPairing(fit, n, m) {
+  const owner = Array(m).fill(-1);
+  if (!n || !m) return owner;
+  const r = Math.min(n, m);
+  let maxCost = 0;
+  for (const row of fit) for (const f of row) if (f && f.cost > maxCost) maxCost = f.cost;
+  const E = maxCost * r + 1, W = E * (r + 1);
+  const weight = (i, k) => { const f = fit[i][k]; return f ? W + (f.exact ? E : 0) - f.cost : 0; };
+  // Rows are the shorter side; a row assigned to a column it cannot pair with stays unpaired.
+  const flip = n > m;
+  const rows = flip ? m : n, cols = flip ? n : m;
+  const w = (x, y) => (flip ? weight(y, x) : weight(x, y));
+  const assign = hungarianMax(rows, cols, w);
+  assign.forEach((y, x) => {
+    if (y < 0 || w(x, y) === 0) return;
+    if (flip) owner[x] = y; else owner[y] = x;
+  });
+  return owner;
+}
+
+/** Maximum-weight assignment of every row to a distinct column (rows <= cols): the column of each row. */
+function hungarianMax(rows, cols, w) {
+  // Minimum-cost form of the Hungarian method with potentials (1-indexed; column 0 is the free row's slot).
+  const INF = Number.POSITIVE_INFINITY;
+  const u = Array(rows + 1).fill(0), v = Array(cols + 1).fill(0), p = Array(cols + 1).fill(0), way = Array(cols + 1).fill(0);
+  for (let i = 1; i <= rows; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = Array(cols + 1).fill(INF), used = Array(cols + 1).fill(false);
+    do {
+      used[j0] = true;
+      const i0 = p[j0];
+      let delta = INF, j1 = 0;
+      for (let j = 1; j <= cols; j++) {
+        if (used[j]) continue;
+        const cur = -w(i0 - 1, j - 1) - u[i0] - v[j];
+        if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+        if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+      }
+      for (let j = 0; j <= cols; j++) {
+        if (used[j]) { u[p[j]] += delta; v[j] -= delta; } else minv[j] -= delta;
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0);
+  }
+  const col = Array(rows).fill(-1);
+  for (let j = 1; j <= cols; j++) if (p[j]) col[p[j] - 1] = j - 1;
+  return col;
 }
 
 /** Compare two business results ({ outcome: ok, data } or { outcome: error, code, message? }). Data paths are relative to data. */
