@@ -394,3 +394,85 @@ test('invariant: numbers inside a route call\'s parameters never change the step
     return errs(bare) !== errs(called) && `"${called}" lint ${errs(called)}, "${bare}" lint ${errs(bare)}`;
   });
 });
+
+// ---------- the inline reference grammar ----------
+
+const TWO_ROUTES = (first) => `${first ? 'Route **R-OTHER**:\n\n1. other one\n2. other two\n3. other three\n\n' : ''}${ROUTE}${first ? '' : 'Route **R-OTHER**:\n\n1. other one\n2. other two\n3. other three\n\n'}`;
+const routed = (ref, first = true) => parsePlan(`${V1}${TWO_ROUTES(first)}${three('SC-1', '\n  1. add item A\n  2. submit the cart\n  3. pay')}\n${three('SC-2', ` ${ref}`)}`);
+const takes = (plan) => { const a = rec(resolvePlan(plan), 'SC-2').facts.Actions; return [a?.stepsFrom ?? a?.via ?? null, (a?.steps ?? []).map((s) => s.n)]; };
+const REF_RULES = new Set(['reference-unparsed', 'actions-not-numbered', 'reference-step-range', 'missing-anchor']);
+const ruled = (plan) => lintPlan(plan).map((f) => f.rule).filter((r) => REF_RULES.has(r));
+
+test('the review\'s route examples: escaped quotes and another route\'s name inside the arguments', () => {
+  assert.deepEqual(takes(routed('R-BUY(note="retry \\"close ) step 2\\"")')), ['R-BUY', [1, 2, 3]]);
+  assert.deepEqual(ruled(routed('R-BUY(note="retry \\"close ) step 2\\"")')), []);
+  assert.deepEqual(takes(routed('R-BUY(note="retry \\"close ) step 2\\"") step 1')), ['R-BUY', [1]]);
+  for (const first of [true, false]) {
+    assert.deepEqual(takes(routed('R-BUY(note="compare to R-OTHER") step 2', first)), ['R-BUY', [2]]);
+    assert.deepEqual(ruled(routed('R-BUY(note="compare to R-OTHER") step 2', first)), []);
+  }
+});
+
+test('reference grammar: what reads, and what is reported instead of guessed', () => {
+  const ok = [
+    ['R-BUY', 'R-BUY', [1, 2, 3]], ['`R-BUY` step 2', 'R-BUY', [2]], ['`R-BUY`(item=A) steps 2–3', 'R-BUY', [2, 3]],
+    ['repeat R-OTHER steps 1–2, then reload', 'R-OTHER', [1, 2]], ['重复 R-BUY 第 3 步。', 'R-BUY', [3]],
+    ['see SC-1 step 2 (with item B)', 'SC-1', [2]], ['R-BUY(item=A) then check the total', 'R-BUY', [1, 2, 3]],
+    ['R-BUY(note=\'it\\\'s "fine"\', n=(1, (2))) step 3.', 'R-BUY', [3]],
+  ];
+  for (const [ref, via, steps] of ok) {
+    assert.deepEqual(takes(routed(ref)), [via, steps], ref);
+    assert.deepEqual(ruled(routed(ref)), [], ref);
+  }
+  const bad = [
+    ['open the shop, then R-BUY step 2', /names R-BUY but does not start with it/],
+    ['R-BUY step 1, then R-OTHER step 2', /names steps again/],
+    ['R-BUY, as in R-OTHER', /names R-OTHER after R-BUY/],
+    ['R-BUY(item=A step 1', /does not close/],
+    ['R-BUY step 1 (and step 3)', /names steps again/],
+    ['R-BUY step 1 (unclosed', /leaves a bracket or quote open/],
+    ['R-BUYstep 2', null], // one unknown name, not a reference
+  ];
+  for (const [ref, why] of bad) {
+    const f = lintPlan(routed(ref)).filter((x) => x.rule === 'reference-unparsed' || x.rule === 'actions-not-numbered');
+    assert.equal(f.length, 1, `${ref}: ${J(f)}`);
+    if (why) { assert.equal(f[0].rule, 'reference-unparsed', ref); assert.match(f[0].message, why, ref); } else assert.equal(f[0].rule, 'actions-not-numbered', ref);
+    assert.deepEqual(takes(routed(ref))[1], [], ref);
+  }
+});
+
+test('invariant: arguments with quotes, escapes, brackets, numbers and route names never change the route or steps taken', async () => {
+  const R = seeded(34);
+  const atom = () => R.pick(['step 2', 'steps 1–3', '第 4 步', '9', 'R-OTHER', 'SC-1', 'R-OTHER step 1', ')', '(', '）', '（', ',', ';', '。', 'x', ' ']);
+  const str = () => {
+    const [o, c] = R.pick([['"', '"'], ["'", "'"], ['“', '”'], ['「', '」'], ['`', '`']]);
+    const inner = Array.from({ length: R.int(5) }, () => R.chance(0.3) && o === c && o !== '`' ? `\\${o}` : R.chance(0.15) ? '\\\\' : atom()).join(R.pick(['', ' ']));
+    return `${o}${inner}${c}`;
+  };
+  const value = (depth) => R.chance(0.3) && depth < 2 ? `(${args(depth + 1)})` : R.chance(0.5) ? str() : R.pick(['1', 'A', 'R-OTHER', 'step', '2']);
+  const args = (depth = 0) => Array.from({ length: R.int(4) }, (_, k) => `${R.pick(['note', 'n', 'p'])}${k}=${value(depth)}`).join(R.pick([', ', ',', '，']));
+  await holds(400, () => {
+    const first = R.chance(0.5);
+    const a = 1 + R.int(3), b = Math.min(3, a + R.int(3));
+    const sel = R.pick(['', ` step ${a}`, ` steps ${a}–${b}`, ` 第 ${a} 步`]);
+    const tail = R.pick(['', ', then reload', '。', ' (no reload)']);
+    const lead = R.pick(['', 'same as ', 'repeat ', '同 ']);
+    const bare = `${lead}R-BUY${sel}${tail}`, called = `${lead}R-BUY(${args()})${sel}${tail}`;
+    const [via, steps] = takes(routed(called, first)), want = takes(routed(bare, first));
+    if (J([via, steps]) !== J(want)) return `"${called}" took ${via} ${J(steps)}, "${bare}" took ${J(want)}`;
+    const errs = J(ruled(routed(called, first))), plain = J(ruled(routed(bare, first)));
+    return errs !== plain && `"${called}" lint ${errs}, "${bare}" lint ${plain}`;
+  });
+});
+
+test('invariant: text that names a route but does not start with it is reported and takes nothing', async () => {
+  const R = seeded(35);
+  await holds(300, () => {
+    const before = R.pick(['open the shop and', 'first', '先', 'do', 'x,']);
+    const ref = `${before} ${R.pick(['R-BUY', 'R-OTHER', 'SC-1'])}${R.pick(['', ' step 2', '(item=A) steps 1–2'])}${R.pick(['', ', then pay'])}`;
+    const plan = routed(ref, R.chance(0.5));
+    const rules = ruled(plan), [, steps] = takes(plan);
+    if (steps.length) return `"${ref}" took steps ${J(steps)}`;
+    return J(rules) !== J(['reference-unparsed']) && `"${ref}" lint ${J(rules)}`;
+  });
+});

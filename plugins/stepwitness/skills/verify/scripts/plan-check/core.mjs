@@ -19,7 +19,7 @@ export const RULES = {
   'variant-id-prefix': ['error', 'a variant ID does not start with its scenario ID'],
   'variant-step-range': ['error', 'a variant row names a step its scenario does not have'],
   'reference-step-range': ['error', 'an Actions reference names a step the scenario or route it points at does not have'],
-  'reference-unparsed': ['error', 'an Actions reference opens a parameter list after the route or scenario it names that does not close'],
+  'reference-unparsed': ['error', 'an inline Actions value names a route or scenario but does not follow the reference grammar'],
   'start-variant-missing': ['error', 'a variant row starts from a variant that does not exist'],
   'variant-no-expected': ['error', 'a variant row has empty Expected Results'],
   'unknown-id': ['error', 'a referenced scenario ID does not exist, or a wildcard matches none'],
@@ -56,20 +56,78 @@ const unbold = (s) => s.replace(/^\*\*(.+?)\*\*/, '$1');
 const OPEN = { '(': ')', '（': '）' };
 const QUOTES = { '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’', '「': '」', '『': '』' };
 /**
- * Where a call's parameter list ends: `i` itself when no list opens at `i`, the index after its closing bracket
- * when one does, or -1 when it does not close. Brackets nest, either width closes either, and brackets inside quotes do not count.
+ * Where a bracketed group ends: `i` itself when no group opens at `i`, the index after its closing bracket when one
+ * does, or -1 when it does not close. Brackets nest, either width closes either, brackets inside quotes do not
+ * count, and inside quotes a backslash escapes the next character (`"a \" b"` is one string).
  */
 export function argsEnd(text, i) {
   if (!OPEN[text[i]]) return i;
   let depth = 0, quote = null;
   for (let k = i; k < text.length; k++) {
     const ch = text[k];
-    if (quote) { if (ch === quote) quote = null; continue; }
+    if (quote) {
+      if (ch === '\\') k++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
     if (QUOTES[ch]) quote = QUOTES[ch];
     else if (OPEN[ch]) depth++;
     else if (ch === ')' || ch === '）') { if (--depth === 0) return k + 1; }
   }
   return -1;
+}
+
+// The inline reference grammar (PLAN-CHECK.md, "Actions"):
+//   value     = [lead] name [args] [selection] [tail]
+//   lead      = "same as" | "as in" | "see" | "repeat" | "同" | "重复"
+//   name      = a route defined with steps, or a scenario ID; optionally in backticks
+//   args      = a bracketed group right after the name (see argsEnd)
+//   selection = "step N" | "steps N–M" | "第 N[–M] 步"
+//   tail      = free text after a space or separator, naming no step and no other route or scenario
+const REF_LEAD_RE = /^\s*(?:(?:same as|as in|see|repeat)\s+|同\s*|重复\s*)?/i;
+const REF_NAME_RE = /^(`)?([A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+)*)(?![A-Za-z0-9-])/;
+const SELECTION_RE = /^\s*(?:第\s*(\d+)(?:\s*[–~～-]\s*(\d+))?\s*步|steps?\s+(\d+)(?:\s*[–~-]\s*(\d+))?)/i;
+const NAME_TOKEN_RE = /(?<![A-Za-z0-9-])[A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+)*(?![A-Za-z0-9-])/g;
+
+/**
+ * Parse an inline Actions value by the reference grammar. `known(name)` says whether a name is a route with steps
+ * or a scenario. Returns null when the value names nothing known (it is not a reference), { name, wanted } for a
+ * reference (`wanted` null for every step), or { name?, error } when it names something but cannot be read.
+ */
+export function parseRef(text, known) {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const others = (s, except) => [...s.matchAll(NAME_TOKEN_RE)].map((m) => m[0]).filter((n) => n !== except && known(n));
+  let i = flat.match(REF_LEAD_RE)[0].length;
+  const nm = flat.slice(i).match(REF_NAME_RE);
+  if (!nm || !known(nm[2])) {
+    const named = others(flat);
+    return named.length ? { name: named[0], error: `names ${named[0]} but does not start with it; a reference must open the value` } : null;
+  }
+  const name = nm[2];
+  i += nm[0].length;
+  if (nm[1]) { if (!flat.startsWith(nm[1], i)) return { name, error: `opens ${nm[1]} before ${name} and does not close it there` }; i += nm[1].length; }
+  const close = argsEnd(flat, i);
+  if (close < 0) return { name, error: `opens a parameter list after ${name} that does not close (a bracket or quote is left open)` };
+  i = close;
+  let wanted = null;
+  const sel = flat.slice(i).match(SELECTION_RE);
+  if (sel) {
+    const a = +(sel[1] ?? sel[3]), b = +(sel[2] ?? sel[4] ?? a);
+    wanted = Array.from({ length: Math.max(a, b) - a + 1 }, (_, k) => a + k);
+    i += sel[0].length;
+  }
+  const tail = flat.slice(i);
+  if (tail && !/^[\s,，;；。.、:：]/.test(tail)) return { name, error: `has "${tail.slice(0, 20)}" right after ${name}${sel ? ' and its steps' : ''}` };
+  for (let k = 0; k < tail.length; k++) {
+    if (!OPEN[tail[k]]) continue;
+    const end = argsEnd(tail, k);
+    if (end < 0) return { name, error: `leaves a bracket or quote open after ${name}` };
+    k = end - 1;
+  }
+  if (stepRefs(tail).length) return { name, error: `names steps again after ${name}${sel ? ' and its selection' : ''} ("${tail.trim().slice(0, 30)}"); name them once, right after the reference` };
+  const extra = others(tail, name);
+  if (extra.length) return { name, error: `names ${extra[0]} after ${name}; a value takes steps from one reference` };
+  return { name, wanted };
 }
 
 /** Step numbers a piece of text names ("step 3", "steps 2–4", or the localized form), expanded. */
@@ -365,35 +423,28 @@ function resolver(plan) {
     return missing.length ? { via: ref.via, missing, has: ref.steps.length } : null;
   }
 
+  const knownRef = (name) => !!(plan.named.get(name)?.steps.length || plan.byId.has(name));
+
   /**
-   * The route or scenario an inline Actions value names: { via, steps, wanted }. `steps` are the source's
-   * (null when it has none), `wanted` the step numbers the text names after it, or null for all of them.
+   * The route or scenario an inline Actions value names, read by the reference grammar: { via, steps, wanted, error? }.
+   * `steps` are the source's (null when it has none), `wanted` the step numbers selected, or null for all of them.
+   * `error` says why the value could not be read; such a value takes no steps.
    */
   function inlineRef(text) {
-    // Read the reference as a call: the name, an optional parameter list right after it, then the step selection.
-    // The whole parameter list is skipped, so a number inside it (note="retry step 2") never selects a step.
-    const after = (m) => {
-      const end = m.index + m[0].length;
-      const close = argsEnd(text, end);
-      if (close < 0) return { wanted: null, unclosed: true };
-      const w = stepRefs(text.slice(close).split(/[；;。]/)[0]);
-      return { wanted: w.length ? w : null };
-    };
-    for (const [name, def] of plan.named) {
-      const m = def.steps.length ? text.match(new RegExp(`(?<![A-Za-z0-9-])${esc(name)}(?![A-Za-z0-9-])`)) : null;
-      if (m) return { via: name, steps: def.steps, ...after(m) };
-    }
-    const m = text.match(new RegExp(ID_CORE));
-    const target = m && plan.byId.get(m[0]);
-    return target ? { via: target.id, steps: actionsOf(target)?.steps ?? null, ...after(m) } : null;
+    const r = parseRef(text, knownRef);
+    if (!r) return null;
+    if (r.error) return { via: r.name, steps: null, wanted: null, error: r.error };
+    const def = plan.named.get(r.name);
+    const steps = def?.steps.length ? def.steps : actionsOf(plan.byId.get(r.name))?.steps ?? null;
+    return { via: r.name, steps, wanted: r.wanted };
   }
 
-  /** The route or scenario whose parameter list, in the node's own inline Actions reference, does not close: { via } or null. */
-  function unclosedRef(node) {
+  /** Why the node's own inline Actions reference cannot be read: { via, error } or null. */
+  function refProblem(node) {
     const f = node.fields.Actions;
     if (!f || f.steps.length || pointer(node, f)) return null;
     const ref = inlineRef(f.text);
-    return ref?.unclosed ? { via: ref.via } : null;
+    return ref?.error ? { via: ref.via, error: ref.error } : null;
   }
 
   /** { steps, via } of an inline Actions value that names a route or another scenario; null when there are none to take. */
@@ -469,7 +520,7 @@ function resolver(plan) {
     return out;
   }
 
-  return { fact, executable, statusOf, coversOf, variantFacts, startOf, rowSteps, pointer, stepGaps, unclosedRef };
+  return { fact, executable, statusOf, coversOf, variantFacts, startOf, rowSteps, pointer, stepGaps, refProblem };
 }
 
 /** Every executable ID with its resolved facts, status and covers. */
@@ -541,11 +592,11 @@ export function lintPlan(plan) {
     const a = n.fields.Actions;
     if (a) {
       for (const l of a.rangeLines) add('actions-not-numbered', l, n.id, `a step written as a range ("N–M.") is not a list item; write each step`);
-      if (!a.steps.length && !R.pointer(n, a) && !R.fact(n, 'Actions')?.steps) add('actions-not-numbered', a.line, n.id, `Actions of ${n.id} is not a numbered list and names no route or scenario whose steps it takes`);
+      const problem = R.refProblem(n);
+      if (problem) add('reference-unparsed', a.line, n.id, `Actions of ${n.id} ${problem.error}, so which steps it takes cannot be read`);
+      else if (!a.steps.length && !R.pointer(n, a) && !R.fact(n, 'Actions')?.steps) add('actions-not-numbered', a.line, n.id, `Actions of ${n.id} is not a numbered list and names no route or scenario whose steps it takes`);
       const gap = R.stepGaps(n);
       if (gap) add('reference-step-range', a.line, n.id, `Actions of ${n.id} names step ${gap.missing.join(', ')} of ${gap.via}, which has ${gap.has} steps`);
-      const open = R.unclosedRef(n);
-      if (open) add('reference-unparsed', a.line, n.id, `Actions of ${n.id} opens a parameter list after ${open.via} that does not close (a bracket or quote is left open), so which steps it takes cannot be read`);
     }
     const o = n.fields.Observes;
     if (o && !R.pointer(n, o) && !THRESHOLD_RE.test(o.text)) add('observes-threshold', o.line, n.id, `Observes of ${n.id} states no time threshold and not "business threshold: none specified"`);

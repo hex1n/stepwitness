@@ -44,15 +44,34 @@ grouping nodes and named-definition form that PLAN-FORMAT.md sets. Beyond those:
   bold or plain, `:` or `：`. Its value runs to the next item at the same indent.
   A label written in a paragraph is still read, and reported.
 - **Actions**: the numbered list in the Actions item. An inline value instead
-  takes its steps from what it names: a named route, or another scenario's steps
-  (`same as SC-01 steps 1–2`, or the localized `同 SC-01 第 1–2 步`). Steps named
-  after a route (`R-BUY(item=A) steps 1–2`) select from it the same way; without
-  them the value takes every step. A reference reads as a call: the name, an
-  optional parameter list right after it, then the step selection. The whole
-  parameter list is skipped, brackets nested and quoted text included, so
-  `R-BUY(note="retry step 2")` takes every step and
-  `R-BUY(note="retry step 5") step 2` takes step 2. A list that does not close
-  is reported as `reference-unparsed`.
+  takes its steps from what it names: a named route defined with steps, or another
+  scenario's steps (`same as SC-01 steps 1–2`, or the localized `同 SC-01 第 1–2 步`).
+  Steps named after a route (`R-BUY(item=A) steps 1–2`) select from it the same way;
+  without them the value takes every step. The value is read by this grammar, from
+  its start:
+
+  ```
+  value     = [lead] name [args] [selection] [tail]
+  lead      = "same as" | "as in" | "see" | "repeat" | "同" | "重复"
+  name      = a route defined with steps, or a scenario ID; optionally in backticks
+  args      = a bracketed group right after the name: ( ) or （ ）, nested, either width
+              closing either; inside quotes (" ' ` “” ‘’ 「」 『』) brackets do not count
+              and a backslash escapes the next character
+  selection = "step N" | "steps N–M" | "第 N 步" | "第 N–M 步"
+  tail      = free text after a space or a separator (, ， ; ； 。 . 、 : ：)
+  ```
+
+  The arguments are skipped whole, so nothing inside them selects a step or names
+  the route: `R-BUY(note="retry \"close ) step 2\"")` takes every step of R-BUY,
+  and `R-BUY(note="compare to R-OTHER") step 2` takes step 2 of R-BUY. The tail is
+  only a remark (`, then reload`, `(with item B)`). A value that names a route or
+  scenario but cannot be read this way takes no steps and is reported as
+  `reference-unparsed`, with the reason: the name is not at the start (`open the
+  shop, then R-BUY step 2`), a bracket or quote stays open, text follows the name or
+  selection with no space or separator, or the tail names steps or another route or
+  scenario (`R-BUY step 1, then R-OTHER step 2`). Write such an Actions as a
+  numbered list. A value that names no route or scenario is free text and is
+  reported as `actions-not-numbered`.
 - **Named definition**: a footprint that names one also carries the lifecycle
   stated in its definition.
 - **Pointer**: a fact whose whole value is `same as <ID>`, `as in <ID>`, `see <ID>`,
@@ -82,7 +101,7 @@ have been lost and needs the author's confirmation.
 | `variant-id-prefix` | error | A row or dotted child-block ID does not start with its scenario's ID and a dot. |
 | `variant-step-range` | error | A row names a step its base lacks. |
 | `reference-step-range` | error | An Actions reference names a step the scenario or route it points at lacks. The steps that exist are still taken. |
-| `reference-unparsed` | error | An Actions reference opens a parameter list after the route or scenario it names and does not close it, so the steps it takes cannot be read. |
+| `reference-unparsed` | error | An inline Actions value names a route or scenario but does not follow the reference grammar under Actions (the name is not at the start, a bracket or quote stays open, or the tail names steps or another route or scenario). It takes no steps. |
 | `start-variant-missing` | error | A row starts from a variant that does not exist. |
 | `variant-no-expected` | error | A row's Expected Results is empty or a dash. |
 | `unknown-id` | error | A referenced ID, either end of a range (`SC-01.B1–B3`), or a wildcard (`SC-01.*`) matches nothing. |

@@ -103,8 +103,10 @@ and replaces it like a fact; a row adds its cell to its base's.
   parameters, such as `**F1(sync)**` or `**R-BUY**`. Put a route's steps in a
   numbered list right after the name, at the start of the line. Reference it with
   values, as in `F1(sync=off)`. To take part of a route, name the steps after it,
-  as in `R-BUY(item=A) steps 1–2`. The parser does not read a definition in another
-  form.
+  as in `R-BUY(item=A) steps 1–2`. An Actions value that takes a route's steps
+  starts with the reference; anything after the steps is a remark and names no
+  other step or route (PLAN-CHECK.md gives the exact grammar). The parser does not
+  read a definition in another form.
 - **Revisions** edit the field that owns the fact.
 
 ```markdown
