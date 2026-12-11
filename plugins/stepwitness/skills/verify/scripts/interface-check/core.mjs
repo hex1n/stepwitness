@@ -30,6 +30,7 @@ export function loadAdapters(file) {
  * stderr passes through to the terminal and is never stored.
  */
 export function callAdapter(adapter, request) {
+  if (typeof adapter.fn === 'function') return callInProcess(adapter, request);
   return new Promise((resolve) => {
     const started = Date.now();
     let settled = false, stdout = '', timedOut = false, timer;
@@ -66,6 +67,19 @@ export function callAdapter(adapter, request) {
   });
 }
 
+/** An in-process adapter { fn: async (request) => output }: the same output contract as a command, without a process. */
+async function callInProcess(adapter, request) {
+  const started = Date.now();
+  const tooling = (reason) => ({ usable: false, category: 'tooling', reason, stdout: '', exitCode: null, durationMs: Date.now() - started });
+  let out;
+  try { out = structuredClone(await adapter.fn(structuredClone(request))); } catch (e) { return tooling(`adapter threw: ${e.message}`); }
+  const bad = checkOutput(out);
+  if (bad) return tooling(`adapter output invalid: ${bad}`);
+  const base = { stdout: out, exitCode: 0, durationMs: Date.now() - started };
+  if (out.outcome === 'unavailable') return { ...base, usable: false, category: 'environment', reason: out.reason ?? 'target unavailable' };
+  return { ...base, usable: true, outcome: out.outcome, code: out.code, message: out.message, data: out.data };
+}
+
 function checkOutput(o) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return 'not an object';
   if (!OUTCOMES.has(o.outcome)) return `outcome must be one of ${[...OUTCOMES].join('/')}`;
@@ -77,10 +91,35 @@ function checkOutput(o) {
 
 // ---------- comparison ----------
 
+const strings = (x) => Array.isArray(x) && x.every((y) => typeof y === 'string');
+const isPlainObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+
+/** Compare rules must have known names and the shapes the comparison reads; anything else is an error here, never at run time. */
 export function checkRules(rules = {}) {
+  if (!isPlainObject(rules)) throw new Error('compare rules must be an object');
   for (const k of Object.keys(rules)) if (!RULE_KEYS.has(k)) throw new Error(`unknown compare rule "${k}"`);
-  for (const [p, ks] of Object.entries(rules.keys ?? {})) if (!Array.isArray(ks)) throw new Error(`compare rule keys."${p}" must be an array of key names`);
+  for (const k of ['paths', 'ignore', 'unordered']) if (k in rules && !strings(rules[k])) throw new Error(`compare rule ${k} must be an array of paths`);
+  if ('keys' in rules && !isPlainObject(rules.keys)) throw new Error('compare rule keys must be an object of path: [key]');
+  for (const [p, ks] of Object.entries(rules.keys ?? {})) if (!strings(ks)) throw new Error(`compare rule keys."${p}" must be an array of key names`);
+  if ('commonKeysOnly' in rules && typeof rules.commonKeysOnly !== 'boolean') throw new Error('compare rule commonKeysOnly must be true or false');
   return rules;
+}
+
+/** Why `v` is not a business result a check can compare against: { outcome: ok, data } or { outcome: error, code, message? }; null when it is one. */
+export function resultProblem(v) {
+  if (!isPlainObject(v)) return 'is not an object';
+  if (v.outcome === 'ok') {
+    if (!('data' in v)) return 'outcome ok needs "data"';
+    const extra = Object.keys(v).filter((k) => k !== 'outcome' && k !== 'data');
+    return extra.length ? `outcome ok takes only "data", not ${extra.join(', ')}` : null;
+  }
+  if (v.outcome === 'error') {
+    if (!['string', 'number'].includes(typeof v.code)) return 'outcome error needs a string or number "code"';
+    if ('message' in v && typeof v.message !== 'string') return '"message" must be a string';
+    const extra = Object.keys(v).filter((k) => !['outcome', 'code', 'message'].includes(k));
+    return extra.length ? `outcome error takes only "code" and "message", not ${extra.join(', ')}` : null;
+  }
+  return 'outcome must be ok or error';
 }
 
 // A rule path is a pattern: "a.b", "items[].id"; '' is the root.
@@ -294,12 +333,15 @@ export function judgeValue(obs, { source = 'specified', basis, value, compare = 
  * `scenario` and `check` name the owner: a baseline records them and is compared only when both match. `legacyFile`
  * is where the old layout kept it; such a file records no owner, so it is reported but never compared.
  */
-export function judgeObserved(obs, { baselineFile, legacyFile = null, scenario, check, update = false, compare = {}, target = null }) {
+export function judgeObserved(obs, { baselineFile, previousFile = null, legacyFile = null, scenario, check, update = false, compare = {}, target = null }) {
   if (typeof scenario !== 'string' || typeof check !== 'string') throw new Error('an observed expectation needs the scenario id and check name its baseline belongs to');
   const base = { source: 'observed', basis: baselineFile, flags: [], diffs: [], onlyInExpected: [], onlyInActual: [] };
   if (!obs.usable) return { ...base, status: 'blocked', category: obs.category, reason: obs.reason };
   const current = { request: obs.request, result: resultOf(obs) };
-  const old = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null;
+  // `previousFile` is the layout with a 12-digit hash and an uncut name; its files record their owner, so they are read
+  // (and owner-checked) like current ones until --update-baseline writes the current name.
+  const from = fs.existsSync(baselineFile) ? baselineFile : previousFile && fs.existsSync(previousFile) ? previousFile : null;
+  const old = from ? JSON.parse(fs.readFileSync(from, 'utf8')) : null;
   if (old && (old.scenario !== scenario || old.check !== check)) {
     // Another scenario or check owns this file (or it names no owner); comparing or overwriting it would mix the two.
     return { ...base, status: 'blocked', category: 'tooling',
@@ -319,12 +361,27 @@ export function judgeObserved(obs, { baselineFile, legacyFile = null, scenario, 
     v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
     if (r.diffs.length) v.reason = 'behavior changed since the baseline; correctness is open';
   }
+  if (old && from !== baselineFile) v.reason = [v.reason, `baseline read from the earlier file name ${from}; --update-baseline writes it under the current name`].filter(Boolean).join('; ');
   if (update) {
     fs.mkdirSync(path.dirname(baselineFile), { recursive: true });
     fs.writeFileSync(baselineFile, JSON.stringify({ scenario, check, recordedAt: new Date().toISOString(), target, ...current }, null, 1) + '\n');
+    indexBaseline(baselineFile, scenario, check);
     v.reason = [v.reason, 'baseline written'].filter(Boolean).join('; ');
   }
   return v;
+}
+
+/**
+ * Record a baseline's owner in `index.json` two directories up (the baseline root): { "<dir>/<file>": { scenario, check } },
+ * so the cut file names can be read back to full names. The file's own scenario and check stay the authority.
+ */
+function indexBaseline(baselineFile, scenario, check) {
+  const root = path.dirname(path.dirname(baselineFile));
+  const file = path.join(root, 'index.json');
+  const index = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  index[path.relative(root, baselineFile).split(path.sep).join('/')] = { scenario, check };
+  const sorted = Object.fromEntries(Object.keys(index).sort().map((k) => [k, index[k]]));
+  fs.writeFileSync(file, JSON.stringify(sorted, null, 1) + '\n');
 }
 
 /** Scenario status from its checks: failed > blocked > unverified > passed. */
@@ -349,13 +406,25 @@ class Blocked extends Error {
 
 const safeName = (s) => s.replace(/[^A-Za-z0-9._-]/g, '_');
 
+export const NAME_PREFIX_MAX = 40;
 /**
- * The file name of a scenario id or check name: its readable safe form, then a short hash of the original name.
- * The safe form folds characters and some file systems fold letter case; the hash keeps every name apart.
+ * The file name of a scenario id or check name: at most 40 characters of its readable safe form, `-`, then 16 hex
+ * digits of the SHA-256 of the whole original name. The length is at most 57 whatever the name; the hash, not the
+ * prefix, keeps names apart (the prefix folds characters and is cut, and some file systems fold letter case).
+ * The original name lives inside the file and in the index, never only in the file name.
  */
-export const fileName = (name) => `${safeName(name)}-${crypto.createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 12)}`;
+export const fileName = (name) => `${safeName(name).slice(0, NAME_PREFIX_MAX)}-${crypto.createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 16)}`;
+/** The longest full path a run writes: Windows' 260-character limit less its terminating NUL, on every platform so a table runs anywhere. */
+export const PATH_MAX = 259;
+/** The files a case table's case writes: its evidence, and its baseline when the expectation is observed. */
+export const caseFiles = ({ outDir, baselineDir, id, observed }) => [
+  path.resolve(outDir, 'evidence', fileName(id) + '.json'),
+  ...(observed ? [path.resolve(baselineDir, fileName(id), fileName('result') + '.json')] : []),
+];
 // The file name the old layout used, read only to report that such a baseline exists.
 const legacyName = (name) => safeName(name);
+// The file name of the layout before the cut prefix (whole safe name, 12 hex digits), read until a baseline is rewritten.
+const previousName = (name) => `${safeName(name)}-${crypto.createHash('sha256').update(name, 'utf8').digest('hex').slice(0, 12)}`;
 
 /**
  * Record that `name` owns its file name in `taken`; the other name when a different one already owns it.
@@ -399,6 +468,8 @@ export function openRun(options) {
     if (sameFile !== null) throw new Error(`scenario ids ${sameFile} and ${id} map to the same evidence and baseline file name ${fileName(id)}; rename one`);
     covers.forEach((c) => declared.add(c));
     if (o.grep && !o.grep.test(id)) return null;
+    const evidenceFile = path.resolve(o.outDir, 'evidence', fileName(id) + '.json');
+    if (evidenceFile.length > PATH_MAX) throw new Error(`scenario ${id}: its evidence path is ${evidenceFile.length} characters, over ${PATH_MAX}; use a shorter output directory`);
     const started = Date.now();
     const evidence = { id, title, calls: [], checks: [] };
     const checks = [], remarks = [...(meta.remarks ?? [])];
@@ -422,6 +493,7 @@ export function openRun(options) {
           if (sameBaseline !== null) throw new Blocked('plan', `checks "${sameBaseline}" and "${name}" of ${id} map to the same baseline file name ${fileName(name)}.json; rename one`);
           v = judgeObserved(obs, {
             baselineFile: path.join(o.baselineDir, fileName(id), fileName(name) + '.json'),
+            previousFile: path.join(o.baselineDir, previousName(id), previousName(name) + '.json'),
             legacyFile: path.join(o.baselineDir, legacyName(id), legacyName(name) + '.json'),
             scenario: id, check: name, update: o.updateBaseline, compare, target: o.target ?? null,
           });

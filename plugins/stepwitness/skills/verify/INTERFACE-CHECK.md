@@ -42,13 +42,21 @@ process.exitCode = run.finish(inventory).exitCode;
 `run.scenario(meta, body)`: `meta` is `{ id, title, kind: 'read'|'write', covers: [itemId],
 remarks?: [text] }`; `remarks` start the record's remarks. IDs are unique within a run.
 An ID names its evidence file and baseline directory, and an `observed` check name
-names its baseline file. The file name is the name with characters outside
-`[A-Za-z0-9._-]` replaced by `_`, then `-` and the first 12 hex digits of the
-SHA-256 of the original name, as in `read.one_2-<hash>`. So IDs such as
-`read.one/2`, `read.one_2` and `READ.one/2` each keep their own files, on any file
-system; `fileName(name)` is exported. A repeated ID stops the run. Only a hash
-collision could still give two names one file; that stops the run too (an ID) or
-blocks the scenario (`plan`, a check name), naming both.
+names its baseline file. The file name is at most the first 40 characters of the name
+with characters outside `[A-Za-z0-9._-]` replaced by `_`, then `-` and the first 16 hex
+digits of the SHA-256 of the whole original name, as in `read.one_2-<hash>`: at most 57
+characters whatever the name. The prefix is only for reading; the hash keeps names
+apart, so IDs such as `read.one/2`, `read.one_2`, `READ.one/2` and two 240-character
+IDs that share their first 40 characters each keep their own files, on any file
+system. The full name is kept inside each baseline and evidence file, and
+`baselines/index.json` maps each baseline file back to its scenario ID and check name.
+`fileName(name)` is exported. A repeated ID stops the run. Only a hash collision could
+still give two names one file; that stops the run too (an ID) or blocks the scenario
+(`plan`, a check name), naming both.
+No path a run writes may exceed 259 characters (`PATH_MAX`, Windows' limit), on every
+platform so that a table that runs here also runs there. The case table CLI checks
+every path before the run; `run.scenario` refuses a scenario whose evidence path is
+longer, before its body runs.
 A scenario not matching `grep` is not run and returns `null`; its `covers` still count
 as mapped. A `write` scenario without `allowWrites`
 is `skipped` and its body never runs. `body(s)` receives:
@@ -111,6 +119,10 @@ Adapter config file: `{ "<name>": { "command": [exe, ...args], "cwd"?: dir, "tim
 `cwd` is relative to the config file and defaults to its directory. The command runs
 without a shell.
 
+From code, an adapter may also be `{ fn: async (request) => output }`: the same
+request and the same output contract, checked the same way, without a process. A
+throw is a `tooling` failure. Tests use it to run hundreds of cases.
+
 ## Case table
 
 `{ "cases": [case, ...] }`. Each case:
@@ -138,9 +150,13 @@ Expectation sources:
     is a rejection the contract expects and gets no flag. Codes compare by type and
     value.
 - `{ "type": "specified", "basis", "value" | "file" }`: a stated result
-  `{ "outcome": "ok", "data" }` or `{ "outcome": "error", "code", "message"? }`.
-  `basis` names the document and its revision and is required. `file` is relative
-  to the case table. A message is compared only when the value gives one.
+  `{ "outcome": "ok", "data" }` or `{ "outcome": "error", "code", "message"? }`,
+  with no other keys; `code` is a string or number and `message` a string. Exactly
+  one of `value` and `file` is given; `file` is a nonempty path relative to the case
+  table, read and checked before the run. `null`, `{ "outcome": "ok" }` without
+  `data`, or an empty `file` stop the run with exit code 2. `basis` names the
+  document and its revision and is required. A message is compared only when the
+  value gives one.
 - `{ "type": "observed" }`: the baseline `baselines/<file name of id>/<file name of result>.json`
   beside the case table (file names as under `run.scenario`), holding the scenario ID
   and check name it belongs to, when and against which target it was recorded, the
@@ -154,7 +170,10 @@ Expectation sources:
   but no hash) records no owner, and another ID may have shared its file, so it is
   never compared: the check is `unverified` and its reason says whether the old file
   matches. Check that reason, then run once with `--update-baseline` to record each
-  baseline under its new name; the old files are left in place.
+  baseline under its new name; the old files are left in place. A baseline under the
+  earlier hashed name (whole name, 12 hex digits) records its owner, so it is read and
+  owner-checked as usual, with a reason naming its file, until `--update-baseline`
+  writes it under the current name.
 
 ## Comparison rules
 
@@ -214,10 +233,15 @@ Exit codes: 0 when the selection is nonempty and every scenario passed, 1 otherw
 2 for usage or configuration errors.
 
 The whole case table is checked before the first adapter call and before any file is
-written: IDs (missing, repeated, sharing a file name), kinds, targets, expectations,
-compare rules, remarks, adapter names against the adapters file, and `covers`
-against `--inventory`. Every error found is printed, one line per case, and the run
-exits 2 having called no adapter and written nothing.
+written: IDs (missing, repeated, sharing a file name), kinds, targets, expectations
+(the shape of a stated result, its file), compare rules (each rule's type), remarks,
+adapter names against the adapters file, `covers` against `--inventory`, and the
+length of every path the run will write. Every error found is printed, one line per
+case, and the run exits 2 having called no adapter and written nothing.
+`normalizeCase` (exported from `cli.mjs`) does this check and turns each case into
+one complete object with every default filled in; `runCases` runs only such objects.
+So a table that passes the check meets no configuration error while it runs: should
+one appear anyway, the run stops with an internal error to report, never a verdict.
 
 ## Results format (`scenario-results/1`)
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -5,9 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCases } from './cli.mjs';
+import { loadCases, normalizeCase, runCases } from './cli.mjs';
 import { holds, seeded } from '../testing/random.mjs';
-import { callAdapter, coverage, diff, fileName, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
+import { PATH_MAX, callAdapter, coverage, diff, fileName, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
@@ -19,6 +20,8 @@ const ok = (data) => ({ usable: true, outcome: 'ok', data });
 const err = (code, message) => ({ usable: true, outcome: 'error', code, message });
 const down = (category, reason) => ({ usable: false, category, reason });
 const quiet = () => {};
+// An in-process adapter: the same output contract without a process, so invariants can run hundreds of cases.
+const inProc = (out) => ({ fn: async () => out });
 
 test('diff reports value, missing, extra and length differences by path', () => {
   const r = diff({ a: 1, b: { c: [1, 2] }, gone: 1 }, { a: 2, b: { c: [1] }, added: 1 });
@@ -535,8 +538,8 @@ const foldedPair = (R) => {
 
 test('invariant: two ids or check names that fold to one safe name, run apart, never read each other\'s baseline', async () => {
   const R = seeded(7);
-  const adapters = { one: echo({ outcome: 'ok', data: { v: 1 }, raw: {} }), two: echo({ outcome: 'ok', data: { v: 2 }, raw: {} }) };
-  await holds(12, async () => {
+  const adapters = { one: inProc({ outcome: 'ok', data: { v: 1 }, raw: {} }), two: inProc({ outcome: 'ok', data: { v: 2 }, raw: {} }) };
+  await holds(300, async () => {
     const [x, y] = foldedPair(R), dir = tmp(), baselineDir = path.join(dir, 'baselines');
     const byId = R.chance(0.5);
     const runOnce = async (n, name, adapter, update) => {
@@ -554,7 +557,7 @@ test('invariant: two ids or check names that fold to one safe name, run apart, n
 
 test('invariant: a case table with any static error calls no adapter and writes nothing', async () => {
   const R = seeded(8);
-  await holds(15, () => {
+  await holds(40, () => {
     const dir = tmp(), calls = path.join(dir, 'calls.log');
     const counting = nodeAdapter(`require('fs').appendFileSync(${J(calls)}, 'x');process.stdout.write(${J(J({ outcome: 'ok', data: 1, raw: '' }))})`);
     fs.writeFileSync(path.join(dir, 'adapters.json'), J({ a: counting }));
@@ -565,11 +568,15 @@ test('invariant: a case table with any static error calls no adapter and writes 
       (c) => ({ ...c, expect: { type: 'reference', adapter: 'missing' } }), (c) => ({ ...c, compare: { sorted: true } }),
       (c) => ({ ...c, remarks: 'x' }), (c) => ({ ...c, covers: ['OP9'] }), (c) => ({ ...c, expect: { type: 'specified', basis: 'doc', file: 'none.json' } }),
       (c) => ({ ...c, title: '' }), (c) => ({ ...c, expect: { type: 'guess' } }),
+      (c) => ({ ...c, expect: { ...c.expect, value: null } }), (c) => ({ ...c, expect: { ...c.expect, value: { outcome: 'ok' } } }),
+      (c) => ({ ...c, expect: { type: 'specified', basis: 'doc', file: '' } }), (c) => ({ ...c, expect: { type: 'specified', basis: 'doc', file: 'bad.json' } }),
+      (c) => ({ ...c, compare: { ignore: 'x' } }), (c) => ({ ...c, target: { ...c.target, operation: 5 } }),
     ];
     const cases = Array.from({ length: 2 + R.int(4) }, (_, i) => good(`C-${i}`, R.pick(['read', 'write'])));
     const broken = new Set(Array.from({ length: 1 + R.int(2) }, () => 1 + R.int(cases.length - 1)));
     for (const i of broken) cases[i] = R.pick(breakers)(cases[i]);
     fs.writeFileSync(path.join(dir, 'cases.json'), J({ cases }));
+    fs.writeFileSync(path.join(dir, 'bad.json'), J({ outcome: 'maybe' }));
     const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--inventory', 'inv.json', '--out', 'out', '--allow-writes'], { cwd: dir, encoding: 'utf8' });
     if (cli.status !== 2) return `cases ${J(cases)}: exit ${cli.status}, stderr ${cli.stderr}`;
     if (fs.existsSync(calls)) return `cases ${J(cases)}: ${fs.readFileSync(calls, 'utf8').length} adapter call(s) before the error`;
@@ -589,4 +596,133 @@ test('cli: the review\'s write run with read.one/2 and read.one_2 runs both, eac
   assert.equal(cli.status, 0, cli.stderr);
   const results = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'results.json'), 'utf8'));
   assert.deepEqual(results.scenarios.map((x) => JSON.parse(fs.readFileSync(path.join(dir, 'out', x.evidence), 'utf8')).id), ['read.one/2', 'read.one_2']);
+});
+
+test('cli: the review\'s non-result expectations are refused before any call', () => {
+  for (const expect of [{ type: 'specified', basis: 'doc', value: null }, { type: 'specified', basis: 'doc', file: '' }]) {
+    const dir = tmp(), calls = path.join(dir, 'calls.log');
+    const counting = nodeAdapter(`require('fs').appendFileSync(${J(calls)}, 'x');process.stdout.write(${J(J({ outcome: 'ok', data: 1, raw: '' }))})`);
+    fs.writeFileSync(path.join(dir, 'adapters.json'), J({ a: counting }));
+    const kase = (id, e) => ({ id, title: id, kind: 'write', target: { adapter: 'a', operation: 'op', input: {} }, expect: e });
+    fs.writeFileSync(path.join(dir, 'cases.json'), J({ cases: [kase('W-1', { type: 'specified', basis: 'doc', value: { outcome: 'ok', data: 1 } }), kase('W-2', expect)] }));
+    const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', 'out', '--allow-writes'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(cli.status, 2, cli.stdout);
+    assert.match(cli.stderr, /case W-2: specified/);
+    assert.equal(fs.existsSync(calls), false);
+  }
+});
+
+// A valid case table, then random damage: any field replaced by another JSON value, or removed.
+const POOL = [null, 0, 7, '', 'x', 'a', true, [], ['x'], [1], {}, { outcome: 'ok' }, { outcome: 'ok', data: 1 }, { outcome: 'error', code: 'E' }, { outcome: 'error', code: 'E', message: 3 }, 'nope.json', 'value.json', { x: [] }];
+function damage(R, value, depth = 0) {
+  if (value === null || typeof value !== 'object' || depth > 3 || R.chance(0.25)) return R.pick(POOL);
+  const copy = Array.isArray(value) ? [...value] : { ...value };
+  const keys = Object.keys(copy);
+  const k = R.chance(0.15) ? R.pick(['value', 'file', 'basis', 'adapter', 'operation', 'expectedErrors', 'ignore', 'keys', 'commonKeysOnly', 'covers']) : R.pick(keys.length ? keys : ['x']);
+  if (!Array.isArray(copy) && R.chance(0.2)) delete copy[k];
+  else copy[k] = damage(R, copy[k], depth + 1);
+  return copy;
+}
+const validCase = (R, i) => ({
+  id: `C-${i}`, title: `case ${i}`, kind: R.pick(['read', 'write']), covers: R.chance(0.5) ? ['OP1'] : [],
+  target: { adapter: 'a', operation: 'op', input: { n: i } },
+  ...(R.chance(0.5) && { compare: R.pick([{ ignore: ['s'] }, { unordered: ['l'], commonKeysOnly: true }, { keys: { '': ['v'] } }, { paths: ['v'] }]) }),
+  expect: R.pick([
+    { type: 'specified', basis: 'doc', value: { outcome: 'ok', data: { v: 1 } } },
+    { type: 'specified', basis: 'doc', file: 'value.json' },
+    { type: 'reference', adapter: 'b', expectedErrors: ['E'] },
+    { type: 'observed' },
+  ]),
+});
+
+test('invariant: a case table that passes validation meets no configuration error at run time', async () => {
+  const R = seeded(9);
+  const inventory = { items: [{ id: 'OP1', name: 'op', kind: 'operation' }] };
+  const adapters = { a: inProc({ outcome: 'ok', data: { v: 1, s: 2, l: [1] }, raw: '' }), b: inProc({ outcome: 'error', code: 'E', raw: '' }) };
+  let accepted = 0, refused = 0;
+  await holds(400, async () => {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, 'value.json'), J({ outcome: 'ok', data: { v: 1 } }));
+    const cases = Array.from({ length: 1 + R.int(3) }, (_, i) => validCase(R, i));
+    const k = R.int(cases.length);
+    if (R.chance(0.85)) cases[k] = damage(R, cases[k]);
+    fs.writeFileSync(path.join(dir, 'cases.json'), J({ cases }));
+    let table;
+    try { table = loadCases(path.join(dir, 'cases.json'), { adapters, inventory, outDir: path.join(dir, 'out') }); } catch (e) {
+      refused++;
+      return !e.errors && `cases ${J(cases)}: refused without a list of errors: ${e.message}`;
+    }
+    accepted++;
+    try {
+      const { results } = await runCases({ ...table, adapters, inventory, outDir: path.join(dir, 'out'), allowWrites: true, updateBaseline: R.chance(0.5), log: quiet });
+      const odd = results.scenarios.find((x) => x.category === 'plan' || x.category === 'tooling');
+      return odd && `cases ${J(cases)}: ${odd.id} ${odd.status} ${odd.category} -- ${odd.reason}`;
+    } catch (e) {
+      return `cases ${J(cases)}: ${e.message}`;
+    }
+  });
+  assert.ok(accepted > 50 && refused > 50, `accepted ${accepted}, refused ${refused}: the damage should split the tables`);
+});
+
+test('invariant: file names stay within 57 characters and different names never share one', async () => {
+  const R = seeded(10);
+  const chars = ['a', 'A', 'b', '1', '.', '-', '_', '/', ' ', ':', '中', 'é'];
+  const name = () => Array.from({ length: R.pick([1, 5, 39, 40, 41, 80, 240, 300]) }, () => R.pick(chars)).join('');
+  const seen = new Map();
+  await holds(3000, () => {
+    const n = R.chance(0.3) && seen.size ? `${[...seen.values()][R.int(seen.size)].slice(0, 40)}${R.pick(chars)}` : name();
+    const f = fileName(n);
+    if (f.length > 57) return `${J(n)} gives ${f.length} characters`;
+    if (!/^[A-Za-z0-9._-]+$/.test(f)) return `${J(n)} gives unsafe ${J(f)}`;
+    const other = seen.get(f.toLowerCase());
+    if (other !== undefined && other !== n) return `${J(other)} and ${J(n)} share ${f}`;
+    seen.set(f.toLowerCase(), n);
+    return false;
+  });
+});
+
+test('cli: a 240-character id runs and writes its evidence; a path over the limit is refused before any call', () => {
+  const run = (outName) => {
+    const dir = tmp(), calls = path.join(dir, 'calls.log');
+    const counting = nodeAdapter(`require('fs').appendFileSync(${J(calls)}, 'x');process.stdout.write(${J(J({ outcome: 'ok', data: 1, raw: '' }))})`);
+    fs.writeFileSync(path.join(dir, 'adapters.json'), J({ a: counting }));
+    const id = `S-${'x'.repeat(238)}`;
+    fs.writeFileSync(path.join(dir, 'cases.json'), J({ cases: [{ id, title: 't', kind: 'read', target: { adapter: 'a', operation: 'op' }, expect: { type: 'observed' } }] }));
+    const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', outName], { cwd: dir, encoding: 'utf8' });
+    return { dir, cli, called: fs.existsSync(calls) };
+  };
+  const short = run('out');
+  assert.equal(short.cli.status, 1, short.cli.stderr); // unverified: no baseline yet
+  const results = JSON.parse(fs.readFileSync(path.join(short.dir, 'out', 'results.json'), 'utf8'));
+  assert.ok(results.scenarios[0].evidence.length <= 'evidence/'.length + 57 + 5);
+  const deep = run(path.join(...Array(30).fill('deeper-directory')));
+  assert.equal(deep.cli.status, 2);
+  assert.match(deep.cli.stderr, new RegExp(`over the ${PATH_MAX}`));
+  assert.equal(deep.called, false);
+});
+
+test('in-process adapters keep the output contract', async () => {
+  assert.equal((await callAdapter(inProc({ outcome: 'ok', data: 1, raw: '' }), {})).usable, true);
+  assert.match((await callAdapter(inProc({ outcome: 'ok', data: 1 }), {})).reason, /missing "raw"/);
+  assert.match((await callAdapter({ fn: async () => { throw new Error('boom'); } }, {})).reason, /adapter threw: boom/);
+  assert.equal((await callAdapter(inProc({ outcome: 'unavailable', reason: 'down' }), {})).category, 'environment');
+});
+
+test('observed: a baseline under the earlier 12-digit file name is read, owner-checked, and moved by --update-baseline', () => {
+  const dir = tmp(), id = 'read.one/2';
+  const prev = (n) => `${n.replace(/[^A-Za-z0-9._-]/g, '_')}-${crypto.createHash('sha256').update(n, 'utf8').digest('hex').slice(0, 12)}`;
+  const previousFile = path.join(dir, prev(id), prev('result') + '.json');
+  const baselineFile = path.join(dir, fileName(id), fileName('result') + '.json');
+  fs.mkdirSync(path.dirname(previousFile), { recursive: true });
+  const obs = { usable: true, outcome: 'ok', data: { v: 1 }, request: { operation: 'op', input: {} } };
+  fs.writeFileSync(previousFile, J({ scenario: id, check: 'result', request: obs.request, result: { outcome: 'ok', data: { v: 1 } } }));
+  const opts = { baselineFile, previousFile, scenario: id, check: 'result' };
+  const v = judgeObserved(obs, opts);
+  assert.equal(v.status, 'passed');
+  assert.match(v.reason, /earlier file name/);
+  assert.equal(judgeObserved({ ...obs, data: { v: 2 } }, opts).status, 'failed');
+  assert.equal(judgeObserved(obs, { ...opts, scenario: 'other' }).status, 'blocked');
+  judgeObserved(obs, { ...opts, update: true });
+  assert.equal(JSON.parse(fs.readFileSync(baselineFile, 'utf8')).scenario, id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')), { [`${fileName(id)}/${fileName('result')}.json`]: { scenario: id, check: 'result' } });
 });

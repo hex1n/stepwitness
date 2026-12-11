@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun } from './core.mjs';
+import { PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
 import { mergeFiles } from '../results/results.mjs';
 
 const USAGE = `usage:
@@ -23,50 +23,94 @@ function parseArgs(argv) {
   return opts;
 }
 
+const isPlainObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const isCode = (x) => typeof x === 'string' || typeof x === 'number';
+
 /**
- * Validate a whole case table before anything runs and resolve specified-value files relative to it.
- * Every static error is collected and thrown together, so a table either runs whole or not at all:
- * ids (missing, duplicate, sharing a file name), kinds, targets, expectations, compare rules, remarks,
- * and, when given, adapter names against `adapters` and covers against `inventory`.
+ * Turn one raw case into the complete internal case a run accepts, or report everything wrong with it.
+ * ctx: { dir (the table's directory), adapters?, inventory?, outDir? }. Returns { case, errors }; `case` is null
+ * when there is any error. Every field the run reads is checked here, including the result a `value` or `file`
+ * gives and, with outDir, the length of every path the case writes, so a run never meets a configuration error.
  */
-export function loadCases(file, { adapters, inventory } = {}) {
+export function normalizeCase(raw, n, ctx) {
+  const errors = [];
+  const where = `case ${typeof raw?.id === 'string' && raw.id ? raw.id : `#${n + 1}`}`;
+  const bad = (msg) => errors.push(`${where}: ${msg}`);
+  const attempt = (fn) => { try { return fn(); } catch (e) { errors.push(e.message.startsWith(where) ? e.message : `${where}: ${e.message}`); return undefined; } };
+  if (!isPlainObject(raw)) return { case: null, errors: [`${where}: is not an object`] };
+  const { id, title, kind, target, expect: e = {}, compare = {}, covers = [], remarks } = raw;
+  if (typeof id !== 'string' || !id) bad('id must be a nonempty string');
+  if (typeof title !== 'string' || !title) bad('title must be a nonempty string');
+  if (kind !== 'read' && kind !== 'write') bad('kind must be read or write');
+  const adapterKnown = (name, what) => {
+    if (typeof name !== 'string' || !name) return bad(`${what} needs an adapter name`);
+    if (ctx.adapters && !Object.hasOwn(ctx.adapters, name)) bad(`${what} adapter ${name} is not in the adapters file`);
+  };
+  if (!isPlainObject(target)) bad('target must be { adapter, operation, input }');
+  else {
+    adapterKnown(target.adapter, 'target');
+    if (typeof target.operation !== 'string' || !target.operation) bad('target needs an operation name');
+  }
+  attempt(() => checkRules(compare));
+  attempt(() => checkRemarks(remarks, where));
+  if (!(Array.isArray(covers) && covers.every((x) => typeof x === 'string'))) bad('covers must be an array of strings');
+  else if (ctx.inventory) {
+    const known = new Set(ctx.inventory.items.map((i) => i.id));
+    for (const c of covers) if (!known.has(c)) bad(`covers ${c}, which the inventory lacks`);
+  }
+  let expect = null;
+  if (!isPlainObject(e)) bad('expect must be an object');
+  else if (e.type === 'reference') {
+    adapterKnown(e.adapter, 'reference');
+    if ('operation' in e && (typeof e.operation !== 'string' || !e.operation)) bad('reference operation must be a nonempty string');
+    if ('expectedErrors' in e && !(Array.isArray(e.expectedErrors) && e.expectedErrors.every(isCode))) bad('reference expectedErrors must be an array of codes (strings or numbers)');
+    expect = { type: 'reference', adapter: e.adapter, operation: e.operation ?? target?.operation, input: 'input' in e ? e.input : target?.input, expectedErrors: e.expectedErrors ?? [] };
+  } else if (e.type === 'specified') {
+    if (typeof e.basis !== 'string' || !e.basis) bad('specified expectation needs a basis');
+    let value;
+    if (('value' in e) === ('file' in e)) bad('specified expectation needs exactly one of value or file');
+    else if ('file' in e) {
+      if (typeof e.file !== 'string' || !e.file) bad('specified file must be a nonempty path');
+      else value = attempt(() => JSON.parse(fs.readFileSync(path.resolve(ctx.dir, e.file), 'utf8')));
+    } else value = e.value;
+    const source = 'file' in e ? `file ${e.file}` : 'value';
+    if (value !== undefined || 'value' in e) { const why = resultProblem(value); if (why) bad(`specified ${source} ${why}`); }
+    expect = { type: 'specified', basis: e.basis, value };
+  } else if (e.type === 'observed') expect = { type: 'observed' };
+  else bad('expect.type must be reference, specified or observed');
+  if (ctx.outDir && typeof id === 'string' && id && expect) {
+    for (const f of caseFiles({ outDir: ctx.outDir, baselineDir: path.join(ctx.dir, 'baselines'), id, observed: expect.type === 'observed' })) {
+      if (f.length > PATH_MAX) bad(`writes ${f}, ${f.length} characters, over the ${PATH_MAX} a Windows path allows; use a shorter output or table directory`);
+    }
+  }
+  if (errors.length) return { case: null, errors };
+  return { case: Object.freeze({ id, title, kind, target: { adapter: target.adapter, operation: target.operation, input: target.input }, expect, compare, covers: [...covers], remarks }), errors };
+}
+
+/**
+ * Validate a whole case table before anything runs: every case through normalizeCase, then what spans cases
+ * (repeated ids, ids sharing a file name). All errors are collected and thrown together, so a table either runs
+ * whole or not at all. ctx as for normalizeCase, without dir.
+ */
+export function loadCases(file, ctx = {}) {
   const dir = path.dirname(path.resolve(file));
   const table = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const cases = table.cases ?? [];
-  if (!Array.isArray(cases)) throw new Error(`${file}: "cases" must be an array`);
-  const errors = [];
+  if (!isPlainObject(table)) throw new Error(`${file}: must be an object { "cases": [...] }`);
+  const raw = table.cases ?? [];
+  if (!Array.isArray(raw)) throw new Error(`${file}: "cases" must be an array`);
+  const errors = [], cases = [];
   const ids = new Set(), files = new Map();
-  const known = inventory && new Set(inventory.items.map((i) => i.id));
-  cases.forEach((c, n) => {
-    const where = `case ${typeof c?.id === 'string' && c.id ? c.id : `#${n + 1}`}`;
-    const bad = (msg) => errors.push(`${where}: ${msg}`);
-    const attempt = (fn) => { try { fn(); } catch (e) { errors.push(e.message.startsWith(where) ? e.message : `${where}: ${e.message}`); } };
-    if (!c || typeof c !== 'object' || Array.isArray(c)) return bad('is not an object');
-    if (typeof c.id !== 'string' || !c.id || !c.title) bad('needs id and title');
-    if (typeof c.id === 'string' && c.id) {
-      if (ids.has(c.id)) bad('duplicate id');
-      else {
-        ids.add(c.id);
-        const other = fileTakenBy(files, c.id);
-        if (other !== null) bad(`shares its evidence and baseline file name with case ${other}; rename one`);
-      }
+  raw.forEach((c, n) => {
+    const r = normalizeCase(c, n, { ...ctx, dir });
+    errors.push(...r.errors);
+    if (typeof c?.id !== 'string' || !c.id) return;
+    if (ids.has(c.id)) errors.push(`case ${c.id}: duplicate id`);
+    else {
+      ids.add(c.id);
+      const other = fileTakenBy(files, c.id);
+      if (other !== null) errors.push(`case ${c.id}: shares its evidence and baseline file name with case ${other}; rename one`);
     }
-    if (c.kind !== 'read' && c.kind !== 'write') bad('kind must be read or write');
-    if (!c.target?.adapter || !c.target?.operation) bad('target needs adapter and operation');
-    else if (adapters && !Object.hasOwn(adapters, c.target.adapter)) bad(`target adapter ${c.target.adapter} is not in the adapters file`);
-    attempt(() => checkRules(c.compare ?? {}));
-    attempt(() => checkRemarks(c.remarks, where));
-    if (c.covers !== undefined && !(Array.isArray(c.covers) && c.covers.every((x) => typeof x === 'string'))) bad('covers must be an array of strings');
-    else if (known) for (const id of c.covers ?? []) if (!known.has(id)) bad(`covers ${id}, which the inventory lacks`);
-    const e = c.expect ?? {};
-    if (e.type === 'reference') {
-      if (!e.adapter) bad('reference expectation needs adapter');
-      else if (adapters && !Object.hasOwn(adapters, e.adapter)) bad(`reference adapter ${e.adapter} is not in the adapters file`);
-    } else if (e.type === 'specified') {
-      if (!e.basis) bad('specified expectation needs basis');
-      if (('value' in e) === ('file' in e)) bad('specified expectation needs exactly one of value or file');
-      else if (e.file) attempt(() => { e.value = JSON.parse(fs.readFileSync(path.resolve(dir, e.file), 'utf8')); });
-    } else if (e.type !== 'observed') bad('expect.type must be reference, specified or observed');
+    if (r.case) cases.push(r.case);
   });
   if (errors.length) {
     const err = new Error(`${file}: ${errors.length} error(s); nothing was run\n  ${errors.join('\n  ')}`);
@@ -76,31 +120,44 @@ export function loadCases(file, { adapters, inventory } = {}) {
   return { dir, cases };
 }
 
+/**
+ * Run validated cases (from loadCases) and write the results. options: { dir, cases, adapters, inventory?, outDir,
+ * grep?, allowWrites?, updateBaseline?, target?, log? }. A configuration error during the run means the validation
+ * missed something, so it fails as an internal error instead of becoming a verdict.
+ */
+export async function runCases(o) {
+  const run = openRun({
+    outDir: o.outDir, adapters: o.adapters, target: o.target, ...(o.log && { log: o.log }),
+    grep: o.grep, selection: o.grep ? `--grep ${o.grep.source}` : 'all',
+    allowWrites: !!o.allowWrites, updateBaseline: !!o.updateBaseline, baselineDir: path.join(o.dir, 'baselines'),
+  });
+  for (const c of o.cases) {
+    const e = c.expect;
+    const entry = await run.scenario({ id: c.id, title: c.title, kind: c.kind, covers: c.covers, remarks: c.remarks }, async (s) => {
+      if (e.type === 'reference') {
+        await s.compare('result', c.target, { adapter: e.adapter, operation: e.operation, input: e.input }, { compare: c.compare, expectedErrors: e.expectedErrors });
+      } else {
+        const obs = await s.call(c.target.adapter, c.target.operation, c.target.input);
+        s.check('result', obs, { ...e, compare: c.compare });
+      }
+    });
+    if (entry && (entry.category === 'plan' || /^scenario code threw/.test(entry.reason ?? ''))) {
+      throw new Error(`internal error: case ${c.id} passed validation but met a configuration error at run time (${entry.reason}); please report this`);
+    }
+  }
+  return run.finish(o.inventory);
+}
+
 async function runTable(opts) {
   for (const k of ['cases', 'adapters', 'out']) if (!opts[k]) throw new Error(`--${k} is required`);
   // Everything static is read and checked before the first adapter call and before any file is written.
   const adapters = loadAdapters(opts.adapters);
   const inventory = opts.inventory ? loadInventory(opts.inventory) : undefined;
   const grep = opts.grep ? new RegExp(opts.grep) : undefined;
-  const { dir, cases } = loadCases(opts.cases, { adapters, inventory });
-  const run = openRun({
-    outDir: opts.out, adapters, target: opts.target,
-    grep, selection: opts.grep ? `--grep ${opts.grep}` : 'all',
-    allowWrites: !!opts['allow-writes'], updateBaseline: !!opts['update-baseline'], baselineDir: path.join(dir, 'baselines'),
-  });
-  for (const c of cases) {
-    const e = c.expect;
-    await run.scenario({ id: c.id, title: c.title, kind: c.kind, covers: c.covers ?? [], remarks: c.remarks }, async (s) => {
-      if (e.type === 'reference') {
-        const ref = { adapter: e.adapter, operation: e.operation ?? c.target.operation, input: e.input ?? c.target.input };
-        await s.compare('result', c.target, ref, { compare: c.compare, expectedErrors: e.expectedErrors ?? [] });
-      } else {
-        const obs = await s.call(c.target.adapter, c.target.operation, c.target.input);
-        s.check('result', obs, { ...e, compare: c.compare });
-      }
-    });
-  }
-  return run.finish(inventory).exitCode;
+  const { dir, cases } = loadCases(opts.cases, { adapters, inventory, outDir: opts.out });
+  const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target,
+    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'] });
+  return exitCode;
 }
 
 // merge is the shared results merge; this subcommand forwards to it unchanged.
