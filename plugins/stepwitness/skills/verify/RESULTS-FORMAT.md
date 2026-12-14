@@ -88,6 +88,7 @@ Scenario record:
 | `expectationSources` | Distinct sources of its checks: `specified`, `derived`, `observed`. |
 | `covers` | Inventory item IDs. |
 | `triggered` | Whether any step reached the system; coverage counts only triggered records. |
+| `called` | Interface records: the operations, as `{ adapter, operation }`, that the scenario called and the system answered. Absent in records of other layers and of earlier versions. |
 | `durationMs` | Wall time; for capture-check, the time between the operation's first and last request. |
 | `evidence` | Path of its evidence file, relative to the results file. |
 | `flags` | `both-failed` when a comparison passed on equal business errors; `error-responses` when a captured operation got error responses; `hidden-differences` when a comparison rule skipped keys whose sides differed. |
@@ -99,3 +100,45 @@ A merged file's `run` holds only `merged` (the input paths), `runs` (their `run`
 objects) and `hidden` when nonempty, and the file adds `countsByLayer`. Each
 record's `evidence` is rewritten to be relative to the merged file, so the inputs
 can sit in different directories.
+
+## Evidence receipt (`evidence-receipt/1`)
+
+A results file that a tool wrote for a named run carries a `receipt`. It ties the
+file to that run and pins, by content hash, what the run read and the evidence it
+kept. A copied, edited or hand-written results file then differs from its receipt
+or has none.
+
+```
+"receipt": {
+  "format": "evidence-receipt/1",
+  "tool": { "name", "version", "sha256" },
+  "runId", "target",
+  "inputs": [{ "role", "path", "sha256" }],
+  "evidence": [{ "id", "path", "sha256" }]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `tool` | The tool's name, the plugin version (`null` in a copy outside a plugin) and the SHA-256 of its core source file. |
+| `runId` | The run the caller named: segments of letters, digits, `.`, `_` and `-`, each starting with a letter or digit, joined by `/`, such as `{feature}/{yyyymmdd-hhmm}`. A tool never derives it from a directory name. |
+| `target` | The run's target label. |
+| `inputs` | The files the run read, each with its role (`cases`, `adapters`, `inventory`, or a role the caller names), pinned when the run opened. |
+| `evidence` | The evidence file of each judged record, pinned when it was written. |
+
+Paths are relative to the results file and use forward slashes.
+
+`checkReceipt(results, resultsFile, { runId })` returns a list of problems,
+`{ code, id?, path?, detail }`. An empty list means every pinned file is present and
+unchanged:
+
+| Code | Meaning |
+|---|---|
+| `no-receipt` | The file has no receipt: a file from an earlier version, a converted page result, or a hand-written one. It is still valid `scenario-results/1`. |
+| `receipt-format` | The receipt names another format. |
+| `run-id-mismatch` | The receipt is of another run than the one the file is claimed for. |
+| `input-missing`, `input-changed` | A pinned input is gone, or its content differs. |
+| `evidence-missing`, `evidence-changed` | A pinned evidence file is gone, or its content differs. |
+| `evidence-unpinned` | A judged record has no evidence entry in the receipt. |
+
+A merged file carries no receipt of its own. Check each input file of the merge.

@@ -8,7 +8,8 @@ mapping and routing between target and reference live in the adapters.
 | File | Role |
 |---|---|
 | `scripts/interface-check/core.mjs` | Library: adapter calls, comparison, verdicts, runs; results counts and coverage come from the shared results module, `scripts/results/results.mjs`. |
-| `scripts/interface-check/cli.mjs` | Thin entry points: `run` executes a case table; `merge` forwards to the results merge. |
+| `scripts/interface-check/cli.mjs` | Thin entry points: `run` executes a case table; `recheck` judges a results file again from its evidence; `merge` forwards to the results merge. |
+| `scripts/interface-check/recheck.mjs` | Library: the recheck. |
 
 ## Two ways to use it
 
@@ -37,7 +38,8 @@ process.exitCode = run.finish(inventory).exitCode;
 `adapters` (from `loadAdapters`), `target` (label recorded in the run header),
 `grep` (RegExp on scenario ID), `selection` (label; defaults to the grep),
 `allowWrites`, `updateBaseline`, `baselineDir` (required for `observed`),
-`layer` (default `interface`), `log` (default `console.log`).
+`layer` (default `interface`), `log` (default `console.log`), `runId` and `inputs`
+(see "Receipt and recheck").
 
 `run.scenario(meta, body)`: `meta` is `{ id, title, kind: 'read'|'write', covers: [itemId],
 remarks?: [text] }`; `remarks` start the record's remarks. IDs are unique within a run.
@@ -79,7 +81,7 @@ A scenario's status is the first that applies:
 - `passed` otherwise.
 
 `run.finish(inventory?)` writes `results.json`, prints counts and coverage, and returns
-`{ results, exitCode }`.
+`{ results, exitCode }`. With a `runId`, the file carries a receipt.
 
 ## Adapter contract
 
@@ -123,6 +125,45 @@ From code, an adapter may also be `{ fn: async (request) => output }`: the same
 request and the same output contract, checked the same way, without a process. A
 throw is a `tooling` failure. Tests use it to run hundreds of cases.
 
+### A minimal adapter
+
+The first adapter of a project wraps the command-line client the project already
+has, and keeps the response as received. It needs no mapping per operation:
+
+```js
+#!/usr/bin/env node
+// Reads one request from stdin, calls the project's client once, prints one output.
+import { spawnSync } from 'node:child_process';
+
+const RAW_MAX = 20000;
+let stdin = '';
+for await (const chunk of process.stdin) stdin += chunk;
+const request = JSON.parse(stdin);
+
+// 1. The project's client: how it calls one operation with one input.
+const done = spawnSync('project-client', ['call', request.operation, '--json', JSON.stringify(request.input)], { encoding: 'utf8' });
+const text = done.stdout ?? '';
+const raw = text.length <= RAW_MAX ? text : { head: text.slice(0, RAW_MAX), truncated: true };
+let reply = null;
+try { reply = JSON.parse(text); } catch { /* not a business response */ }
+
+// 2. Where this client's reply says success, and 3. where it carries the business code.
+const output = !reply ? { outcome: 'unavailable', reason: `client exit ${done.status}: its output is not JSON`, raw }
+  : reply.success ? { outcome: 'ok', data: reply.data, raw }
+    : { outcome: 'error', code: String(reply.code), message: reply.message, raw };
+process.stdout.write(JSON.stringify(output));
+```
+
+The three numbered places are the project's; the rest stays. `data` is the reply's
+body as it is; add a projection only when a comparison needs one. A client that
+prints request headers or a session needs them cut before `raw` is set.
+
+Keep the adapter and its config file in the project's harness directory, under
+`adapters/`, and write its recipe into the harness by environment, entry and
+capability. Mark the recipe verified, with the date, once a real call has gone
+through it. One such adapter, about 60 lines around an existing RPC client, served
+every read operation of a service; a call through it took 7.8 seconds.
+
 ## Case table
 
 `{ "cases": [case, ...] }`. Each case:
@@ -130,7 +171,7 @@ throw is a `tooling` failure. Tests use it to run hundreds of cases.
 | Field | Rule |
 |---|---|
 | `id`, `title` | Required; `id` is the scenario ID, unique. |
-| `kind` | Required: `read` or `write`. Writes run only with `--allow-writes`, a switch for the whole run; `--grep` narrows the selection. |
+| `kind` | Required: `read` or `write`. Write cases run only with `--allow-writes`, a switch for the whole run: it states that the run means to write and grants nothing. `--grep` narrows the selection. |
 | `covers` | Inventory item IDs this case exercises. With `--inventory`, an ID the inventory lacks stops the run with exit code 2. |
 | `target` | `{ adapter, operation, input }`: the call under test. |
 | `expect` | One of the three sources below. |
@@ -157,6 +198,10 @@ Expectation sources:
   `data`, or an empty `file` stop the run with exit code 2. `basis` names the
   document and its revision and is required. A message is compared only when the
   value gives one.
+- `{ "type": "derived", "basis", "value" | "file" }`: the same shape and checks as
+  `specified`, for a result worked out from a named source independent of the
+  response: a query on the data store, an invariant, a calculation. `basis` names
+  the source and how the value follows from it. The check records source `derived`.
 - `{ "type": "observed" }`: the baseline `baselines/<file name of id>/<file name of result>.json`
   beside the case table (file names as under `run.scenario`), holding the scenario ID
   and check name it belongs to, when and against which target it was recorded, the
@@ -222,7 +267,8 @@ The inventory is the shared inventory format.
 
 ```
 node scripts/interface-check/cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
-                 [--allow-writes] [--update-baseline] [--target LABEL]
+                 [--allow-writes] [--update-baseline] [--target LABEL] [--run-id ID]
+node scripts/interface-check/cli.mjs recheck --results FILE [--run-id ID]
 node scripts/interface-check/cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
 ```
 
@@ -230,7 +276,8 @@ node scripts/interface-check/cli.mjs merge [--inventory FILE] [--out FILE] RESUL
 the tool does not remove evidence files that earlier runs left there. `merge` is
 the results merge with the same arguments and output.
 Exit codes: 0 when the selection is nonempty and every scenario passed, 1 otherwise,
-2 for usage or configuration errors.
+2 for usage or configuration errors. `recheck` exits 0 when it finds no problem, 1
+when it lists any, 2 for usage or input errors.
 
 The whole case table is checked before the first adapter call and before any file is
 written: IDs (missing, repeated, sharing a file name), kinds, targets, expectations
@@ -250,3 +297,51 @@ one appear anyway, the run stops with an internal error to report, never a verdi
 Evidence file `evidence/<file name of id>.json`: `{ id, title, calls: [{ adapter, operation, input,
 exitCode, durationMs, reason?, stdout }], checks: [check with expected value] }`.
 `stdout` is the adapter's parsed output (raw text when it was not one valid output).
+Each check also keeps what a second judgment needs: `kind` (`value`, `reference` or
+`observed`), `calls` (the indexes in `calls` of the observations it judged; target
+then reference for a comparison), `compare` (its rules), `expectedErrors` for a
+comparison, and `expected` (the stated value, or for `observed` the baseline's result
+when one was compared). A check on a value that the scenario code derived, instead of
+one call's observation, has empty `calls` and keeps the value as `actual`.
+
+The evidence file is written again after each call, so a scenario that dies midway
+leaves the calls that went out. A record in `results.json` lists `called`: the
+operations, as `{ adapter, operation }`, that the scenario called and the system
+answered. `covers` states which inventory items the scenario is meant to exercise;
+`called` states what it reached.
+
+## Receipt and recheck
+
+Name the run to get a receipt: `--run-id ID` on the command line, or `runId` in
+`openRun`. The run then pins its inputs when it opens and each evidence file when it
+is written, and `results.json` carries the evidence receipt. The case table CLI pins
+the case table, the adapters file and the inventory. A script passes
+`inputs: [{ role, path }]` for the files it reads, such as the script itself and its
+expectation files. Without a run ID the results carry no receipt.
+
+`recheck` reads a results file and checks it against what the run kept:
+
+- the receipt, with `--run-id` as the run the file is claimed for;
+- each check, judged again from its kept observation, expectation and rules;
+- each record against its evidence file: the check statuses, the record status, and
+  whether a call reached the system;
+- the status counts against the records, and the coverage section against the records
+  and the pinned inventory.
+
+It prints one line per problem and a summary line, and it writes nothing. Receipt
+codes are those of the evidence receipt. Verdict codes:
+
+| Code | Meaning |
+|---|---|
+| `evidence-unreadable`, `evidence-id-mismatch` | The record's evidence file cannot be read, or is another scenario's. |
+| `check-not-rejudged` | The evidence lacks what a second judgment needs: a file from an earlier version, or a hand-made one. |
+| `check-status-mismatch` | The evidence file states one status; its own observation and expectation give another. |
+| `record-check-mismatch`, `record-status-mismatch` | The record in `results.json` disagrees with its evidence on a check, or on the scenario status. |
+| `no-observation` | A record says `passed` or `failed` and its evidence holds no call. |
+| `triggered-mismatch`, `called-mismatch`, `counts-mismatch`, `coverage-mismatch` | `triggered`, the called operations, the status counts or the coverage section differ from what the records and evidence give. |
+| `inventory-unpinned` | A receipted run counted coverage against an inventory that its receipt does not pin. Pass the inventory file in `inputs` with the role `inventory`. |
+
+The summary counts the checks judged on a value derived in scenario code. They are
+judged again from the kept value; no single call supports them.
+`recheckResults(resultsFile, { runId })` (exported from `recheck.mjs`) returns
+`{ problems, summary }`.

@@ -310,3 +310,8 @@
 | 5 | PLAN「请求未提：把四性质不成立的操作集中成本轮唯一一次请求」只对声明采用规则的项目成立，与 SKILL 的无声明分支和补充请求都不一致 | PLAN「Authorization and the plan」改为指向 SKILL「Four properties」，并加补充请求获批后的做法 | 2、26 |
 | 6 | 调用之后才发现的效果，补批之后原调用怎么评价没有写明；用户决定：当时未覆盖的事实永久保留，后补的批准只用于其后的调用 | SKILL「Four properties」补充请求一段的末两句 | 2 |
 | 7 | INTERFACE 写「用例表就是计划」，与「获批写入只为它出正式计划」并读时，容易读成有用例表就不必出计划 | INTERFACE「Scope and cases」第二条 | 26、27 |
+| 8 | 六轮接口运行的报告里，手工调用后手写的结果与 runner 的结果分不出来；结果文件也没有记它属于哪一轮、读了哪些输入。规则读了没照做（2026-12-08 的措辞加工具已复发），所以放进工具 | interface-check：`openRun` 加 `runId`、`inputs`，命令行加 `--run-id`；每条检查在证据文件里留下重判所需的字段；`results.json` 带 `evidence-receipt/1`；新增 `recheck` 子命令、`recheck.mjs`、`scripts/results/receipt.mjs` 及测试；INTERFACE-CHECK「Receipt and recheck」、RESULTS-FORMAT「Evidence receipt」 | 23、11、7 |
+| 9 | 只读验收里最常用的独立预期是从数据源推导，用例表只有参照、规定、观察三种写法，推导值只能冒充「规定」（2026-12-12 一次只读实跑的第一步就卡在这里） | interface-check 用例表加 `derived`（与 `specified` 同样校验，来源记 `derived`）；INTERFACE-CHECK「Case table」 | 23 |
+| 10 | 六轮接口运行都绕开 runner 手工调用：合规路径要先写适配器，手工路径立刻可用 | INTERFACE-CHECK「A minimal adapter」（包住项目已有客户端的样板，成本每个项目付一次；附一个约 60 行的适配器服务了一个服务全部读操作的事例） | 7、11、30 |
+| 11 | 场景声明覆盖的清单项与它实际调到的操作是两回事：一个场景声明覆盖两个操作、只调到一个时，记录里看不出来；场景中途崩溃时已经发出的调用没有落盘 | interface-check：每次调用返回即写证据文件；记录加 `called`（系统应答过的操作），`recheck` 核对它与证据一致（`called-mismatch`）；INTERFACE-CHECK「Results format」、RESULTS-FORMAT 的字段表。覆盖的计数仍按 `covers`，改按实际调用在交付核对落下时做 | 7、34 |
+| 12 | `--allow-writes` 被读成放行：它是整轮开关，只表示这轮打算写 | INTERFACE-CHECK「Case table」的 `kind` 一行写明它不授予任何东西 | 2 |

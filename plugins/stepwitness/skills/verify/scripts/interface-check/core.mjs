@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
+import { buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 // The results format, counts and coverage are shared by every layer; re-exported for existing importers.
 export { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory, summaryLines } from '../results/results.mjs';
@@ -86,6 +88,22 @@ function decodeOutput(stdout) {
   if (out.outcome === 'unavailable') return { ...base, usable: false, category: 'environment', reason: out.reason ?? 'target unavailable' };
   return { ...base, usable: true, outcome: out.outcome, code: out.code, message: out.message, data: out.data };
 }
+
+/**
+ * The observation an evidence call record holds: what the call returned, read back from the record's `stdout`
+ * (the adapter's parsed output, or raw text when it was not one valid output).
+ */
+export function observationOfCall(call) {
+  const out = call.stdout;
+  if (out && typeof out === 'object') {
+    if (out.outcome === 'unavailable') return { usable: false, category: 'environment', reason: call.reason ?? out.reason ?? 'target unavailable' };
+    return { usable: true, outcome: out.outcome, code: out.code, message: out.message, data: out.data };
+  }
+  return { usable: false, category: 'tooling', reason: call.reason ?? 'adapter output unusable' };
+}
+
+/** Whether an evidence call record shows a business response: the call reached the system and it answered. */
+export const reachedSystem = (call) => !!call.stdout && typeof call.stdout === 'object' && (call.stdout.outcome === 'ok' || call.stdout.outcome === 'error');
 
 function checkOutput(o) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return 'not an object';
@@ -303,7 +321,8 @@ export function compareResults(expected, actual, rules = {}) {
 }
 
 const describe = (r) => (r.outcome === 'error' ? `error ${r.code}` : r.outcome);
-const resultOf = (obs) => (obs.outcome === 'ok' ? { outcome: 'ok', data: obs.data } : { outcome: 'error', code: obs.code, message: obs.message });
+/** The business result of a usable observation: { outcome: ok, data } or { outcome: error, code, message }. */
+export const resultOf = (obs) => (obs.outcome === 'ok' ? { outcome: 'ok', data: obs.data } : { outcome: 'error', code: obs.code, message: obs.message });
 
 // ---------- verdicts ----------
 
@@ -355,7 +374,8 @@ export function judgeObserved(obs, { baselineFile, scenario, check, update = fal
   else if (JSON.stringify(old.request) !== JSON.stringify(current.request)) v = { ...base, status: 'unverified', reason: 'baseline request differs; not comparable' };
   else {
     const r = compareResults(old.result, current.result, compare);
-    v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
+    // `baseline` is the result this verdict compared against; a run keeps it in the evidence so the verdict can be judged again.
+    v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed', baseline: old.result };
     if (r.diffs.length) v.reason = 'behavior changed since the baseline; correctness is open';
   }
   if (update) {
@@ -423,16 +443,27 @@ export function checkRemarks(remarks, where) {
 
 /**
  * Open a run. options: { outDir, adapters, target, selection, grep (RegExp), allowWrites, updateBaseline,
- * baselineDir, layer = 'interface', log = console.log }.
+ * baselineDir, layer = 'interface', log = console.log, runId, inputs: [{ role, path }] }.
  * run.scenario(meta, body) runs one scenario; run.finish(inventory?) writes results.json and returns { results, exitCode }.
+ * With a runId the results carry a receipt: the run pins `inputs` when it opens and each evidence file when it is written.
+ * Each call is in its evidence file as soon as it returns, so a scenario that dies midway leaves the calls that went out.
  */
 export function openRun(options) {
   const o = { layer: 'interface', log: console.log, allowWrites: false, updateBaseline: false, ...options };
+  const receipted = o.runId !== undefined;
+  if (receipted) checkRunId(o.runId);
   const startedAt = new Date().toISOString();
   const scenarios = [];
   const declared = new Set();
   const ids = new Set();
   const idFiles = new Map();
+  const outDir = path.resolve(o.outDir);
+  const pinnedInputs = !receipted ? [] : (o.inputs ?? []).map((i) => {
+    if (typeof i?.role !== 'string' || !i.role || typeof i.path !== 'string' || !i.path) throw new Error('each input needs a role and a path');
+    if (!fs.existsSync(i.path)) throw new Error(`input ${i.role}: ${i.path} does not exist`);
+    return pinFile(i.path, outDir, { role: i.role });
+  });
+  const pinnedEvidence = [];
   fs.mkdirSync(path.join(o.outDir, 'evidence'), { recursive: true });
 
   async function scenario(meta, body) {
@@ -476,7 +507,9 @@ export function openRun(options) {
         } else if (type === 'specified' || type === 'derived') {
           v = judgeValue(obs, { source: type, basis: expectation.basis, value: expectation.value, compare });
         } else throw new Error(`scenario ${id}: unknown expectation type ${type}`);
-        return record(name, v, type === 'observed' ? undefined : expectation.value);
+        const { baseline, ...verdict } = v;
+        const expected = type === 'observed' ? baseline : expectation.value;
+        return record(name, verdict, { kind: type === 'observed' ? 'observed' : 'value', ...judgedFrom(obs), compare, ...(expected !== undefined && { expected }) });
       },
       async compare(name, target, reference, opts = {}) {
         // Both sides run concurrently; evidence keeps target before reference.
@@ -487,7 +520,8 @@ export function openRun(options) {
         ]);
         logCall(t);
         logCall(r);
-        const v = record(name, judgeReference(t, r, { basis: `reference ${reference.adapter} ${reference.operation}`, ...opts }));
+        const v = record(name, judgeReference(t, r, { basis: `reference ${reference.adapter} ${reference.operation}`, ...opts }),
+          { kind: 'reference', calls: [t.callIndex, r.callIndex], compare: opts.compare ?? {}, expectedErrors: opts.expectedErrors ?? [] });
         if (v.status === 'blocked') throw new Blocked(v.category, v.reason);
         return { target: t, reference: r };
       },
@@ -507,13 +541,29 @@ export function openRun(options) {
 
     function logCall(obs) {
       const { adapter, operation, input } = obs.request;
+      obs.callIndex = evidence.calls.length;
       evidence.calls.push({ adapter, operation, input, exitCode: obs.exitCode, durationMs: obs.durationMs, reason: obs.reason, stdout: obs.stdout });
+      fs.writeFileSync(evidenceFile, JSON.stringify(evidence, null, 1) + '\n');
     }
 
-    function record(name, v, expected) {
+    // What a check judged: the call whose observation it still is, or, for a value the scenario code built or
+    // changed, that value itself. Evidence keeps one of the two so the verdict can be judged again.
+    function judgedFrom(obs) {
+      const call = Number.isInteger(obs?.callIndex) ? evidence.calls[obs.callIndex] : null;
+      const judged = obs.usable ? { usable: true, ...resultOf(obs) } : { usable: false, category: obs.category, reason: obs.reason };
+      if (call) {
+        const kept = observationOfCall(call);
+        const same = kept.usable === judged.usable && (!kept.usable || JSON.stringify(resultOf(kept)) === JSON.stringify(resultOf(obs)));
+        if (same) return { calls: [obs.callIndex] };
+      }
+      return { calls: [], actual: judged };
+    }
+
+    // `kept` is what only the evidence file needs: the expectation, the rules and what was judged.
+    function record(name, v, kept = {}) {
       const c = { name, ...v };
       checks.push(c);
-      evidence.checks.push(expected === undefined ? c : { ...c, expected });
+      evidence.checks.push({ ...c, ...kept });
       return c;
     }
 
@@ -524,19 +574,22 @@ export function openRun(options) {
         thrown = e instanceof Blocked ? e : { category: 'tooling', reason: `scenario code threw: ${e.message}` };
       }
     }
-    const triggered = evidence.calls.some((c) => c.stdout && typeof c.stdout === 'object' && (c.stdout.outcome === 'ok' || c.stdout.outcome === 'error'));
+    const triggered = evidence.calls.some(reachedSystem);
+    // The operations this scenario really called and got a business response from, as distinct from the items it declares in `covers`.
+    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation }])).values()];
     const verdict = thrown === 'skip'
       ? { status: 'skipped', reason: 'write scenario; writes are not allowed in this run' }
       : aggregate(checks, thrown);
     if (verdict.status === 'failed' && thrown && thrown !== 'skip') remarks.push(`later step blocked: ${thrown.reason}`);
     const evidencePath = `evidence/${fileName(id)}.json`;
     fs.writeFileSync(path.join(o.outDir, evidencePath), JSON.stringify(evidence, null, 1) + '\n');
+    if (receipted) pinnedEvidence.push(pinFile(path.join(o.outDir, evidencePath), outDir, { id }));
     const entry = {
       id, title, layer: o.layer, kind, status: verdict.status,
       ...(verdict.category && { category: verdict.category }),
       ...(verdict.reason && { reason: verdict.reason }),
       expectationSources: [...new Set(checks.map((c) => c.source))],
-      covers, triggered, durationMs: Date.now() - started, evidence: evidencePath,
+      covers, triggered, called, durationMs: Date.now() - started, evidence: evidencePath,
       flags: [...new Set([...checks.flatMap((c) => c.flags ?? []), ...(checks.some((c) => c.hidden) ? ['hidden-differences'] : [])])], remarks,
       checks: checks.map(({ name, status, source, basis, diffs, onlyInExpected, onlyInActual, hidden, reason }) =>
         ({ name, status, source, ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }) })),
@@ -556,6 +609,7 @@ export function openRun(options) {
       counts: countStatuses(scenarios),
       coverage: coverage(scenarios, inventory, [...declared]),
       scenarios,
+      ...(receipted && { receipt: buildReceipt({ tool: toolIdentity('interface-check', fileURLToPath(import.meta.url)), runId: o.runId, target: o.target ?? null, inputs: pinnedInputs, evidence: pinnedEvidence }) }),
     };
     fs.writeFileSync(path.join(o.outDir, 'results.json'), JSON.stringify(results, null, 1) + '\n');
     for (const line of summaryLines(results)) o.log(line);

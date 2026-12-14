@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-// Thin entry points over core.mjs: `run` executes a case table (one call, one expectation per case); `merge` forwards to the shared results merge.
+// Thin entry points over core.mjs: `run` executes a case table (one call, one expectation per case); `recheck` judges a results
+// file again from its evidence; `merge` forwards to the shared results merge.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
+import { printRecheck } from './recheck.mjs';
 import { mergeFiles } from '../results/results.mjs';
 
 const USAGE = `usage:
   node cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
-                   [--allow-writes] [--update-baseline] [--target LABEL]
+                   [--allow-writes] [--update-baseline] [--target LABEL] [--run-id ID]
+  node cli.mjs recheck --results FILE [--run-id ID]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...`;
 
 function parseArgs(argv) {
@@ -65,19 +68,20 @@ export function normalizeCase(raw, n, ctx) {
     if ('operation' in e && (typeof e.operation !== 'string' || !e.operation)) bad('reference operation must be a nonempty string');
     if ('expectedErrors' in e && !(Array.isArray(e.expectedErrors) && e.expectedErrors.every(isCode))) bad('reference expectedErrors must be an array of codes (strings or numbers)');
     expect = { type: 'reference', adapter: e.adapter, operation: e.operation ?? target?.operation, input: 'input' in e ? e.input : target?.input, expectedErrors: e.expectedErrors ?? [] };
-  } else if (e.type === 'specified') {
-    if (typeof e.basis !== 'string' || !e.basis) bad('specified expectation needs a basis');
+  } else if (e.type === 'specified' || e.type === 'derived') {
+    // A derived value is worked out from a named source, such as a query on the data store; it is checked like a specified one.
+    if (typeof e.basis !== 'string' || !e.basis) bad(`${e.type} expectation needs a basis`);
     let value;
-    if (('value' in e) === ('file' in e)) bad('specified expectation needs exactly one of value or file');
+    if (('value' in e) === ('file' in e)) bad(`${e.type} expectation needs exactly one of value or file`);
     else if ('file' in e) {
-      if (typeof e.file !== 'string' || !e.file) bad('specified file must be a nonempty path');
+      if (typeof e.file !== 'string' || !e.file) bad(`${e.type} file must be a nonempty path`);
       else value = attempt(() => JSON.parse(fs.readFileSync(path.resolve(ctx.dir, e.file), 'utf8')));
     } else value = e.value;
     const source = 'file' in e ? `file ${e.file}` : 'value';
-    if (value !== undefined || 'value' in e) { const why = resultProblem(value); if (why) bad(`specified ${source} ${why}`); }
-    expect = { type: 'specified', basis: e.basis, value };
+    if (value !== undefined || 'value' in e) { const why = resultProblem(value); if (why) bad(`${e.type} ${source} ${why}`); }
+    expect = { type: e.type, basis: e.basis, value };
   } else if (e.type === 'observed') expect = { type: 'observed' };
-  else bad('expect.type must be reference, specified or observed');
+  else bad('expect.type must be reference, specified, derived or observed');
   if (ctx.outDir && typeof id === 'string' && id && expect) {
     for (const f of caseFiles({ outDir: ctx.outDir, baselineDir: path.join(ctx.dir, 'baselines'), id, observed: expect.type === 'observed' })) {
       if (f.length > PATH_MAX) bad(`writes ${f}, ${f.length} characters, over the ${PATH_MAX} a Windows path allows; use a shorter output or table directory`);
@@ -122,7 +126,7 @@ export function loadCases(file, ctx = {}) {
 
 /**
  * Run validated cases (from loadCases) and write the results. options: { dir, cases, adapters, inventory?, outDir,
- * grep?, allowWrites?, updateBaseline?, target?, log? }. A configuration error during the run means the validation
+ * grep?, allowWrites?, updateBaseline?, target?, log?, runId?, inputs? }. A configuration error during the run means the validation
  * missed something, so it fails as an internal error instead of becoming a verdict.
  */
 export async function runCases(o) {
@@ -130,6 +134,7 @@ export async function runCases(o) {
     outDir: o.outDir, adapters: o.adapters, target: o.target, ...(o.log && { log: o.log }),
     grep: o.grep, selection: o.grep ? `--grep ${o.grep.source}` : 'all',
     allowWrites: !!o.allowWrites, updateBaseline: !!o.updateBaseline, baselineDir: path.join(o.dir, 'baselines'),
+    ...(o.runId !== undefined && { runId: o.runId, inputs: o.inputs }),
   });
   for (const c of o.cases) {
     const e = c.expect;
@@ -155,9 +160,18 @@ async function runTable(opts) {
   const inventory = opts.inventory ? loadInventory(opts.inventory) : undefined;
   const grep = opts.grep ? new RegExp(opts.grep) : undefined;
   const { dir, cases } = loadCases(opts.cases, { adapters, inventory, outDir: opts.out });
+  // A named run gets a receipt that pins the files this command read.
+  const inputs = [['cases', opts.cases], ['adapters', opts.adapters], ['inventory', opts.inventory]].filter(([, f]) => f).map(([role, f]) => ({ role, path: f }));
   const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target,
-    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'] });
+    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'],
+    ...(opts['run-id'] !== undefined && { runId: opts['run-id'], inputs }) });
   return exitCode;
+}
+
+function recheck(opts) {
+  if (!opts.results) throw new Error('--results is required');
+  if (opts._.length) throw new Error(`recheck takes no positional arguments: ${opts._.join(' ')}`);
+  return printRecheck(opts.results, { runId: opts['run-id'] });
 }
 
 // merge is the shared results merge; this subcommand forwards to it unchanged.
@@ -168,6 +182,7 @@ async function main() {
   try {
     const opts = parseArgs(rest);
     if (cmd === 'run') process.exitCode = await runTable(opts);
+    else if (cmd === 'recheck') process.exitCode = recheck(opts);
     else if (cmd === 'merge') process.exitCode = merge(opts);
     else { console.error(USAGE); process.exitCode = 2; }
   } catch (e) {

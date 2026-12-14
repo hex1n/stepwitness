@@ -7,7 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases, normalizeCase, runCases } from './cli.mjs';
 import { holds, seeded } from '../testing/random.mjs';
-import { PATH_MAX, callAdapter, coverage, diff, fileName, judgeObserved, judgeReference, judgeValue, openRun } from './core.mjs';
+import { PATH_MAX, callAdapter, countStatuses, coverage, diff, fileName, judgeObserved, judgeReference, judgeValue, loadInventory, openRun } from './core.mjs';
+import { recheckResults } from './recheck.mjs';
+import { sha256File } from '../results/receipt.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
@@ -741,4 +743,238 @@ test('observed updates write the current baseline without an index', async () =>
   const rerun = await runCases({ ...table, adapters, outDir: path.join(dir, 'rerun'), log: quiet });
   assert.equal(rerun.exitCode, 0);
   assert.deepEqual(rerun.results.scenarios.map((s) => [s.id, s.status]), [[id, 'passed']]);
+});
+
+// ---------- receipt and recheck ----------
+
+const RUN_A = 'feat/20261212-0100';
+const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const writeJson = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 1) + '\n');
+const codes = (file, opts) => recheckResults(file, opts).problems.map((p) => p.code).sort();
+const found = (file, opts) => recheckResults(file, opts).problems.map((p) => [p.code, p.id]);
+
+/**
+ * A run of three records in a fresh directory: R1 passes a specified check, R2 fails one, R3 compares the target
+ * with a reference. The inventory is the run's one pinned input. Without a runId the run has no receipt.
+ */
+async function threeRecordRun(runId) {
+  const dir = tmp();
+  const inv = path.join(dir, 'inventory.json');
+  writeJson(inv, { items: [{ id: 'OP1', kind: 'operation', name: 'one' }, { id: 'OP2', kind: 'operation', name: 'two' }] });
+  const out = path.join(dir, 'out');
+  const answer = { outcome: 'ok', data: { n: 1 }, raw: 'n=1' };
+  const run = openRun({ outDir: out, log: quiet, target: 'local', adapters: { app: inProc(answer), ref: inProc(answer) },
+    ...(runId && { runId, inputs: [{ role: 'inventory', path: inv }] }) });
+  await run.scenario({ id: 'R1', title: 'value holds', kind: 'read', covers: ['OP1'] }, async (s) => {
+    s.check('n', await s.call('app', 'get', {}), { type: 'specified', basis: 'contract 1', value: { outcome: 'ok', data: { n: 1 } } });
+  });
+  await run.scenario({ id: 'R2', title: 'value differs', kind: 'read', covers: ['OP1'] }, async (s) => {
+    s.check('n', await s.call('app', 'get', {}), { type: 'specified', basis: 'contract 2', value: { outcome: 'ok', data: { n: 2 } } });
+  });
+  await run.scenario({ id: 'R3', title: 'same as reference', kind: 'read', covers: ['OP2'] }, async (s) => {
+    await s.compare('eq', { adapter: 'app', operation: 'get', input: {} }, { adapter: 'ref', operation: 'get', input: {} });
+  });
+  run.finish(loadInventory(inv));
+  return { dir, out, inv, file: path.join(out, 'results.json') };
+}
+
+test('receipt: a named run pins its inputs and every evidence file, and a recheck finds nothing wrong', async () => {
+  const { out, inv, file } = await threeRecordRun(RUN_A);
+  const r = readJson(file);
+  assert.deepEqual([r.receipt.format, r.receipt.runId, r.receipt.target], ['evidence-receipt/1', RUN_A, 'local']);
+  assert.deepEqual([r.receipt.tool.name, r.receipt.tool.sha256], ['interface-check', sha256File(path.join(here, 'core.mjs'))]);
+  assert.deepEqual(r.receipt.inputs, [{ role: 'inventory', path: '../inventory.json', sha256: sha256File(inv) }]);
+  assert.deepEqual(r.receipt.evidence, r.scenarios.map((s) => ({ id: s.id, path: s.evidence, sha256: sha256File(path.join(out, s.evidence)) })));
+  assert.deepEqual(r.scenarios.map((s) => s.status), ['passed', 'failed', 'passed']);
+  assert.deepEqual(recheckResults(file, { runId: RUN_A }), { problems: [], summary: { records: 3, checks: 3, rejudged: 3, derived: 0 } });
+});
+
+test('receipt: a run without a run id writes no receipt and a recheck says so; a bad run id or a missing input stops the run', async () => {
+  const { file } = await threeRecordRun();
+  assert.equal('receipt' in readJson(file), false);
+  assert.deepEqual(codes(file), ['no-receipt']);
+  // A receipted run that counts coverage against an inventory it did not pin: the recheck names the gap.
+  const out = tmp();
+  const run = openRun({ outDir: out, log: quiet, runId: RUN_A, adapters: {} });
+  run.finish({ items: [{ id: 'OP1', kind: 'operation', name: 'one' }] });
+  assert.deepEqual(codes(path.join(out, 'results.json')), ['inventory-unpinned']);
+  assert.throws(() => openRun({ outDir: tmp(), runId: '../other/run' }), /run id/);
+  assert.throws(() => openRun({ outDir: tmp(), runId: RUN_A, inputs: [{ role: 'cases', path: path.join(tmp(), 'gone.json') }] }), /input cases: .* does not exist/);
+});
+
+test('recheck: results claimed for another run are named, also when copied over that run\'s results', async () => {
+  const a = await threeRecordRun(RUN_A);
+  assert.deepEqual(codes(a.file, { runId: 'feat/20261212-0200' }), ['run-id-mismatch']);
+  const b = await threeRecordRun('feat/20261212-0200');
+  fs.copyFileSync(a.file, b.file);
+  assert.ok(codes(b.file, { runId: 'feat/20261212-0200' }).includes('run-id-mismatch'));
+});
+
+test('recheck: a verdict changed by hand shows in the results file, in the evidence file, and with the receipt rewritten too', async () => {
+  const { out, file } = await threeRecordRun(RUN_A);
+  const r = readJson(file);
+  const r2 = r.scenarios.find((s) => s.id === 'R2');
+  // The record, its check and the counts all say passed now; the evidence still holds the failed check.
+  r2.status = 'passed'; r2.checks[0].status = 'passed'; r.counts.passed++; r.counts.failed--;
+  writeJson(file, r);
+  assert.deepEqual(found(file), [['record-check-mismatch', 'R2'], ['record-status-mismatch', 'R2']]);
+  // The evidence file is edited to agree: it no longer matches the receipt, and its own observation gives failed.
+  const evFile = path.join(out, r2.evidence);
+  const ev = readJson(evFile);
+  ev.checks[0].status = 'passed';
+  writeJson(evFile, ev);
+  assert.deepEqual(found(file), [['evidence-changed', 'R2'], ['check-status-mismatch', 'R2']]);
+  // The receipt's hash is rewritten as well: the second judgment still reads the kept observation.
+  r.receipt.evidence.find((e) => e.id === 'R2').sha256 = sha256File(evFile);
+  writeJson(file, r);
+  assert.deepEqual(found(file), [['check-status-mismatch', 'R2']]);
+});
+
+test('recheck: a removed evidence file and an input changed after the run are each named', async () => {
+  const gone = await threeRecordRun(RUN_A);
+  fs.rmSync(path.join(gone.out, readJson(gone.file).scenarios[0].evidence));
+  assert.deepEqual(found(gone.file), [['evidence-missing', 'R1'], ['evidence-unreadable', 'R1']]);
+  const edited = await threeRecordRun(RUN_A);
+  writeJson(edited.inv, { items: [{ id: 'OP1', kind: 'operation', name: 'one' }] });
+  assert.deepEqual(recheckResults(edited.file).problems.map((p) => [p.code, p.path]), [['input-changed', '../inventory.json']]);
+});
+
+test('recheck: counts and coverage edited apart from the records are named', async () => {
+  const { file } = await threeRecordRun(RUN_A);
+  const r = readJson(file);
+  r.counts.failed = 0; r.counts.passed = 3;
+  r.coverage.operation.tested = 1;
+  writeJson(file, r);
+  assert.deepEqual(codes(file), ['counts-mismatch', 'coverage-mismatch']);
+});
+
+test('recheck: a hand-written results file has no receipt and nothing behind its verdicts', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'results.json');
+  const record = { id: 'H1', title: 'by hand', layer: 'interface', kind: 'read', status: 'passed', expectationSources: ['specified'], covers: ['OP1'],
+    triggered: true, flags: [], remarks: [], checks: [{ name: 'n', status: 'passed', source: 'specified', diffs: [], onlyInExpected: [], onlyInActual: [] }] };
+  const write = (scenarios) => writeJson(file, { format: 'scenario-results/1', run: { declaredCovers: ['OP1'] }, counts: countStatuses(scenarios), coverage: coverage(scenarios, undefined, ['OP1']), scenarios });
+  write([record]);
+  assert.deepEqual(codes(file), ['evidence-unreadable', 'no-receipt']);
+  // With a hand-made evidence file: no call behind the verdict, and no observation to judge the check from.
+  writeJson(path.join(dir, 'h1.json'), { id: 'H1', title: 'by hand', calls: [], checks: [{ name: 'n', status: 'passed', source: 'specified' }] });
+  write([{ ...record, evidence: 'h1.json' }]);
+  assert.deepEqual(codes(file), ['check-not-rejudged', 'no-observation', 'no-receipt', 'triggered-mismatch']);
+});
+
+test('recheck: a check on a value the scenario code derived is judged again from the kept value and counted', async () => {
+  const out = tmp();
+  const run = openRun({ outDir: out, log: quiet, runId: RUN_A, adapters: { app: inProc({ outcome: 'ok', data: { n: 1 }, raw: 'n=1' }) } });
+  await run.scenario({ id: 'D1', title: 'derived', kind: 'read' }, async (s) => {
+    const obs = await s.call('app', 'get', {});
+    s.check('direct', obs, { type: 'specified', basis: 'contract 1', value: { outcome: 'ok', data: { n: 1 } } });
+    s.check('doubled', { ...obs, data: { n: obs.data.n * 2 } }, { type: 'derived', basis: 'n doubles', value: { outcome: 'ok', data: { n: 2 } } });
+  });
+  const { results } = run.finish();
+  const ev = readJson(path.join(out, results.scenarios[0].evidence));
+  assert.deepEqual(ev.checks.map((c) => [c.name, c.kind, c.calls, c.actual]), [
+    ['direct', 'value', [0], undefined],
+    ['doubled', 'value', [], { usable: true, outcome: 'ok', data: { n: 2 } }],
+  ]);
+  assert.deepEqual(recheckResults(path.join(out, 'results.json')), { problems: [], summary: { records: 1, checks: 2, rejudged: 2, derived: 1 } });
+});
+
+test('recheck: an observed check is judged again against the baseline result its evidence kept', async () => {
+  const baselineDir = tmp();
+  const once = async (data, updateBaseline) => {
+    const out = tmp();
+    const run = openRun({ outDir: out, log: quiet, runId: RUN_A, baselineDir, updateBaseline, adapters: { app: inProc({ outcome: 'ok', data, raw: '' }) } });
+    await run.scenario({ id: 'O1', title: 'observed', kind: 'read' }, async (s) => { s.check('result', await s.call('app', 'get', {}), { type: 'observed' }); });
+    const { results } = run.finish();
+    return { file: path.join(out, 'results.json'), record: results.scenarios[0], check: readJson(path.join(out, results.scenarios[0].evidence)).checks[0] };
+  };
+  const first = await once({ n: 1 }, true);
+  assert.deepEqual([first.record.status, 'expected' in first.check, codes(first.file)], ['unverified', false, []]);
+  const second = await once({ n: 1 }, false);
+  assert.deepEqual([second.record.status, second.check.expected, second.check.calls, codes(second.file)], ['passed', { outcome: 'ok', data: { n: 1 } }, [0], []]);
+  assert.equal('baseline' in second.record.checks[0], false);
+  const third = await once({ n: 5 }, false);
+  assert.deepEqual([third.record.status, codes(third.file)], ['failed', []]);
+  // The failed record is rewritten as passed everywhere a hand can reach; the kept baseline result still gives failed.
+  const r = readJson(third.file);
+  const evFile = path.join(path.dirname(third.file), r.scenarios[0].evidence);
+  const ev = readJson(evFile);
+  r.scenarios[0].status = 'passed'; r.scenarios[0].checks[0].status = 'passed'; r.counts.passed = 1; r.counts.failed = 0;
+  ev.checks[0].status = 'passed';
+  writeJson(evFile, ev);
+  r.receipt.evidence[0].sha256 = sha256File(evFile);
+  writeJson(third.file, r);
+  assert.deepEqual(found(third.file), [['check-status-mismatch', 'O1']]);
+});
+
+test('cli: run --run-id pins the table, the adapters and the inventory; recheck exits 0, 1 after an edit, 2 without --results', () => {
+  const dir = tmp();
+  const write = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  write('adapters.json', { good: echo({ outcome: 'ok', data: 1, raw: '' }) });
+  write('inventory.json', { items: [{ id: 'OP1', kind: 'operation', name: 'one' }] });
+  write('cases.json', { cases: [{ id: 'C1', title: 'c', kind: 'read', covers: ['OP1'], target: { adapter: 'good', operation: 'op', input: {} },
+    expect: { type: 'specified', basis: 'doc r1', value: { outcome: 'ok', data: 2 } } }] });
+  const cli = (...args) => spawnSync(process.execPath, [path.join(here, 'cli.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+  const ran = cli('run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--inventory', 'inventory.json', '--out', 'out', '--run-id', RUN_A);
+  assert.equal(ran.status, 1, ran.stderr); // the one case fails its expectation
+  const file = path.join(dir, 'out', 'results.json');
+  const r = readJson(file);
+  assert.deepEqual(r.receipt.inputs.map((i) => [i.role, i.path]), [['cases', '../cases.json'], ['adapters', '../adapters.json'], ['inventory', '../inventory.json']]);
+  const clean = cli('recheck', '--results', 'out/results.json', '--run-id', RUN_A);
+  assert.equal(clean.status, 0, clean.stderr + clean.stdout);
+  assert.match(clean.stdout, /^recheck: 1 record\(s\), 1\/1 check\(s\) judged again, 0 problem\(s\)$/m);
+  r.scenarios[0].status = 'passed'; r.scenarios[0].checks[0].status = 'passed'; r.counts.passed = 1; r.counts.failed = 0;
+  writeJson(file, r);
+  const edited = cli('recheck', '--results', 'out/results.json', '--run-id', 'feat/20261212-0200');
+  assert.equal(edited.status, 1, edited.stderr);
+  assert.match(edited.stdout, /^run-id-mismatch: /m);
+  assert.match(edited.stdout, /^record-status-mismatch C1: the record says passed; its checks give failed$/m);
+  assert.equal(cli('recheck').status, 2);
+});
+
+test('case table: a derived expectation is checked like a specified one and carries its source into the record', () => {
+  const dir = tmp();
+  const write = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  write('adapters.json', { good: echo({ outcome: 'ok', data: { rows: [{ v: 2 }, { v: 1 }] }, raw: '' }) });
+  const kase = { id: 'D1', title: 'd', kind: 'read', target: { adapter: 'good', operation: 'op', input: {} }, compare: { unordered: ['rows'] },
+    expect: { type: 'derived', basis: 'select v from t where x = 1: two rows', value: { outcome: 'ok', data: { rows: [{ v: 1 }, { v: 2 }] } } } };
+  write('cases.json', { cases: [kase, { ...kase, id: 'D2', expect: { ...kase.expect, value: { outcome: 'ok', data: { rows: [{ v: 1 }] } } } }] });
+  write('bad.json', { cases: [{ ...kase, expect: { type: 'derived', value: kase.expect.value } }] });
+  assert.throws(() => loadCases(path.join(dir, 'bad.json')), /derived expectation needs a basis/);
+  const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', 'cases.json', '--adapters', 'adapters.json', '--out', 'out'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stderr);
+  const results = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'results.json'), 'utf8'));
+  assert.deepEqual(results.scenarios.map((s) => [s.id, s.status, s.expectationSources]), [['D1', 'passed', ['derived']], ['D2', 'failed', ['derived']]]);
+});
+
+test('run: each call is on disk when it returns, and a record names the operations it really called, not the ones it declares', async () => {
+  const out = tmp();
+  const byOperation = { fn: async ({ operation }) => (operation === 'down' ? { outcome: 'unavailable', reason: 'dial timeout' } : { outcome: 'ok', data: { op: operation }, raw: operation }) };
+  const run = openRun({ outDir: out, log: quiet, adapters: { app: byOperation } });
+  let onDiskAfterFirstCall = null;
+  const entry = await run.scenario({ id: 'TWO', title: 'declares two operations, calls one', kind: 'read', covers: ['OP-A', 'OP-B'] }, async (s) => {
+    const a = await s.call('app', 'a', {});
+    // The scenario is still running: the evidence file already holds the call that went out.
+    onDiskAfterFirstCall = readJson(path.join(out, 'evidence', fileName('TWO') + '.json')).calls.map((c) => c.operation);
+    s.check('a', a, { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { op: 'a' } } });
+    await s.call('app', 'a', {});
+    throw new Error('dies before the second operation');
+  });
+  assert.deepEqual(onDiskAfterFirstCall, ['a']);
+  assert.deepEqual(readJson(path.join(out, 'evidence', fileName('TWO') + '.json')).calls.map((c) => c.operation), ['a', 'a']);
+  assert.deepEqual([entry.covers, entry.called], [['OP-A', 'OP-B'], [{ adapter: 'app', operation: 'a' }]]);
+  // A call the system never answered is not an operation the scenario reached.
+  const never = await run.scenario({ id: 'DOWN', title: 'target unavailable', kind: 'read', covers: ['OP-A'] }, async (s) => { await s.call('app', 'down', {}); });
+  assert.deepEqual([never.status, never.triggered, never.called], ['blocked', false, []]);
+});
+
+test('recheck: a called list edited apart from the evidence is named; a record of an earlier version without one is left alone', async () => {
+  const { file } = await threeRecordRun(RUN_A);
+  const r = readJson(file);
+  assert.deepEqual(r.scenarios[0].called, [{ adapter: 'app', operation: 'get' }]);
+  assert.deepEqual(r.scenarios[2].called, [{ adapter: 'app', operation: 'get' }, { adapter: 'ref', operation: 'get' }]);
+  r.scenarios[0].called.push({ adapter: 'app', operation: 'export' });
+  delete r.scenarios[1].called;
+  writeJson(file, r);
+  assert.deepEqual(found(file, { runId: RUN_A }), [['called-mismatch', 'R1']]);
 });
