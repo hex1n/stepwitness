@@ -370,6 +370,17 @@ test('close: blocked scenarios are unfinished work beside full reach, and a run 
   await attempt(lone, 'interface', { two: { outcome: 'unavailable', reason: 'dial timeout' } });
   const l = close(lone).summary;
   assert.deepEqual([l.counts.blocked, l.completeness, l.unfinished], [1, 'verified-with-unfinished', ['TWO: blocked -- app two: dial timeout', 'operation OP1: not reached', 'operation OP2: not reached']]);
+  // OP2 has a case that was selected and blocked; OP1 has none in this pass. A case that a --grep left out still counts as declared.
+  const facts = fs.readFileSync(path.join(lone.run, 'delivery', 'facts.md'), 'utf8');
+  assert.match(facts, /^Run feat\/20261214-0100: verified-with-unfinished -- what ran has evidence behind it; some of what the request called for is not done/);
+  assert.match(facts, /^  - OP1: not reached; cases judged 0\/0 \(no case covers it\)$/m);
+  const skipped = workspace();
+  runFile(skipped);
+  const run = openRun({ outDir: path.join(skipped.run, 'interface'), log: () => {}, runId: RUN, grep: /^ONE$/, inputs: [{ role: 'inventory', path: skipped.inv }], adapters: { app: { fn: async () => OK } } });
+  for (const [id, item, op] of [['ONE', 'OP1', 'one'], ['TWO', 'OP2', 'two']]) await run.scenario({ id, title: id, kind: 'read', covers: [item] }, async (s) => { s.check('n', await s.call('app', op, {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } }); });
+  run.finish(loadInventory(skipped.inv));
+  close(skipped);
+  assert.match(fs.readFileSync(path.join(skipped.run, 'delivery', 'facts.md'), 'utf8'), /^  - OP2: not reached; cases judged 0\/0 \(a case covers it and did not run\)$/m);
 });
 
 test('close: results written by hand and a verdict edited after the run are gaps, each named', async () => {

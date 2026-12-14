@@ -23,6 +23,23 @@ names and paths are operands. Otherwise, infer the mode from the request.
 - `run`: verify the requested outcome, execute an existing plan, or continue a
   prior report.
 
+## Start
+
+| Mode | You deliver | First step | Done when |
+|---|---|---|---|
+| `run` | A report in the run directory, with the evidence behind each verdict | Find the harness recipe for the environment and entry. Then create the run directory and write `run.json`. | `results close --final --report FILE` sealed the run directory. |
+| `plan` | A formal plan and the record of its check | The Formal plan row | The plan passed its check, and you delivered both. |
+| `harness` | The project's harness | The Harness row | A fresh shell ran the recipe once, with a real business call. |
+
+For a `run`, the route is not fixed at the start. The table in "When the facts
+change" names the facts that change it. Before the final close, run each case that
+you meant to run and that has not run yet. A case that you leave out on purpose,
+or that waits for a grant, stays out. Give its reason in the report.
+
+If `results close` cannot run, give the observations and the analysis you have.
+Name each part of the acceptance that you did not complete. Do not call that reply
+a formal delivery.
+
 ## Terms
 
 | Term | Meaning |
@@ -36,16 +53,20 @@ names and paths are operands. Otherwise, infer the mode from the request.
 
 ## What to read
 
-A page or interface run is direct: one executor works from the first step to the
-report, with no plan file, pre-run review or handoff. On one page, a run with a
-plan, a review and a handoff took 104 minutes and found 2 problems. A direct run
-took 38 minutes and found 9. One exception: a write operation that an
-authorization request of this run approved gets a formal plan, for that operation
-alone, before it runs (the Formal plan row). Direct runs in two sessions had
-approved writes, followed the first sentence and wrote no plan.
+A page or interface run is direct. One executor works from the first step to the
+report. A direct run has no plan file, no pre-run review and no handoff. On one
+page, a run with a plan, a review and a handoff took 104 minutes. It found 2
+problems. A direct run took 38 minutes and found 9.
 
-Read every row that matches, each file once, in the listed order. Script paths
-start at this skill's directory, as in `scripts/plan-check/cli.mjs`.
+One exception applies. If an authorization request of this run approved a write
+operation, write a formal plan for that operation alone. Write the plan before the
+operation runs (the Formal plan row). Direct runs in two sessions had approved
+writes. They followed only the rule above and wrote no plan.
+
+Read the files of every row that matches, in the listed order. Read each file
+once, even if several rows list it. Match the rows again when a fact in "When the
+facts change" occurs. If a file is no longer in your context, read it again.
+Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`.
 
 | Situation | Files, in order |
 |---|---|
@@ -59,25 +80,43 @@ start at this skill's directory, as in `scripts/plan-check/cli.mjs`.
 | **Local build**: the target is a build of the current checkout | the [Local builds](#local-builds) section of this file |
 | **Output elsewhere**: the user names an output path outside `.stepwitness/` | the [Output outside the workspace](#output-outside-the-workspace) section of this file |
 
+## When the facts change
+
+The first reading of a request does not settle the route. When one of these facts
+occurs, decide again.
+
+| Fact | Decide again |
+|---|---|
+| You choose or change the environment or the entry. | Check the Harness row and the Local build row. Find the shared stores that the target reaches. For an operation that reaches a shared store, a local process counts as a shared environment. |
+| On a shared environment, you meet a query that you have not traced. | Trace it to the data layer before the next step. The file of the layer states how. Check its landings against the protected objects. |
+| You find an operation that writes. | Judge it by the four properties. Decide whether to ask. |
+| The user answers an authorization request. | Note the approved scope. Follow the Formal plan row for each approved write. |
+| You start to execute an existing plan. | Follow the Plan execution row. |
+| Your context was compacted, or the run was interrupted. | Read `run.json`, the files it names and the newest files of the run directory. Run `node scripts/results/cli.mjs close --run RUN_DIR --preview`. It writes only `delivery/`. Read again the files of the rows that match. The results files and their evidence hold the calls on record. Do not run again a case that has a `passed` or `failed` verdict on record, unless its script or expectation changed. The diagnostic retry in "Failures" is the other exception. Run the cases that remain, in the same run directory. Give the runner a new `--out` directory inside it. |
+| You are about to deliver. | Follow [DELIVER.md](DELIVER.md): `results close --preview`, the report, then `results close --final --report FILE`. |
+
+After a compaction, this file can be the only one left in your context. The run
+directory holds what happened. `results close --preview` lists what is missing.
+
 ## Authorization
 
-- Touch a production or restricted environment, even to read, only on the user's
-  explicit instruction; a read there can change state or expose data that no
-  cleanup can undo.
-- Keep cookies, tokens, passwords and request headers out of every artifact, file
-  you carry out and reply; scan each file before it leaves the session. A session
-  once printed a cookie and a token while it inspected requests.
+- Do not touch a production or restricted environment without the user's explicit
+  instruction. This rule covers reads. A read there can change state or expose
+  data that no cleanup can undo.
+- Keep cookies, tokens, passwords and request headers out of every artifact, reply
+  and file that you carry out. Scan each file before it leaves the session. A
+  session once printed a cookie and a token while it inspected requests.
 - Before delivery, also scan every record that you or your own scripts wrote in the
-  run directory. A script you run directly has no closing scan, and one such
-  record kept the tokens of a login response.
+  run directory. A script you run directly has no closing scan. One such record
+  kept the tokens of a login response.
 - Judge a read by its effects. A read that changes state is a state-changing
-  operation; list queries on real pages have written status columns on read.
+  operation. List queries on real pages have written status columns on read.
 - When the user asks whether an action writes, report the observed effect. Equal
   fields before and after show equality only for those fields. Judge a write as a
   failure only when it violates an established expectation.
-- Change product code, tracked files or the project's test suites, and commit,
-  only with the user's authorization. A check kept in `.stepwitness/` needs no
-  grant.
+- Do not change product code, tracked files or the project's test suites without
+  the user's authorization. Do not commit without it. A check kept in
+  `.stepwitness/` needs no grant.
 
 ### Four properties
 
@@ -95,46 +134,52 @@ runtime response.
 Put the operations in one table with each property's verdict and basis. These
 cases decide what to ask:
 
-- The project's instructions declare that they adopt this rule: run the operations
-  whose four properties all hold, without asking. Put every operation where a
-  property fails or lacks a basis into one authorization request. Treat an
-  uncertain property as failed. Finish the work that does not depend on the
+- If the project's instructions declare that they adopt this rule, run the
+  operations whose four properties all hold, without asking. Put every operation
+  where a property fails or lacks a basis into one authorization request. Treat
+  an uncertain property as failed. Finish the work that does not depend on the
   answer.
-- No such declaration, and writes are in scope: list the in-scope reads and
-  writes, and ask once.
-- A read-only run: ask nothing.
+- If the project has no such declaration and writes are in scope, list the in-scope
+  reads and writes. Ask once.
+- If the run is read-only, ask nothing.
 
-A write effect can turn up after the request went out: a new place an operation
-lands, or a shared store that a job also writes. Stop the calls it affects, add it
-to the table and judge it again by the cases above. An operation that then needs
-approval goes into a supplementary request for the operations that changed, each
-as the table now states it; trigger it after the answer. An approval covers the
-landings, the number of calls and the shared environments its request stated, and
-no others. An effect found after a call went out stays in the report as a call that
-no basis covered for that effect; an approval given later covers only the calls
-after it. Record what was done on finding it: the stop, the table, the request, the
-recovery. One run learned after its approval that a job also wrote a shared cache,
-and triggered the job without asking again.
+A write effect can turn up after the request went out. It is a new place where an
+operation lands, or a shared store that a job also writes. Then do these steps:
 
-Never touch an object the project declares protected. A cleanup recipe or a
+1. Stop the calls that the effect affects.
+2. Add the effect to the table. Judge the operation again by the cases above.
+3. If an operation then needs approval, put it into a supplementary request. List
+   each changed operation as the table now states it. Trigger such an operation
+   after the answer.
+
+An approval covers the landings, the number of calls and the shared environments
+that its request stated. It covers nothing else.
+
+If you find an effect after a call went out, keep that call in the report. State
+that no basis covered the effect for that call. A later approval covers only the
+calls after it. Record what you did: the stop, the table, the request and the
+recovery. One run learned after its approval that a job also wrote a shared cache.
+It triggered the job and did not ask again.
+
+Do not touch an object that the project declares protected. A cleanup recipe or a
 disposable fixture is not a grant. Past runs changed other people's records and
-wrote a file into a production store; the table exists to catch those before they
-happen.
+wrote a file into a production store. The table exists to catch those effects
+before they happen.
 
 ### Data this run writes
 
-- Name each created record with the run marker, and register its ID before any
-  write uses it.
+- Name each created record with the run marker. Register its ID before any write
+  uses it.
 - Create exactly the declared quantity. Keep a ledger of created records across
-  runs. While debugging, reuse the registered records. Do not run again a write
-  scenario that passed with its script and expectations unchanged. One task once
-  created four times its approved quantity because each debug and full run built
-  a new set.
+  runs. While you debug, reuse the registered records. If a write scenario passed
+  and its script and expectations are unchanged, do not run it again. One task
+  created four times its approved quantity. Each debug run and each full run had
+  built a new set.
 - After each write, read back by the run marker what changed. The report lists
   that observed footprint.
-- Delete own data after use and read the deletion back, on a local environment as
-  on a shared one. To keep a failure scene on a shared environment, include it in
-  the authorization request.
+- Delete own data after use and read the deletion back. Do this on a local
+  environment as on a shared one. To keep a failure scene on a shared environment,
+  include it in the authorization request.
 
 ## Workspace
 
@@ -148,51 +193,59 @@ the repository root. The project does not track verification output.
 | `scenarios/{feature}/` | Repeatable checks, their synthetic inputs and expectation files. |
 | `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | A formal plan. |
 | `runs/{feature}/{yyyymmdd-hhmm}/` | One run: the report, captures, logs, screenshots. If the directory exists, add `-2`, `-3`. Never change a delivered run. |
+| `runs/{feature}/{yyyymmdd-hhmm}/run.json` | The request, its layers, the path of the inventory, and each environment and entry used. Write it at the first step. |
+| `runs/{feature}/{yyyymmdd-hhmm}/delivery/` | Written by `results close`. Do not edit it. |
 | `runs/{feature}/{yyyymmdd-hhmm}/{yyyymmdd}-{feature}-e2e-test-report.md` | The run's report. |
 
-A run that stopped before its report was delivered is still one run. Finish it in
-its own directory, from where it stopped, so its evidence and its partial report
-stay together. Give the interruption period in the report's run context. A request
-on a delivered report is a continuation.
+A run that stopped before the delivery of its report is still one run. Finish it
+in its own directory, from where it stopped. Its evidence and its partial report
+then stay together. Give the interruption period in the report's run context. A
+request on a delivered report is a continuation.
 
-The `.gitignore` inside `.stepwitness/` is the deepest one on its path, so a parent
+The `.gitignore` inside `.stepwitness/` is the deepest one on its path. A parent
 rule cannot re-include the directory. Leave the project's own ignore files as they
-are. After you create or extend the workspace, run `git rev-parse
---is-inside-work-tree` in it. If that fails, skip the next check and say so in one
-line of the report. Outside Git, that check only errors. Otherwise run
-`git add --dry-run -A -- .stepwitness` from the repository root. Any path it would
-add is a blocker; name it in the report and the reply.
+are.
 
-Reuse the project's checks and recipes, including a committed harness such as
-`docs/verify/`. Read a committed harness; do not change it.
+After you create or extend the workspace, check that Git ignores it:
+
+1. Run `git rev-parse --is-inside-work-tree` in the workspace.
+2. If that command fails, skip the next two steps. Say so in one line of the
+   report. Outside Git, the next command only errors.
+3. Run `git add --dry-run -A -- .stepwitness` from the repository root.
+4. If that command would add a path, treat the path as a blocker. Name it in the
+   report and the reply.
+
+Reuse the project's checks and recipes. These include a committed harness such as
+`docs/verify/`. Read a committed harness. Do not change it.
 
 ### Repeatable checks
 
 Keep a check for a stable business expectation or a defect reproduction in
 `scenarios/{feature}/`. Pass the target, the sample and the run marker as
-arguments, so a new session can rerun it with new samples. Keep its inputs beside
-it, not in a run directory: a run directory gets deleted, and its inputs go with
-it. The report gives each file written and its invocation. Confirm that the
-project's own test commands do not collect the check, for example with
+arguments. A new session can then rerun the check with new samples. Keep its
+inputs beside it, not in a run directory. A run directory gets deleted, and its
+inputs go with it. The report gives each file written and its invocation. Confirm
+that the project's own test commands do not collect the check. For example, use
 `pytest --collect-only` or `jest --listTests`.
 
 ### Output outside the workspace
 
-Judge a user-named path by the work tree that holds it, which can be another
+Judge a user-named path by the work tree that holds it. That tree can be another
 repository. If `git -C <dir> rev-parse --is-inside-work-tree` fails, no check is
 needed. Otherwise:
 
-- A directory this run creates: make its first file a `.gitignore` that holds `*`.
-- A file in an existing directory, such as `docs/acceptance.md`: do not write a
-  `.gitignore` there, because it would hide the neighbours or change a tracked
-  file. Append the file's path, from the repository root and starting with `/`,
-  to the file that
-  `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude` names.
-  The report names that line.
+- For a directory that this run creates, make its first file a `.gitignore` that
+  holds `*`.
+- For a file in an existing directory, such as `docs/acceptance.md`, do not write a
+  `.gitignore` there. A `.gitignore` there would hide the neighbours or change a
+  tracked file. Instead, find the exclude file with
+  `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude`. Append
+  the file's path to it, from the repository root, with a leading `/`. The report
+  names that line.
 
-After writing, check each file with `git -C <dir> check-ignore -q <file>`. If a
-file is still not ignored, name it in the report and the reply as a blocker: it
-would enter Git, and the user decides.
+After you write, check each file with `git -C <dir> check-ignore -q <file>`. If
+Git still does not ignore a file, name it in the report and the reply as a
+blocker. The file would enter Git, and the user decides.
 
 ## Verdicts
 
@@ -204,12 +257,12 @@ Judge each expected result against a source independent of this run.
 | `derived`: a named reference, invariant or independent calculation | Consistent with it | Diverges; confirm intent before you call it a product defect |
 | `observed`: a pinned earlier observation | Behavior stayed the same | Behavior changed; correctness is open |
 
-- Record a first observation, with no earlier one to compare, as `unverified`.
-  A response is never its own expected value.
-- An observation that agrees with its expectation source keeps that verdict when
+- Record a first observation, with no earlier one to compare, as `unverified`. A
+  response is never its own expected value.
+- If an observation agrees with its expectation source, it keeps that verdict when
   it departs from another document. Record the departure as a finding with
   `NEEDS-DECISION`. A run once failed three scenarios on a document's request
-  shape, and the user approved a backend change that was not needed.
+  shape. The user then approved a backend change that was not needed.
 
 ### Findings
 
@@ -217,24 +270,24 @@ Before you report a finding, check it once against the contract and the source.
 Cite the evidence that shows the symptom itself. Then give it one class:
 
 - It contradicts its basis: a defect.
-- It agrees with its basis but is unreasonable for the user: `NEEDS-DECISION`,
-  quoting the basis.
+- It agrees with its basis but is unreasonable for the user: `NEEDS-DECISION`.
+  Quote the basis.
 - It has no basis: `NEEDS-DECISION`.
 
-If the check cannot settle it, or no cited evidence shows the symptom itself, mark
-it `unverified`. One run judged only against a document and left a real problem
-unreported; another reported documented behavior as a defect. Two runs cited a
-file that showed another view, such as a list for a claim about a detail view.
+If the check cannot settle the finding, mark it `unverified`. Do the same if no
+cited evidence shows the symptom itself. One run judged only against a document
+and left a real problem unreported. Another run reported documented behavior as a
+defect. Two runs cited a file that showed another view, such as a list for a claim
+about a detail view.
 
 ### Failures
 
 - Before a retry or a cleanup, save the failure scene. Keep the request and
-  response, what the page or the stored state showed, the logs, and the IDs that
-  reproduce it, with secrets removed. A retry or a cleanup can destroy the only
-  evidence.
-- Retry an intermittent failure at most once, to diagnose it, and keep both
-  outcomes. A later pass never erases the first failure; rerunning until it passes
-  is the most common way a verdict becomes false.
+  response, the page or stored state, the logs and the IDs that reproduce it.
+  Remove secrets. A retry or a cleanup can destroy the only evidence.
+- Retry an intermittent failure at most once, to diagnose it. Keep both outcomes.
+  A later pass never erases the first failure. Reruns until a pass are the most
+  common way a verdict becomes false.
 
 ### Statuses
 
@@ -250,24 +303,25 @@ file that showed another view, such as a list for a claim about a detail view.
 
 When a scenario verifies a code change, check its sample against the change's
 reach condition before the trigger. A sample that the entry accepts can still skip
-the changed code, and an unchanged result then proves nothing. Keep an observation
+the changed code. An unchanged result then proves nothing. Keep an observation
 from this run that only the changed code produces, apart from the build identity.
 
 ### Selected and unselected records
 
 When the claim is "only this record" or "only the matching rows", use a selected
-and an unselected record with stable IDs. For a write, read both before, and act
-through the real selection. Then read both back: the selected record shows the
-change, and the unselected one keeps its value. For a filter, check inclusion and
-exclusion. A quick regression keeps the main outcome and the highest-risk edge of
-the change, often the unselected record, and lists the cases it did not run.
+and an unselected record with stable IDs. For a write, read both before the
+action. Act through the real selection. Then read both back. The selected record
+shows the change, and the unselected one keeps its value. For a filter, check
+inclusion and exclusion. A quick regression keeps the main outcome and the
+highest-risk edge of the change. That edge is often the unselected record. List
+the cases that the quick regression did not run.
 
 ## Local builds
 
 When the target is a build of the current checkout, show that the loaded artifact
-holds the change. Use build evidence, the loaded class, or a behavior only the
-change produces. Builds can share a version label. Reuse a healthy matching instance, or
-build only the changed modules and their dependents; a clean build of a large
-project measured eight times longer. While it starts, follow this launch's
-application log, and report a confirmed startup failure at once, even if the
-process stays alive.
+holds the change. Use build evidence, the loaded class, or a behavior that only
+the change produces. Builds can share a version label. Reuse a healthy instance
+that matches, or build only the changed modules and their dependents. A clean
+build of a large project measured eight times longer. While the instance starts,
+follow the application log of this launch. Report a confirmed startup failure at
+once, even if the process stays alive.

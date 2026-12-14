@@ -1,55 +1,105 @@
 # Interface run
 
-Verify a business outcome through its HTTP/RPC or service entry: what the
-interface returns, how it compares with a reference, and what it stores.
+An interface run verifies a business outcome through its HTTP/RPC or service
+entry. The outcome covers what the interface returns, how it compares with a
+reference, and what it stores.
+
+## The path
+
+When the project's harness has an adapter for the entry, an interface run is five
+steps:
+
+1. Create the run directory and write `run.json`. RESULTS-FORMAT.md has its fields.
+2. On a shared environment, trace each query in scope ("Before the first call").
+3. Write the inventory and the case table ("Scope and cases"). Put the path of the
+   inventory into `run.json`.
+4. Run the cases on the runner. Use the `id` of `run.json` for `--run-id` and the
+   `environment` of its target for `--target`. The harness recipe names the
+   adapters file.
+
+   ```
+   node scripts/interface-check/cli.mjs run --cases FILE --adapters FILE --inventory FILE \
+     --out RUN_DIR/interface --run-id ID --target LABEL
+   ```
+
+5. Run the preview. Close the gaps that you can. Run each case that you meant to
+   run and that has not run yet. Write the report. Then run the final close.
+
+   ```
+   node scripts/results/cli.mjs close --run RUN_DIR --preview
+   node scripts/results/cli.mjs close --run RUN_DIR --final --report FILE
+   ```
+
+If the harness has no adapter for the entry, write one first. INTERFACE-CHECK.md
+has a minimal adapter around a client that the project already has. Record its
+recipe in `.stepwitness/harness/`. The project pays that cost once.
+
+Do not call an operation under test by hand and then write its verdict yourself.
+Such a call leaves no evidence that the tools can check. Six runs delivered such
+reports, and none had runner results behind it. Call an operation under test by
+hand only to diagnose. Do not count that call as a case.
 
 ## Before the first call
 
-On a shared environment, trace each query in scope from its entry to the data
-layer before you call it, and ask one question: does it write? A list query on a
-real service refreshed a status on every non-empty page. A query that writes, or
-whose trace you cannot finish, is a state-changing operation under the four
-properties.
+On a shared environment, trace each query in scope before you call it. Follow it
+from its entry to the data layer. Ask one question: does the query write? A list
+query on a real service refreshed a status on every non-empty page. If a query
+writes, or you cannot finish its trace, treat it as a state-changing operation.
+The four properties then apply, and the run is no longer read-only. Keep each
+trace in the run directory: the path to the data layer, and whether the query
+writes.
 
 ## Scope and cases
 
-- Write the inventory: one item per operation in scope, with a stable ID.
+- Write the inventory: one item per operation in scope, with a stable ID. Give
+  each item its `call`, the operation name that the adapter receives. An operation
+  then counts as tested only when a case called it.
 - The case table is what the run executes. Each case names the operation, its
   input class (positive, rejection, boundary) and its expectation. State an
-  expected value only where it differs from the reference or where there is no
-  reference. It does not stand in for the formal plan that an approved write gets.
+  expected value only where it differs from the reference or where no reference
+  exists. The case table does not stand in for the formal plan of an approved
+  write.
+- Keep the inventory and the case table in `scenarios/{feature}/`, not in the run
+  directory.
 - The report gives tested out of total per operation and lists the untested ones.
-  A final report once gave only scenario counts, and the user had to dig out which
+  A final report once gave only scenario counts. The user had to dig out which
   operations were never called.
 
 ## Running cases
 
-Run the cases on the bundled interface-check runner through a project adapter. It
-writes the shared `scenario-results/1` format.
+Run the cases on the bundled interface-check runner through a project adapter. The
+runner writes the shared `scenario-results/1` format. Give the run its ID with
+`--run-id`. The results then carry a receipt.
 
-- `--allow-writes` opens writes for the whole run. Use `--grep` to select only the
-  cases whose four properties hold, or that the user authorized.
+- `--allow-writes` opens writes for the whole run. It is not an authorization. Use
+  `--grep` to select only the cases whose four properties hold, or that the user
+  authorized.
+- Each runner command writes its own `results.json`. Give each command of a run
+  its own `--out` directory. The delivery reads all of them.
 - After a write, read back the stored state for the selected record and for an
   unselected one. A success response alone does not show what was stored.
+- To diagnose an intermittent failure, run the retry into another output directory
+  with the same scenario ID. The delivery counts the scenario once and lists both
+  attempts.
 
 ## Comparison with a reference
 
 - Compare the target and the reference on equivalent inputs at the requested
-  boundary. Include the business error, the payload and the stored effect the
+  boundary. Include the business error, the payload and the stored effect that the
   contract covers.
 - Normalize only approved differences, in the adapter or in comparison rules. List
   each normalized or excluded difference in the reply.
 - A material difference fails the comparison, even with identical HTTP statuses.
-- A rejection the contract expects on both sides is ordinary agreement.
+- A rejection that the contract expects on both sides is ordinary agreement.
 - If both sides show the same evidenced business fault, the comparison passes.
-  Record the fault as a separate finding, and count that pass as a subset of
-  `passed` in the report.
-- When the records show the same fault intermittently on both sides, judge the
-  affected field `unverified`. Record the fault as a finding, and compare the other
-  fields as usual. In one run, repeated calls with the same input dropped one field
-  at random on both sides. A single comparison caught it on one side only and
-  counted it as a target difference.
-- An unavailable reference leaves the comparison `blocked`. Two failed probes never
-  establish agreement.
-- Judge a separate requirement for working behavior, such as a field only the
-  target has, against its own expectation source.
+  Record the fault as a separate finding. Count that pass as a subset of `passed`
+  in the report.
+- If the records show the same fault intermittently on both sides, judge the
+  affected field `unverified`. Record the fault as a finding, and compare the
+  other fields as usual. In one run, repeated calls with the same input dropped
+  one field at random on both sides. A single comparison caught the drop on one
+  side only. The run counted it as a target difference.
+- An unavailable reference leaves the comparison `blocked`. Two failed probes
+  never establish agreement.
+- Judge a separate requirement for working behavior against its own expectation
+  source. An example is a field that only the target has.

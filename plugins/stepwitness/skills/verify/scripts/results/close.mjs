@@ -215,10 +215,12 @@ function reconcile({ dir, outDir, request, outside }) {
     if (isText(run.scope.noInventory)) add('judgment', 'scope', `no inventory: ${run.scope.noInventory}; the totals count only what the scenarios declare`);
     else add('gap', 'scope', 'no inventory is on record, and no reason for running without one; the totals count only what the scenarios declare');
   }
-  const cov = records.length || inventory ? coverage(records, inventory, runs.flatMap((r) => r.results.run?.declaredCovers ?? [])) : null;
+  const declared = [...new Set(runs.flatMap((r) => r.results.run?.declaredCovers ?? []))];
+  const cov = records.length || inventory ? coverage(records, inventory, declared) : null;
   const perOperation = (inventory?.items ?? []).filter((i) => i.kind === 'operation').map((i) => {
     const cases = judged.filter((s) => s.covers?.includes(i.id));
-    return { id: i.id, name: i.name, reached: !cov.operation.untested.includes(i.id), cases: { judged: cases.filter((s) => s.status === 'passed' || s.status === 'failed').length, total: cases.length } };
+    // `declared`: a case of a table the run read covers the operation, whether or not that case ran.
+    return { id: i.id, name: i.name, reached: !cov.operation.untested.includes(i.id), declared: declared.includes(i.id), cases: { judged: cases.filter((s) => s.status === 'passed' || s.status === 'failed').length, total: cases.length } };
   });
   if (cov?.byDeclaration?.length) add('judgment', 'scope', 'counted as reached because a scenario declares it, with no call named for it in the inventory', cov.byDeclaration);
 
@@ -227,7 +229,7 @@ function reconcile({ dir, outDir, request, outside }) {
     const cases = [...new Set(runs.flatMap((r) => (r.results.receipt?.inputs ?? []).filter((i) => i.role === 'cases').map((i) => path.resolve(path.dirname(r.file), i.path))))];
     const inRun = cases.filter((f) => inside(dir, f)).map((f) => posix(path.relative(dir, f)));
     if (inRun.length) add('gap', 'repeatable checks', 'a case table lies in the run directory; checks to run again belong under scenarios/', inRun);
-    else if (cases.length) add('verified', 'repeatable checks', `the case table(s) lie outside the run directory: ${cases.map((f) => posix(path.relative(workspace, f))).join(', ')}`);
+    else if (cases.length) add('verified', 'repeatable checks', `the case table(s) are kept outside the run directory, as required: ${cases.map((f) => posix(path.relative(workspace, f))).join(', ')}`);
     const ig = ignoreState(workspace);
     add(ig.ok ? 'verified' : 'gap', 'workspace', ig.detail);
   } else add('n-a', 'workspace', 'the run directory is outside a .stepwitness workspace; its ignore rules are not checked here');
@@ -247,7 +249,12 @@ function reconcile({ dir, outDir, request, outside }) {
 }
 
 function factsText(r) {
-  const c = r.counts, lines = [`Run ${r.run?.id ?? '(no run file)'}: ${r.completeness}`, ''];
+  const MEANS = {
+    'verified-complete': 'every verdict has evidence behind it, and nothing the request called for is left undone',
+    'verified-with-unfinished': 'what ran has evidence behind it; some of what the request called for is not done (see Unfinished)',
+    unverifiable: 'at least one gap: something the request or the run calls for has no evidence behind it',
+  };
+  const c = r.counts, lines = [`Run ${r.run?.id ?? '(no run file)'}: ${r.completeness} -- ${MEANS[r.completeness]}`, ''];
   if (r.run) {
     lines.push(`- Request (${r.run.request.mode}; layers ${r.run.scope.layers.join(', ')}): ${r.run.request.text}`);
     lines.push(`- Targets: ${r.run.targets.map((t) => `${t.environment} via ${t.entry} (${t.shared ? 'shared' : 'not shared'})`).join('; ')}`);
@@ -255,12 +262,12 @@ function factsText(r) {
   lines.push(`- Results files: ${r.runs.map((x) => `${x.rel} [${x.results.receipt ? `${x.results.receipt.tool.name} ${x.results.receipt.tool.version ?? 'unversioned'}` : 'no receipt'}]`).join('; ') || 'none'}`);
   lines.push(`- Scenarios: selected ${c.selected}: ${STATUSES.map((s) => `${s} ${c[s]}`).join(', ')}`);
   for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
-  for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? 'reached' : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : ' (no case covers it)'}`);
+  for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? 'reached' : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
   for (const h of r.hidden) lines.push(`- Hidden by compare rules: ${h.rule} ${h.path || '$'} -- ${h.count} difference(s) in ${h.scenarios} scenario(s)`);
   const part = (title, list) => { if (list.length) { lines.push('', title); for (const l of list) lines.push(`- ${l}`); } };
   const show = (i) => `${i.topic}: ${i.detail}${i.ids ? ` -- ${i.ids.slice(0, 8).join('; ')}${i.ids.length > 8 ? `; and ${i.ids.length - 8} more` : ''}` : ''}`;
   part('Gaps (no evidence behind something the request or the run calls for):', r.gaps.map(show));
-  part('Unfinished (state each in the report):', r.unfinished);
+  part('Unfinished (run first each case that you meant to run and that has not run; state the rest in the report, each with its reason):', r.unfinished);
   part('For the report to state (evidence exists; the meaning is yours):', r.items.filter((i) => i.kind === 'judgment').map(show));
   part('Checked against the evidence:', r.items.filter((i) => i.kind === 'verified').map(show));
   part('Not applicable:', r.items.filter((i) => i.kind === 'n-a').map(show));
