@@ -21,7 +21,7 @@ With an inventory:
 - An operation item may name its `call`: the operation name an adapter is called
   with, or a list of them. A record that lists `called` then tests the item only
   when it called one of them. A scenario once declared two operations and called
-  one; both counted as tested.
+  one. Both counted as tested.
 - `byDeclaration` lists the operations that count as tested on a declaration
   alone: a record with `called` covers them and the inventory names no call.
 - `uncovered` lists items no scenario maps to. The IDs in `run.declaredCovers`,
@@ -207,24 +207,25 @@ Each reconciled item is one of four kinds:
 | `gap` | Something the request or the run calls for with no evidence behind it. |
 | `n-a` | A check that does not apply, with the reason. |
 
-`unfinished` lists work the request called for that was not completed: scenarios
-that are `blocked`, `unverified` or `skipped`, inventory items not reached, and the
-exclusions of the run file. `completeness` is `verified-complete`,
-`verified-with-unfinished`, or `unverifiable` when any gap exists. A run whose
-scenarios all failed can be `verified-complete`; a run with nothing judged cannot.
+`unfinished` lists the work that the request called for and the run did not
+complete. It holds scenarios that are `blocked`, `unverified` or `skipped`,
+inventory items not reached, and the exclusions of the run file. `completeness` is
+`verified-complete`, `verified-with-unfinished`, or `unverifiable` when any gap
+exists. A run whose scenarios all failed can be `verified-complete`. A run with
+nothing judged cannot.
 
 | Topic | Reconciled |
 |---|---|
 | `request` | The run file is present and usable, the directory is the run's, and the run answers the caller's request when one is given. |
 | `layers` | Each layer the request names has scenarios behind it, or an exclusion with a reason. |
-| `verdicts` | Something was judged; no scenario ID repeats within one results file; each `passed` has an expectation source. |
+| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. |
 | `evidence` | Each results file has a receipt, and an interface results file is judged again from its evidence. |
 | `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. |
-| `scope` | The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory"; `perOperation` gives reach and the cases judged out of the cases that cover it. |
+| `scope` | The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory". `perOperation` gives reach and the cases judged out of the cases that cover it. |
 | `repeatable checks` | The case tables the run read lie outside the run directory. |
-| `workspace`, `credentials` | The workspace is ignored by Git; no text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
+| `workspace`, `credentials` | Git ignores the workspace. No text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
 | `delivery` | In `--check`: the directory is sealed and unchanged. |
 
 It reconciles interface results. It does not judge whether an expectation or a
-query trace is right, and it does not reconcile page captures, plans, written data
-or harness recipes; the report states those as the other files require.
+query trace is right. It does not reconcile page captures, plans, written data or
+harness recipes. The report states those as the other files require.

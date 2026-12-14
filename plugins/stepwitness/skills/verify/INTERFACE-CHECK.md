@@ -36,7 +36,7 @@ process.exitCode = run.finish(inventory).exitCode;
 
 `openRun(options)` returns `{ scenario, finish }`. Options: `outDir` (required),
 `adapters` (from `loadAdapters`), `target` (label recorded in the run header),
-`grep` (RegExp on scenario ID), `selection` (label; defaults to the grep),
+`grep` (RegExp on scenario ID), `selection` (a label that defaults to the grep),
 `allowWrites`, `updateBaseline`, `baselineDir` (required for `observed`),
 `layer` (default `interface`), `log` (default `console.log`), `runId` and `inputs`
 (see "Receipt and recheck").
@@ -154,15 +154,15 @@ const output = !reply ? { outcome: 'unavailable', reason: `client exit ${done.st
 process.stdout.write(JSON.stringify(output));
 ```
 
-The three numbered places are the project's; the rest stays. `data` is the reply's
-body as it is; add a projection only when a comparison needs one. A client that
-prints request headers or a session needs them cut before `raw` is set.
+The three numbered places belong to the project. The rest stays. `data` is the
+reply's body as it is. Add a projection only when a comparison needs one. If a
+client prints request headers or a session, cut them before you set `raw`.
 
-Keep the adapter and its config file in the project's harness directory, under
-`adapters/`, and write its recipe into the harness by environment, entry and
-capability. Mark the recipe verified, with the date, once a real call has gone
-through it. One such adapter, about 60 lines around an existing RPC client, served
-every read operation of a service; a call through it took 7.8 seconds.
+Keep the adapter and its config file under `adapters/` in the project's harness
+directory. Write its recipe into the harness by environment, entry and capability.
+After a real call has gone through the adapter, mark the recipe verified, with the
+date. One such adapter was about 60 lines around an existing RPC client. It served
+every read operation of a service, and a call through it took 7.8 seconds.
 
 ## Case table
 
@@ -199,9 +199,10 @@ Expectation sources:
   document and its revision and is required. A message is compared only when the
   value gives one.
 - `{ "type": "derived", "basis", "value" | "file" }`: the same shape and checks as
-  `specified`, for a result worked out from a named source independent of the
-  response: a query on the data store, an invariant, a calculation. `basis` names
-  the source and how the value follows from it. The check records source `derived`.
+  `specified`. Use it for a result worked out from a named source that is
+  independent of the response. Such a source is a query on the data store, an
+  invariant or a calculation. `basis` names the source and how the value follows
+  from it. The check records source `derived`.
 - `{ "type": "observed" }`: the baseline `baselines/<file name of id>/<file name of result>.json`
   beside the case table (file names as under `run.scenario`), holding the scenario ID
   and check name it belongs to, when and against which target it was recorded, the
@@ -272,8 +273,8 @@ node scripts/interface-check/cli.mjs recheck --results FILE [--run-id ID]
 node scripts/interface-check/cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
 ```
 
-`--grep` selects scenario IDs by regular expression. Use a fresh `--out` per run;
-the tool does not remove evidence files that earlier runs left there. `merge` is
+`--grep` selects scenario IDs by regular expression. Use a fresh `--out` for each `run` command.
+The tool does not remove evidence files that earlier runs left there. `merge` is
 the results merge with the same arguments and output.
 Exit codes: 0 when the selection is nonempty and every scenario passed, 1 otherwise,
 2 for usage or configuration errors. `recheck` exits 0 when it finds no problem, 1
@@ -298,17 +299,17 @@ Evidence file `evidence/<file name of id>.json`: `{ id, title, calls: [{ adapter
 exitCode, durationMs, reason?, stdout }], checks: [check with expected value] }`.
 `stdout` is the adapter's parsed output (raw text when it was not one valid output).
 Each check also keeps what a second judgment needs: `kind` (`value`, `reference` or
-`observed`), `calls` (the indexes in `calls` of the observations it judged; target
+`observed`), `calls` (the indexes in `calls` of the observations it judged, target
 then reference for a comparison), `compare` (its rules), `expectedErrors` for a
 comparison, and `expected` (the stated value, or for `observed` the baseline's result
 when one was compared). A check on a value that the scenario code derived, instead of
 one call's observation, has empty `calls` and keeps the value as `actual`.
 
-The evidence file is written again after each call, so a scenario that dies midway
-leaves the calls that went out. A record in `results.json` lists `called`: the
-operations, as `{ adapter, operation }`, that the scenario called and the system
-answered. `covers` states which inventory items the scenario is meant to exercise;
-`called` states what it reached.
+The evidence file is written again after each call. A scenario that dies midway
+therefore leaves the calls that went out. A record in `results.json` lists
+`called`: the operations, as `{ adapter, operation }`, that the scenario called and
+the system answered. `covers` states which inventory items the scenario is meant
+to exercise. `called` states what it reached.
 
 ## Receipt and recheck
 
@@ -321,12 +322,12 @@ expectation files. Without a run ID the results carry no receipt.
 
 `recheck` reads a results file and checks it against what the run kept:
 
-- the receipt, with `--run-id` as the run the file is claimed for;
-- each check, judged again from its kept observation, expectation and rules;
-- each record against its evidence file: the check statuses, the record status, and
-  whether a call reached the system;
-- the status counts against the records, and the coverage section against the records
-  and the pinned inventory.
+- The receipt, with `--run-id` as the run the file is claimed for.
+- Each check, judged again from its kept observation, expectation and rules.
+- Each record against its evidence file: the check statuses, the record status, and
+  whether a call reached the system.
+- The status counts against the records, and the coverage section against the
+  records and the pinned inventory.
 
 It prints one line per problem and a summary line, and it writes nothing. Receipt
 codes are those of the evidence receipt. Verdict codes:
@@ -335,13 +336,13 @@ codes are those of the evidence receipt. Verdict codes:
 |---|---|
 | `evidence-unreadable`, `evidence-id-mismatch` | The record's evidence file cannot be read, or is another scenario's. |
 | `check-not-rejudged` | The evidence lacks what a second judgment needs: a file from an earlier version, or a hand-made one. |
-| `check-status-mismatch` | The evidence file states one status; its own observation and expectation give another. |
+| `check-status-mismatch` | The evidence file states one status, and its own observation and expectation give another. |
 | `record-check-mismatch`, `record-status-mismatch` | The record in `results.json` disagrees with its evidence on a check, or on the scenario status. |
 | `no-observation` | A record says `passed` or `failed` and its evidence holds no call. |
 | `triggered-mismatch`, `called-mismatch`, `counts-mismatch`, `coverage-mismatch` | `triggered`, the called operations, the status counts or the coverage section differ from what the records and evidence give. |
 | `inventory-unpinned` | A receipted run counted coverage against an inventory that its receipt does not pin. Pass the inventory file in `inputs` with the role `inventory`. |
 
 The summary counts the checks judged on a value derived in scenario code. They are
-judged again from the kept value; no single call supports them.
+judged again from the kept value. No single call supports them.
 `recheckResults(resultsFile, { runId })` (exported from `recheck.mjs`) returns
 `{ problems, summary }`.
