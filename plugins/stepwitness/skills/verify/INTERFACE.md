@@ -14,9 +14,10 @@ properties.
 ## Scope and cases
 
 - Write the inventory: one item per operation in scope, with a stable ID.
-- The case table is the plan. Each case names the operation, its input class
-  (positive, rejection, boundary) and its expectation. State an expected value only
-  where it differs from the reference or where there is no reference.
+- The case table is what the run executes. Each case names the operation, its
+  input class (positive, rejection, boundary) and its expectation. State an
+  expected value only where it differs from the reference or where there is no
+  reference. It does not stand in for the formal plan that an approved write gets.
 - The report gives tested out of total per operation and lists the untested ones.
   A final report once gave only scenario counts, and the user had to dig out which
   operations were never called.

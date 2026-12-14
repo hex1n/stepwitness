@@ -7,11 +7,12 @@ wrong expected results before anything ran.
 
 ## Authorization and the plan
 
-- The authorization request is not yet put: collect every operation where a
-  property fails or lacks a basis into the run's one request. Write no plan for
-  them yet.
-- The request is approved: plan only the approved operation. Cite the approval in
-  the plan; do not ask again.
+- No approval yet: write no plan for the write. SKILL.md's "Four properties"
+  decides which operations go into the authorization request.
+- The request is approved: plan only the approved operation, before it runs. Cite
+  the approval in the plan; do not ask again for what it covers.
+- A supplementary request is approved, for a write effect found during the run:
+  plan that operation the same way before it runs.
 
 ## What a plan holds
 

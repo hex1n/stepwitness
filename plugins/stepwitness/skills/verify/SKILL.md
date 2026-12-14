@@ -39,7 +39,10 @@ names and paths are operands. Otherwise, infer the mode from the request.
 A page or interface run is direct: one executor works from the first step to the
 report, with no plan file, pre-run review or handoff. On one page, a run with a
 plan, a review and a handoff took 104 minutes and found 2 problems. A direct run
-took 38 minutes and found 9.
+took 38 minutes and found 9. One exception: a write operation that an
+authorization request of this run approved gets a formal plan, for that operation
+alone, before it runs (the Formal plan row). Direct runs in two sessions had
+approved writes, followed the first sentence and wrote no plan.
 
 Read every row that matches, each file once, in the listed order. Script paths
 start at this skill's directory, as in `scripts/plan-check/cli.mjs`.
@@ -101,6 +104,18 @@ cases decide what to ask:
   writes, and ask once.
 - A read-only run: ask nothing.
 
+A write effect can turn up after the request went out: a new place an operation
+lands, or a shared store that a job also writes. Stop the calls it affects, add it
+to the table and judge it again by the cases above. An operation that then needs
+approval goes into a supplementary request for the operations that changed, each
+as the table now states it; trigger it after the answer. An approval covers the
+landings, the number of calls and the shared environments its request stated, and
+no others. An effect found after a call went out stays in the report as a call that
+no basis covered for that effect; an approval given later covers only the calls
+after it. Record what was done on finding it: the stop, the table, the request, the
+recovery. One run learned after its approval that a job also wrote a shared cache,
+and triggered the job without asking again.
+
 Never touch an object the project declares protected. A cleanup recipe or a
 disposable fixture is not a grant. Past runs changed other people's records and
 wrote a file into a production store; the table exists to catch those before they
@@ -117,9 +132,9 @@ happen.
   a new set.
 - After each write, read back by the run marker what changed. The report lists
   that observed footprint.
-- On a shared environment, delete own data after use and read the deletion back.
-  To keep a failure scene there, include it in the authorization request. Own
-  local data stays by default.
+- Delete own data after use and read the deletion back, on a local environment as
+  on a shared one. To keep a failure scene on a shared environment, include it in
+  the authorization request.
 
 ## Workspace
 
