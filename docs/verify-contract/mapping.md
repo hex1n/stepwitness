@@ -315,3 +315,5 @@
 | 10 | 六轮接口运行都绕开 runner 手工调用：合规路径要先写适配器，手工路径立刻可用 | INTERFACE-CHECK「A minimal adapter」（包住项目已有客户端的样板，成本每个项目付一次；附一个约 60 行的适配器服务了一个服务全部读操作的事例） | 7、11、30 |
 | 11 | 场景声明覆盖的清单项与它实际调到的操作是两回事：一个场景声明覆盖两个操作、只调到一个时，记录里看不出来；场景中途崩溃时已经发出的调用没有落盘 | interface-check：每次调用返回即写证据文件；记录加 `called`（系统应答过的操作），`recheck` 核对它与证据一致（`called-mismatch`）；INTERFACE-CHECK「Results format」、RESULTS-FORMAT 的字段表。覆盖的计数仍按 `covers`，改按实际调用在交付核对落下时做 | 7、34 |
 | 12 | `--allow-writes` 被读成放行：它是整轮开关，只表示这轮打算写 | INTERFACE-CHECK「Case table」的 `kind` 一行写明它不授予任何东西 | 2 |
+| 13 | 六轮运行都做了「在某个时点做某事」的动作，却都没留下要求的产物；报告看上去完整，缺口要等用户追问才显现；手写的报告与经工具核对的报告都可以叫交付（用户决定：正式交付经 `results close` 产生或核对） | `scripts/results/close.mjs` 与 `close` 子命令（预览、定稿、只读核对共用一个核对）：`run.json`（请求、层、清单、目标）；按请求核对每一层的产物、凭证与重判、每个场景 ID 只计一次并列出各次尝试、封存与事后改动；输出 `delivery/summary.json` 与 `delivery/facts.md`，每项是已核对、需报告说明、缺口或不适用；DELIVER「Close before delivery」；RESULTS-FORMAT「Run file」「Close」。不出 35 条行为表，不记运行事件 | 7、12、23、24、31、34、35、6 |
+| 14 | 场景声明覆盖两个操作、只调到一个时两个都算测到 | 清单的操作项可以写 `call`；带 `called` 的记录只有调到它才算测到；只凭声明计入的操作列在 `byDeclaration`；`close` 的 `perOperation` 分开给触达与判定完成的用例数；RESULTS-FORMAT「Inventory」 | 7 |

@@ -7,6 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { holds, seeded } from '../testing/random.mjs';
 import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, summaryLines, writeReached, FORMAT } from './results.mjs';
+import { openRun } from '../interface-check/core.mjs';
+import { closeRun } from './close.mjs';
+import { parseCloseArgs } from './cli.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'results-'));
@@ -242,4 +245,167 @@ test('invariant: every evidence path in a merged file resolves from that file, w
       .filter((s) => { const f = path.resolve(outDir, s.evidence); return !fs.existsSync(f) || JSON.parse(fs.readFileSync(f, 'utf8')).id !== s.id; });
     return wrong.length && `${wrong.length} of ${inputs.length} evidence path(s) do not resolve to their own file, e.g. ${wrong[0].evidence}`;
   });
+});
+
+// ---------- close ----------
+
+const RUN = 'feat/20261214-0100';
+const OK = { outcome: 'ok', data: { n: 1 }, raw: 'n=1' };
+const slashes = (p) => p.split(path.sep).join('/');
+
+/** A workspace in a fresh directory: .stepwitness with its ignore file, a scenarios directory with an inventory and a case table, and an empty run directory. */
+function workspace(items = [{ id: 'OP1', kind: 'operation', name: 'one', call: 'one' }, { id: 'OP2', kind: 'operation', name: 'two', call: 'two' }]) {
+  const ws = path.join(tmp(), '.stepwitness');
+  const run = path.join(ws, 'runs', ...RUN.split('/')), scen = path.join(ws, 'scenarios', 'feat');
+  fs.mkdirSync(run, { recursive: true });
+  fs.mkdirSync(scen, { recursive: true });
+  fs.writeFileSync(path.join(ws, '.gitignore'), '*\n');
+  return { ws, run, scen, inv: write(scen, 'inventory.json', { items }), cases: write(scen, 'cases.json', { cases: [] }) };
+}
+const runFile = (w, over = {}) => write(w.run, 'run.json', { format: 'verify-run/1', id: RUN, request: { text: 'verify the two queries', mode: 'run' },
+  scope: { layers: ['interface'], inventory: slashes(path.relative(w.run, w.inv)) }, targets: [{ environment: 'local stub', entry: 'rpc', shared: false }], ...over });
+/** One runner pass into `out`: a scenario per operation in `outputs`, each expecting n = 1. */
+async function attempt(w, out, outputs, covers = (op) => [op === 'one' ? 'OP1' : 'OP2']) {
+  const run = openRun({ outDir: path.join(w.run, out), log: () => {}, runId: RUN, target: 'local stub',
+    inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { app: { fn: async ({ operation }) => outputs[operation] } } });
+  for (const op of Object.keys(outputs)) {
+    await run.scenario({ id: op.toUpperCase(), title: op, kind: 'read', covers: covers(op) }, async (s) => {
+      s.check('n', await s.call('app', op, {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } });
+    });
+  }
+  run.finish(loadInventory(w.inv));
+}
+const close = (w, o = {}) => closeRun({ run: w.run, log: () => {}, ...o });
+const gaps = (r) => r.summary.items.filter((i) => i.kind === 'gap');
+const topics = (r) => [...new Set(gaps(r).map((i) => i.topic))].sort();
+const report = (w, text = '# Report\n\nBoth queries hold.\n') => { const f = path.join(w.run, 'report.md'); fs.writeFileSync(f, text); return f; };
+
+test('close: a report alone is no delivery; the layer the request names has nothing behind it, and a directory with no run file says so', () => {
+  const w = workspace();
+  runFile(w);
+  report(w);
+  const r = close(w);
+  assert.deepEqual([r.exitCode, r.summary.completeness, topics(r)], [1, 'unverifiable', ['layers', 'verdicts']]);
+  assert.match(gaps(r).find((i) => i.topic === 'layers').detail, /names the interface layer; the run directory holds no results of it/);
+  const checked = close(w, { mode: 'check' });
+  assert.equal(checked.exitCode, 1);
+  assert.match(gaps(checked).find((i) => i.topic === 'delivery').detail, /no formal delivery/);
+  // A layer the run says it left out, with the reason, is stated work and not a missing piece.
+  const stated = workspace();
+  runFile(stated, { scope: { layers: ['page', 'interface'], noInventory: 'the user named two operations', exclusions: [{ what: 'layer:page', reason: 'the page is not deployed yet' }, { what: 'layer:interface', reason: 'the service is down' }] } });
+  const s = close(stated);
+  assert.deepEqual([topics(s), s.summary.unfinished.length], [['verdicts'], 2]);
+  const bare = workspace();
+  assert.deepEqual(topics(close(bare)), ['request', 'verdicts']);
+  fs.writeFileSync(path.join(bare.run, 'run.json'), JSON.stringify({ format: 'verify-run/1', id: RUN, request: { text: 'x', mode: 'run' }, scope: { layers: [] }, targets: [] }));
+  assert.deepEqual(gaps(close(bare)).map((i) => i.topic), ['request', 'request', 'verdicts']);
+});
+
+test('close: a run with receipted results closes clean; final seals it, and a check then finds a changed report or an added file', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK, two: OK });
+  const r = close(w);
+  assert.deepEqual([r.exitCode, r.summary.completeness, r.summary.counts.selected, r.summary.counts.passed], [0, 'verified-complete', 2, 2]);
+  assert.deepEqual([r.summary.coverage.operation.tested, r.summary.coverage.operation.total], [2, 2]);
+  assert.ok(r.summary.items.some((i) => i.kind === 'verified' && i.topic === 'repeatable checks'));
+  assert.match(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8'), /^- Scenarios: selected 2: passed 2, failed 0, blocked 0, unverified 0, skipped 0$/m);
+  assert.throws(() => close(w, { mode: 'final' }), /--final needs --report/);
+  assert.throws(() => close(w, { mode: 'final', report: path.join(w.ws, 'elsewhere.md') }), /not a file/);
+  const rep = report(w);
+  const done = close(w, { mode: 'final', report: rep });
+  assert.deepEqual([done.exitCode, done.summary.mode, done.summary.report.path], [0, 'final', 'report.md']);
+  assert.throws(() => close(w), /delivered and sealed/);
+  const same = close(w, { mode: 'check' });
+  assert.deepEqual([same.exitCode, same.summary.items.at(-1).topic, same.summary.items.at(-1).kind], [0, 'delivery', 'verified']);
+  fs.appendFileSync(rep, 'One more claim.\n');
+  fs.writeFileSync(path.join(w.run, 'late.txt'), 'added after delivery');
+  const later = close(w, { mode: 'check' });
+  assert.deepEqual([later.exitCode, later.summary.completeness, gaps(later).find((i) => i.topic === 'delivery').ids], [1, 'unverifiable', ['report.md: changed', 'late.txt: added']]);
+});
+
+test('close: a retry of a scenario is listed and counted once; a first failure stays the verdict, an attempt that never reached the system gives way', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'first', { one: { outcome: 'ok', data: { n: 2 }, raw: 'n=2' }, two: { outcome: 'unavailable', reason: 'dial timeout' } });
+  await attempt(w, 'retry', { one: OK, two: OK });
+  const { summary, exitCode } = close(w);
+  assert.deepEqual([summary.counts.selected, summary.counts.failed, summary.counts.passed, summary.counts.blocked], [2, 1, 1, 0]);
+  assert.deepEqual(summary.retried.map((r) => [r.id, r.counted, r.attempts.map((a) => a.status)]),
+    [['ONE', 'first/results.json', ['failed', 'passed']], ['TWO', 'retry/results.json', ['blocked', 'passed']]]);
+  // A failure with its evidence is a finding, not a gap in the delivery.
+  assert.deepEqual([exitCode, summary.completeness], [0, 'verified-complete']);
+});
+
+test('close: an operation is reached by a call and not by a declaration; reach and finished cases are counted apart', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK }, () => ['OP1', 'OP2']);
+  const { summary, exitCode } = close(w);
+  assert.deepEqual([summary.coverage.operation.tested, summary.coverage.operation.untested], [1, ['OP2']]);
+  assert.deepEqual(summary.perOperation.map((o) => [o.id, o.reached, o.cases.judged, o.cases.total]), [['OP1', true, 1, 1], ['OP2', false, 1, 1]]);
+  assert.deepEqual([exitCode, summary.completeness, summary.unfinished], [0, 'verified-with-unfinished', ['operation OP2: not reached']]);
+  // An inventory that names no call cannot tell the two apart: the count stands on the declaration, and the summary says so.
+  const plain = workspace([{ id: 'OP1', kind: 'operation', name: 'one' }, { id: 'OP2', kind: 'operation', name: 'two' }]);
+  runFile(plain);
+  await attempt(plain, 'interface', { one: OK }, () => ['OP1', 'OP2']);
+  const p = close(plain).summary;
+  assert.deepEqual([p.coverage.operation.tested, p.coverage.byDeclaration], [2, ['OP1', 'OP2']]);
+  assert.ok(p.items.some((i) => i.kind === 'judgment' && i.topic === 'scope' && /declares it/.test(i.detail)));
+  assert.throws(() => loadInventory(write(tmp(), 'inv.json', { items: [{ id: 'A', kind: 'operation', name: 'a', call: 7 }] })), /call is an operation name/);
+});
+
+test('close: blocked scenarios are unfinished work beside full reach, and a run of skips alone verified nothing', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK, two: OK });
+  await attempt(w, 'more', { two: { outcome: 'unavailable', reason: 'dial timeout' } }, () => ['OP2']);
+  // The second pass uses another ID for its blocked scenario, so it is a scenario of its own and not a retry.
+  const file = path.join(w.run, 'more', 'results.json');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).scenarios[0].status, 'blocked');
+  const { summary } = close(w);
+  assert.deepEqual([summary.coverage.operation.tested, summary.coverage.operation.total, summary.completeness], [2, 2, 'verified-complete']);
+  const lone = workspace();
+  runFile(lone);
+  await attempt(lone, 'interface', { two: { outcome: 'unavailable', reason: 'dial timeout' } });
+  const l = close(lone).summary;
+  assert.deepEqual([l.counts.blocked, l.completeness, l.unfinished], [1, 'verified-with-unfinished', ['TWO: blocked -- app two: dial timeout', 'operation OP1: not reached', 'operation OP2: not reached']]);
+});
+
+test('close: results written by hand and a verdict edited after the run are gaps, each named', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK, two: { outcome: 'ok', data: { n: 2 }, raw: 'n=2' } });
+  const file = path.join(w.run, 'interface', 'results.json');
+  const edited = JSON.parse(fs.readFileSync(file, 'utf8'));
+  edited.scenarios[1].status = 'passed';
+  fs.writeFileSync(file, JSON.stringify(edited));
+  const r = close(w);
+  assert.equal(r.exitCode, 1);
+  assert.ok(gaps(r).find((i) => i.topic === 'evidence').ids.some((x) => x.startsWith('record-status-mismatch TWO')));
+  const hand = workspace();
+  runFile(hand);
+  fs.mkdirSync(path.join(hand.run, 'interface'));
+  write(path.join(hand.run, 'interface'), 'results.json', results([{ ...sc('ONE', 'interface', 'passed', ['OP1']), expectationSources: ['specified'] }]));
+  const h = close(hand);
+  assert.match(gaps(h).find((i) => i.topic === 'evidence').detail, /has no receipt: a hand-written file or one of an earlier version/);
+  assert.equal(h.summary.completeness, 'unverifiable');
+});
+
+test('close --check with the caller\'s request: another run, another text or a dropped layer is named; a missing directory is no delivery', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK, two: OK });
+  close(w, { mode: 'final', report: report(w) });
+  const ask = (request) => close(w, { mode: 'check', request });
+  const good = ask({ id: RUN, text: ' verify the two queries ', layers: ['interface'] });
+  assert.deepEqual([good.exitCode, good.summary.items.find((i) => i.topic === 'request').kind], [0, 'verified']);
+  assert.match(gaps(ask({ id: 'feat/another' }))[0].detail, /is run "feat\/another"; this directory is run/);
+  assert.match(gaps(ask({ text: 'verify the page too' }))[0].detail, /request text on record differs/);
+  assert.match(gaps(ask({ layers: ['page', 'interface'] }))[0].detail, /names the page layer; the run's scope does not/);
+  const req = write(tmp(), 'request.json', { id: RUN });
+  const gone = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'close', '--run', path.join(w.ws, 'runs', 'feat', 'never'), '--check', '--request', req], { encoding: 'utf8' });
+  assert.deepEqual([gone.status, gone.stdout.trim().startsWith('no delivery:')], [1, true]);
+  assert.throws(() => parseCloseArgs(['--run', w.run]), /exactly one of/);
+  assert.throws(() => parseCloseArgs(['--run', w.run, '--preview', '--request', req]), /--request goes with --check/);
 });

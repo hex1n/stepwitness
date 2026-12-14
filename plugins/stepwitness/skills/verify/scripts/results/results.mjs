@@ -42,6 +42,7 @@ export function loadInventory(file) {
   for (const it of inv.items ?? []) {
     if (!it.id || !it.name || !['operation', 'control'].includes(it.kind)) throw new Error(`inventory item ${JSON.stringify(it)}: needs id, name and kind operation|control`);
     if (seen.has(it.id)) throw new Error(`inventory: duplicate id ${it.id}`);
+    if ('call' in it && ![].concat(it.call).every((c) => typeof c === 'string' && c)) throw new Error(`inventory item ${it.id}: call is an operation name or a list of them`);
     seen.add(it.id);
   }
   return inv;
@@ -50,18 +51,24 @@ export function loadInventory(file) {
 /**
  * tested/total per item kind, overall and per layer. An item is tested once a scenario that covers it
  * reached the system (triggered). Without an inventory the total is only the IDs scenarios declare.
+ * An item that names its `call` (the operation name an adapter is called with, or a list) is tested by a record
+ * that lists the operations it called only when one of them is that call; other records count as before.
  */
 export function coverage(scenarios, inventory, declared = []) {
   const items = inventory
     ? inventory.items
     : [...new Set([...declared, ...scenarios.flatMap((s) => s.covers)])].sort().map((id) => ({ id, kind: 'operation', name: id }));
   const known = new Set(items.map((i) => i.id));
+  const names = (i) => [].concat(i.call ?? []);
+  const reaches = (s, i) => s.triggered && s.covers.includes(i.id) && (!names(i).length || !s.called || s.called.some((c) => names(i).includes(c.operation)));
+  // Operations counted as tested on a declaration alone: a record that lists its calls covers them, and the inventory names no call to match.
+  const byDeclaration = items.filter((i) => i.kind === 'operation' && !names(i).length && scenarios.some((s) => s.called && reaches(s, i))).map((i) => i.id);
   const tally = (list) => {
     const out = {};
     for (const kind of ['operation', 'control']) {
       const ofKind = items.filter((i) => i.kind === kind);
       if (!ofKind.length) continue;
-      const tested = ofKind.filter((i) => list.some((s) => s.triggered && s.covers.includes(i.id)));
+      const tested = ofKind.filter((i) => list.some((s) => reaches(s, i)));
       out[kind] = { tested: tested.length, total: ofKind.length, untested: ofKind.filter((i) => !tested.includes(i)).map((i) => i.id) };
     }
     return out;
@@ -74,6 +81,7 @@ export function coverage(scenarios, inventory, declared = []) {
     byLayer: Object.fromEntries(layers.map((l) => [l, tally(scenarios.filter((s) => s.layer === l))])),
     uncovered: items.filter((i) => !scenarios.some((s) => s.covers.includes(i.id)) && !declared.includes(i.id)).map((i) => i.id),
     unknownCovers: [...new Set(scenarios.flatMap((s) => s.covers).filter((c) => !known.has(c)))],
+    ...(inventory && byDeclaration.length && { byDeclaration }),
     ...(controls.some((c) => c.triggers) && {
       operationsWithoutControl: items.filter((i) => i.kind === 'operation' && !controls.some((c) => c.triggers?.includes(i.id))).map((i) => i.id),
     }),

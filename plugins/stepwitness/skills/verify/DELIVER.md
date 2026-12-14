@@ -23,6 +23,32 @@ table one line: its conclusion and its path. Such tables are:
 
 A report that held these tables ran to 135 lines.
 
+## Close before delivery
+
+A formal delivery is one that `results close` produced or checked. The tool
+reconciles the request with what the tools left in the run directory.
+RESULTS-FORMAT.md has the run file, the command and its output.
+
+- Keep `run.json` in the run directory from the first step: the request as the user
+  put it, the layers it names, the inventory, each environment and entry used. Add
+  to it when a fact changes, and give a reason for anything left out.
+- Run `close --preview` before writing the report, and whenever the state of the
+  run is in doubt. It prints the counts, the reach of each operation, the attempts,
+  and three lists: gaps, unfinished work, and facts the report must state.
+- Close a gap by doing the missing work through the tool that produces its
+  evidence. A gap that stays goes into the report as printed.
+- Take the counts and the coverage in the report from `delivery/facts.md`. Do not
+  count by hand.
+- Run `close --final --report FILE` and deliver that report. The directory is then
+  sealed; later work goes into a new run directory.
+- When the tool cannot run, give the observations and the analysis you have, and
+  name each part of the acceptance that was not completed. That reply is not a
+  formal delivery; say so.
+
+Six interface runs delivered reports written by hand from manual calls. Each
+report looked complete, none had runner results behind it, and the gaps showed
+only when the user asked.
+
 ## Report parts, in this order
 
 | Part | Content |
