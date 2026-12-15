@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, loadInventory, summaryLines } from '../results/results.mjs';
-import { buildReceipt, checkReceipt, pinFile, toolIdentity } from '../results/receipt.mjs';
+import { assertNotSealed, buildReceipt, checkReceipt, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 export const CAPTURE_FORMAT = 'request-capture/1';
 export const RULES_FORMAT = 'request-rules/1';
@@ -597,6 +597,7 @@ export function runCheck({ capture, rules, inventory, out, target, layer = 'page
   if (!capture?.length) throw new Error('--capture is required');
   if (!rules) throw new Error('--rules is required');
   if (!out) throw new Error('--out is required');
+  assertNotSealed(out);
   const startedAt = new Date().toISOString();
   const cap = loadCapture(capture);
   const ruleSet = loadRules(rules);

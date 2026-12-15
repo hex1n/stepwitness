@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildReceipt, pinFile, toolIdentity } from './receipt.mjs';
+import { assertNotSealed, buildReceipt, pinFile, toolIdentity } from './receipt.mjs';
 
 export const FORMAT = 'scenario-results/1';
 export const STATUSES = ['passed', 'failed', 'blocked', 'unverified', 'skipped'];
@@ -221,6 +221,7 @@ export function reachedResults({ ids = [], actions = null, inventory, id, layer 
 export function writeReached({ items, actions, inventory, out, id, layer, evidence, runId, log = console.log }) {
   if (!items && !actions) throw new Error('reached needs --items FILE or --actions FILE');
   if (!out) throw new Error('reached needs --out FILE');
+  assertNotSealed(out);
   const ids = items ? fs.readFileSync(items, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : [];
   const results = reachedResults({ ids, actions: actions ? readActions(actions) : null, inventory: inventory ? loadInventory(inventory) : undefined, id, layer, evidence, itemsFile: items ?? null, actionsFile: actions ?? null });
   // With a run ID the file carries a receipt: the list, the action records and the inventory that were read, by hash.

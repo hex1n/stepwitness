@@ -1262,3 +1262,167 @@ test('effects: the table and the request are generated from the facts, with caps
   fs.writeFileSync(path.join(local.run, 'effects.json'), '{}');
   assert.throws(() => effectsText(local.run), /effects\.json: format is undefined/);
 });
+
+// ---------- close: after a delivered report, after an interruption, local builds ----------
+
+const NEXT = 'feat/20261215-0100';
+/** A second run directory beside `w.run`, whose run file names the first as its prior run. */
+function nextOf(w, prior, base = {}) {
+  const next = { ...w, run: path.join(w.ws, 'runs', ...NEXT.split('/')) };
+  fs.mkdirSync(next.run, { recursive: true });
+  next.file = (p = prior, over = {}) => write(next.run, 'run.json', { format: 'verify-run/1', id: NEXT, request: { text: 'verify the fix of TWO', mode: 'run' },
+    scope: { layers: ['interface'], inventory: slashes(path.relative(next.run, w.inv)) }, targets: [{ environment: 'local stub', entry: 'rpc', shared: false }], prior: p, ...base, ...over });
+  next.file();
+  return next;
+}
+/** A delivered run in which ONE passed and TWO failed, and the run directory that continues it. */
+async function delivered(prior = { run: '../20261214-0100', intent: 'fix' }) {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK, two: { outcome: 'ok', data: { n: 2 }, raw: 'n=2' } });
+  const first = close(w, { mode: 'final', report: report(w, '# Report\n\nONE holds. TWO returns 2, the contract says 1.\n') });
+  assert.deepEqual([first.exitCode, first.summary.counts.failed], [0, 1]);
+  return { w, next: nextOf(w, prior) };
+}
+/** One runner pass in the continuing run: a scenario per operation in `outputs`, each expecting n = 1. */
+async function again(next, outputs, out = 'interface') {
+  const run = openRun({ outDir: path.join(next.run, out), log: () => {}, runId: NEXT, target: 'local stub', inputs: [{ role: 'inventory', path: next.inv }, { role: 'cases', path: next.cases }], adapters: { app: { fn: async ({ operation }) => outputs[operation] } } });
+  for (const op of Object.keys(outputs)) {
+    await run.scenario({ id: op.toUpperCase(), title: op, kind: 'read', covers: [op === 'one' ? 'OP1' : 'OP2'] }, async (s) => { s.check('n', await s.call('app', op, {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } }); });
+  }
+  run.finish(loadInventory(next.inv));
+}
+
+test('sealed: a delivered run directory takes no more output of any tool; the run directory beside it does', async () => {
+  const { w, next } = await delivered();
+  const sealed = /is a delivered run and is sealed; continue the work in a new run directory/;
+  assert.throws(() => openRun({ outDir: path.join(w.run, 'interface-2'), log: () => {}, adapters: {} }), sealed);
+  assert.throws(() => writeReached({ items: w.cases, out: path.join(w.run, 'reached-results.json'), log: () => {} }), sealed);
+  assert.throws(() => runCheck({ capture: [w.cases], rules: w.cases, out: path.join(w.run, 'capcheck'), log: () => {} }), sealed);
+  assert.throws(() => close(w), /delivered and sealed/);
+  assert.equal(close(w, { mode: 'check' }).exitCode, 0);
+  await again(next, { one: OK });
+  assert.equal(fs.existsSync(path.join(next.run, 'interface', 'results.json')), true);
+});
+
+test('close: a run after a delivered report names it; an earlier failure keeps its verdict until this run judges it, and a fix needs its load and its reach on record', async () => {
+  const { w, next } = await delivered();
+  // New source and no new execution of TWO: the earlier failure stands, and nothing shows the fix.
+  await again(next, { one: OK });
+  let r = close(next);
+  assert.deepEqual(items(r, 'prior', 'gap').map((i) => i.detail), [
+    'the run verifies a fix, and nothing on record shows that the fix is loaded where the run executes (prior.fix.loaded)',
+    'the run verifies a fix, and nothing on record shows that this run reached the fixed code (prior.fix.reached)']);
+  assert.ok(r.summary.unfinished.includes('TWO: failed in the prior run, not judged in this run'), r.summary.unfinished.join('\n'));
+  assert.match(items(r, 'prior', 'verified')[0].detail, /^continues feat\/20261214-0100 \(fix\), delivered .*: its report and every pinned file are unchanged$/);
+  // The earlier result copied into this run is not this run's result.
+  fs.cpSync(path.join(w.run, 'interface'), path.join(next.run, 'copied'), { recursive: true });
+  const copied = close(next);
+  const copiedGap = items(copied, 'evidence', 'gap').find((x) => x.detail.startsWith('copied/results.json'));
+  assert.ok(copiedGap?.ids.includes('run-id-mismatch'), JSON.stringify(items(copied, 'evidence', 'gap')));
+  fs.rmSync(path.join(next.run, 'copied'), { recursive: true });
+  // The named evidence must exist; then this run's own record changes the verdict.
+  next.file({ run: '../20261214-0100', intent: 'fix', fix: { loaded: 'loaded.txt', reached: 'reached.txt' } });
+  assert.match(items(close(next), 'prior', 'gap')[0].detail, /prior\.fix\.loaded loaded\.txt does not exist/);
+  fs.writeFileSync(path.join(next.run, 'loaded.txt'), 'GET /version answers build 4.1.2\n');
+  fs.writeFileSync(path.join(next.run, 'reached.txt'), 'the log line that only the fix writes, at 01:02:03\n');
+  await again(next, { two: OK }, 'interface-2');
+  r = close(next);
+  assert.deepEqual([items(r, 'prior', 'gap'), items(r, 'prior', 'judgment').map((i) => i.ids), r.summary.unfinished.filter((u) => /prior run/.test(u))], [[], [['TWO: failed -> passed']], []]);
+  assert.deepEqual(items(r, 'prior', 'verified').map((i) => i.detail)[1], 'the fix is loaded (loaded.txt) and this run reached it (reached.txt)');
+  assert.deepEqual(r.summary.prior, { run: 'feat/20261214-0100', intent: 'fix', judgedAgain: 1, standing: 0 });
+  assert.match(fs.readFileSync(path.join(next.run, 'delivery', 'facts.md'), 'utf8'), /- Continues feat\/20261214-0100 \(fix\): 1 earlier verdict\(s\) judged again in this run, 0 standing as they were\n/);
+  // A repeat owes what passed before as well; a stated reason goes with the ID.
+  fs.rmSync(path.join(next.run, 'interface'), { recursive: true });
+  next.file({ run: '../20261214-0100', intent: 'repeat', notJudged: [{ id: 'ONE', reason: 'the operation is switched off this week' }] });
+  r = close(next);
+  assert.ok(r.summary.unfinished.includes('ONE: passed in the prior run, not judged in this run -- the operation is switched off this week'), r.summary.unfinished.join('\n'));
+  assert.deepEqual(items(r, 'prior', 'judgment').map((i) => i.ids), [['TWO: failed -> passed']]);
+  // The earlier directory changed after its delivery, is this directory, or was never delivered.
+  fs.appendFileSync(path.join(w.run, 'report.md'), 'An afterthought.\n');
+  const changed = items(close(next), 'prior', 'gap')[0];
+  assert.deepEqual([/differs from what was delivered: a delivered run stays as it is$/.test(changed.detail), changed.ids], [true, ['report.md: changed']]);
+  next.file({ run: '.', intent: 'remaining' });
+  assert.match(items(close(next), 'prior', 'gap')[0].detail, /^prior\.run is this run directory/);
+  next.file({ run: '../20261213-0900', intent: 'remaining' });
+  assert.match(items(close(next), 'prior', 'gap')[0].detail, /^prior\.run \.\.\/20261213-0900 is not a delivered run: it has no final close$/);
+  next.file({ run: '../20261214-0100', intent: 'again', obligations: [{ id: 'N-1' }], fix: { loaded: 'x' } });
+  assert.deepEqual(items(close(next), 'request', 'gap').map((i) => i.detail.replace('run.json: ', '')), ['prior.intent is one of repeat, remaining, fix', 'each of prior.obligations needs id and state',
+    'prior.fix names the evidence that the fix is loaded and that this run reached it, as paths relative to the run directory']);
+});
+
+test('close: what the prior run left on the system is carried into the next run, or named', async () => {
+  const w = writeRun();
+  w.approve();
+  const k = await journey(w, { until: 'created' });
+  k.boundary.record('kept', { id: 'N-1', reason: 'the failure scene of W-01', approval: 'reply-A1.md: keep it until the fix' });
+  // The create also made a second record that the run neither removed nor kept.
+  k.boundary.register('C-1', 'N-2');
+  k.boundary.record('sweep', { marker: 'run-', found: 1, evidence: 'sweep.json' });
+  // A second create went out and nothing came back; the run was delivered with that stated.
+  const lost = k.boundary.admit(call('delete', { input: { id: 'N-1' } }));
+  k.boundary.settle(lost.callId, { outcome: 'unknown', detail: 'adapter timed out after 60000 ms' });
+  assert.equal(close(w, { mode: 'final', report: report(w, '# Report\n\nThe order N-1 is kept. It is not known whether its deletion took effect.\n') }).exitCode, 1);
+  const base = { targets: [{ environment: 'test', entry: 'rpc', shared: true }] };
+  const next = nextOf(w, { run: '../20261214-0100', intent: 'remaining' }, base);
+  assert.deepEqual(items(close(next), 'prior', 'gap').map((i) => [i.detail, i.ids]), [['the prior run left this open (a record not removed, or an attempt with no known outcome), and prior.obligations does not carry it', ['C-2', 'N-2', 'N-1']]]);
+  next.file({ run: '../20261214-0100', intent: 'remaining', obligations: [{ id: 'N-1', state: 'kept as the failure scene; read first whether it still exists' }] });
+  assert.deepEqual(items(close(next), 'prior', 'gap').map((i) => i.ids), [['C-2', 'N-2']]);
+  next.file({ run: '../20261214-0100', intent: 'remaining', obligations: [{ id: 'N-1', state: 'kept as the failure scene' }, { id: 'C-2', state: 'read back in this run before any write' }, { id: 'N-2', state: 'remove it and read the removal back before any other write' }] });
+  const r = close(next);
+  assert.deepEqual([items(r, 'prior', 'gap'), items(r, 'prior', 'verified').map((i) => i.detail)[1]], [[], 'the 3 open data obligation(s) of the prior run are carried: C-2, N-2, N-1']);
+});
+
+test('close: an interrupted run goes on in its own directory; the attempt with no result is read back first, a write that succeeded is not sent again, and the interruption is on record', async () => {
+  const w = writeRun();
+  w.approve();
+  // The process died after the create went out: its attempt is on the ledger, and no result.
+  w.open({ guards: idGuard }).admit(call('create', { input: { name: 'run-1' } }));
+  // A new process in the same directory.
+  const resumed = w.open({ guards: idGuard });
+  assert.equal(resumed.admit(call('create', { input: { name: 'run-1' } })).code, 'unsettled');
+  assert.match(writeItems(close(w), 'gap').join('|'), /it is not known whether an attempt took effect[^|]*C-1 \(E-create\)/);
+  // The state is read first: the order exists. It is registered, and the create is not sent again.
+  resumed.record('read-back', { callId: 'C-1', found: 1, evidence: 'readback.json' });
+  resumed.register('C-1', 'N-1');
+  assert.equal(resumed.admit(call('create', { input: { name: 'run-1' } })).code, 'creates');
+  const gone = resumed.admit(call('delete', { input: { id: 'N-1' } }));
+  assert.equal(gone.ok, true);
+  const shared = [{ environment: 'test', entry: 'rpc', shared: true }];
+  runFile(w, { targets: shared, interruptions: [{ stoppedAt: '2026-12-14T02:00:00Z', resumedAt: '2026-12-14T05:30:00Z', reason: 'the session hit its usage limit' }] });
+  const r = close(w);
+  assert.deepEqual(items(r, 'interruption', 'judgment').map((i) => [i.detail, i.ids]), [['the run was interrupted 1 time(s) and went on in this directory; the report gives each period in its run context', ['2026-12-14T02:00:00Z to 2026-12-14T05:30:00Z: the session hit its usage limit']]]);
+  runFile(w, { targets: shared, interruptions: [{ stoppedAt: '2026-12-14T05:30:00Z', resumedAt: '2026-12-14T02:00:00Z', reason: 'x' }] });
+  assert.match(items(close(w), 'request', 'gap')[0].detail, /each of interruptions needs stoppedAt and resumedAt, in that order, and reason/);
+});
+
+test('close: a local build keeps three facts apart, and a store it shares with others makes its target shared', async () => {
+  const w = workspace();
+  const stores = [{ name: 'orders database of the test environment', shared: true }, { name: 'local cache', shared: false }];
+  const target = (build, shared = false) => runFile(w, { targets: [{ environment: 'local stub', entry: 'rpc', shared, build }] });
+  // Only the proof that it compiled.
+  fs.writeFileSync(path.join(w.run, 'build.log'), 'BUILD SUCCESS\n');
+  target({ changed: 'build.log', verifiesChange: true, stores });
+  await attempt(w, 'interface', { one: OK, two: OK });
+  let r = close(w);
+  assert.deepEqual(items(r, 'build', 'gap').map((i) => i.detail), [
+    'local stub: nothing on record shows that the running artifact holds the change (build.loaded); a build that succeeded shows only that the workspace compiles',
+    'local stub: the run verifies a change, and nothing on record shows that a request of this run reached it (build.reached)',
+    'local stub is a local process that connects to a shared store (orders database of the test environment): the target is shared, and its operations are held as on a shared environment']);
+  fs.writeFileSync(path.join(w.run, 'loaded.txt'), 'the class file of the running process carries the new method\n');
+  fs.writeFileSync(path.join(w.run, 'reached.txt'), 'the response field that only the change adds\n');
+  target({ loaded: 'loaded.txt', reached: 'reached.txt', verifiesChange: true, stores }, true);
+  r = close(w);
+  assert.deepEqual([items(r, 'build', 'gap'), items(r, 'build', 'verified').map((i) => i.detail)],
+    [[], ['local stub: local build; the artifact holds the change per loaded.txt, a request reached it per reached.txt; stores: orders database of the test environment (shared), local cache (not shared)']]);
+  // A run that verifies no change needs no reach; the stores are still listed.
+  target({ loaded: 'loaded.txt', stores: [] });
+  assert.deepEqual(items(close(w), 'build', 'gap').map((i) => i.detail), ['local stub: the stores that the local process connects to are not listed (build.stores)']);
+  target({ loaded: 'loaded.txt', stores: [{ name: 'local cache', shared: false }] });
+  assert.deepEqual(items(close(w), 'build', 'gap'), []);
+  target({ loaded: 'loaded.txt', stores: [{ name: 'db' }], verifiesChange: 'yes' });
+  assert.deepEqual(items(close(w), 'request', 'gap').map((i) => i.detail.replace('run.json: ', '')), ['build.stores lists each store the local process connects to, as name and shared (true or false)', 'build.verifiesChange is true or false']);
+  // A target with no build is no local build: the topic does not appear.
+  runFile(w);
+  assert.deepEqual(items(close(w), 'build'), []);
+});

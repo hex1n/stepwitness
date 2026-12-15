@@ -514,6 +514,6 @@ export function writeFacts(runDir, runs) {
     if (!listed) add('gap', `the effect "${d.effect.landing}" found for ${d.operation} is not in ${EFFECTS_FILE}`);
   }
   const summary = { operations: operations.filter((o) => o.attempts || o.notSent || o.actualCreates), scopes: scopes.map((v) => ({ version: v.version, basis: v.scope?.basis.kind ?? null, operations: v.scope?.operations.map((o) => o.id) ?? [] })),
-    attempts: sent.length, unknown: open.map((a) => a.callId), created: st.created.length, kept: st.created.filter((c) => c.kept).map((c) => c.id), discoveries: st.discoveries.length };
+    attempts: sent.length, unknown: open.map((a) => a.callId), created: st.created.length, left: left.map((c) => c.id), kept: st.created.filter((c) => c.kept).map((c) => c.id), discoveries: st.discoveries.length };
   return { items, unfinished, summary };
 }

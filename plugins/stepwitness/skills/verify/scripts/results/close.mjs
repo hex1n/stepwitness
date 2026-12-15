@@ -17,6 +17,7 @@ export const RUN_FILE = 'run.json';
 const OUT_DIR = 'delivery';
 const LAYERS = ['page', 'interface'];
 const MODES = ['run', 'plan', 'harness'];
+const INTENTS = ['repeat', 'remaining', 'fix'];
 const posix = (p) => p.split(path.sep).join('/');
 const isText = (x) => typeof x === 'string' && x.trim() !== '';
 /** Whether `child` is `parent` or lies under it. A path on another drive is outside. */
@@ -49,7 +50,27 @@ export function runProblems(run) {
     if (e?.endedEarly !== undefined && !isText(e.endedEarly)) bad.push('exploration.endedEarly gives the reason the exploration ended before its timebox');
   }
   if (!Array.isArray(run.targets) || !run.targets.length) bad.push('targets lists each environment and entry the run used');
-  for (const t of Array.isArray(run.targets) ? run.targets : []) if (!isText(t?.environment) || !isText(t?.entry) || typeof t.shared !== 'boolean') bad.push('each target needs environment, entry and shared (true or false)');
+  for (const t of Array.isArray(run.targets) ? run.targets : []) {
+    if (!isText(t?.environment) || !isText(t?.entry) || typeof t.shared !== 'boolean') bad.push('each target needs environment, entry and shared (true or false)');
+    if (t?.build === undefined) continue;
+    const b = t.build;
+    if (!Array.isArray(b?.stores) || b.stores.some((s) => !isText(s?.name) || typeof s.shared !== 'boolean')) bad.push('build.stores lists each store the local process connects to, as name and shared (true or false)');
+    for (const k of ['changed', 'loaded', 'reached']) if (b?.[k] !== undefined && !isText(b[k])) bad.push(`build.${k} is the path of the evidence, relative to the run directory`);
+    if (b?.verifiesChange !== undefined && typeof b.verifiesChange !== 'boolean') bad.push('build.verifiesChange is true or false');
+  }
+  if (run.prior !== undefined) {
+    const p = run.prior;
+    if (!isText(p?.run)) bad.push('prior.run is the path of the delivered run directory, relative to this run directory');
+    if (!INTENTS.includes(p?.intent)) bad.push(`prior.intent is one of ${INTENTS.join(', ')}`);
+    for (const x of p?.decisions ?? []) if (!isText(x)) bad.push('each of prior.decisions is a sentence');
+    for (const x of p?.obligations ?? []) if (!isText(x?.id) || !isText(x?.state)) bad.push('each of prior.obligations needs id and state');
+    for (const x of p?.notJudged ?? []) if (!isText(x?.id) || !isText(x?.reason)) bad.push('each of prior.notJudged needs id and reason');
+    if (p?.fix !== undefined && !(isText(p.fix?.loaded) && isText(p.fix?.reached))) bad.push('prior.fix names the evidence that the fix is loaded and that this run reached it, as paths relative to the run directory');
+  }
+  for (const x of run.interruptions ?? []) {
+    const at = (v) => isText(v) && Number.isFinite(Date.parse(v));
+    if (!at(x?.stoppedAt) || !at(x?.resumedAt) || Date.parse(x.resumedAt) < Date.parse(x.stoppedAt) || !isText(x.reason)) bad.push('each of interruptions needs stoppedAt and resumedAt, in that order, and reason');
+  }
   return bad;
 }
 
@@ -446,6 +467,60 @@ function reconcile({ dir, outDir, request, outside }) {
     planFacts = { receipt: run.plan.receipt, kind: p.receipt?.kind ?? null, sha256: p.receipt?.plan.sha256 ?? null, ids: p.ids.length, selected: selected.length, withRecord, withReason, notRun: run.plan.notRun ?? [] };
   }
 
+  // A run after a delivered report: the earlier run is delivered and unchanged, what it left open is carried, and an
+  // earlier verdict changes only by a record of this run.
+  const priorUnfinished = [];
+  let priorFacts = null;
+  if (run?.prior) {
+    const p = run.prior, priorDir = path.resolve(dir, p.run), priorOut = path.join(priorDir, OUT_DIR);
+    let then = null;
+    try { then = JSON.parse(fs.readFileSync(path.join(priorOut, 'summary.json'), 'utf8')); } catch { /* no delivery there */ }
+    if (fold(priorDir) === fold(dir)) add('gap', 'prior', 'prior.run is this run directory: the work after a delivered report goes into a new directory');
+    else if (then?.mode !== 'final') add('gap', 'prior', `prior.run ${p.run} is not a delivered run: it has no final close`);
+    else {
+      const priorFiles = walk(priorDir, (f) => f === priorOut), now = new Map(pin(priorDir, priorFiles).map((f) => [f.path, f.sha256]));
+      const was = new Map(then.files.map((f) => [f.path, f.sha256]));
+      const differs = [...[...was].filter(([f, h]) => now.get(f) !== h).map(([f]) => `${f}: ${now.has(f) ? 'changed' : 'gone'}`), ...[...now.keys()].filter((f) => !was.has(f)).map((f) => `${f}: added`)];
+      if (differs.length) add('gap', 'prior', `the prior run ${then.run?.id ?? p.run} differs from what was delivered: a delivered run stays as it is`, differs);
+      else add('verified', 'prior', `continues ${then.run?.id ?? p.run} (${p.intent}), delivered ${then.generatedAt}: its report and every pinned file are unchanged`);
+      // What the earlier run left on the system is this run's to know before it writes.
+      const w = writeFacts(priorDir, []).summary, owed = [...(w?.unknown ?? []), ...(w?.left ?? []), ...(w?.kept ?? [])];
+      const carried = new Set((p.obligations ?? []).map((o) => o.id)), dropped = owed.filter((id) => !carried.has(id));
+      if (dropped.length) add('gap', 'prior', 'the prior run left this open (a record not removed, or an attempt with no known outcome), and prior.obligations does not carry it', dropped);
+      else if (owed.length) add('verified', 'prior', `the ${owed.length} open data obligation(s) of the prior run are carried: ${owed.join(', ')}`);
+      // Earlier verdicts: one that this run judged again is stated beside its earlier status; the others stand as they were.
+      const priorRuns = loadResults(priorDir, priorFiles, then.run?.id);
+      const earlier = attemptsOf(priorRuns.flatMap((r) => (r.results.scenarios ?? []).map((s) => ({ ...s, file: r.rel, startedAt: r.results.run?.startedAt ?? '' })))).records.filter((s) => !s.coverageOnly);
+      const nowById = new Map(judged.map((s) => [s.id, s])), why = new Map((p.notJudged ?? []).map((x) => [x.id, x.reason]));
+      const owedAgain = earlier.filter((s) => p.intent === 'repeat' || s.status !== 'passed');
+      const again = owedAgain.filter((s) => nowById.has(s.id)).map((s) => `${s.id}: ${s.status} -> ${nowById.get(s.id).status}`);
+      if (again.length) add('judgment', 'prior', 'judged again in this run, by this run\'s own record; the report gives the new status beside the earlier one', again);
+      priorUnfinished.push(...owedAgain.filter((s) => !nowById.has(s.id)).map((s) => `${s.id}: ${s.status} in the prior run, not judged in this run${why.has(s.id) ? ` -- ${why.get(s.id)}` : ''}`));
+      priorFacts = { run: then.run?.id ?? p.run, intent: p.intent, judgedAgain: again.length, standing: priorUnfinished.length };
+    }
+    if (p.intent === 'fix') {
+      const lacks = !p.fix ? ['loaded', 'reached'] : ['loaded', 'reached'].filter((k) => !fs.existsSync(path.resolve(dir, p.fix[k])));
+      const what = { loaded: 'the fix is loaded where the run executes', reached: 'this run reached the fixed code' };
+      for (const k of lacks) add('gap', 'prior', `the run verifies a fix, and nothing on record shows that ${what[k]} (prior.fix.${k}${p.fix ? ` ${p.fix[k]} does not exist` : ''})`);
+      if (!lacks.length) add('verified', 'prior', `the fix is loaded (${p.fix.loaded}) and this run reached it (${p.fix.reached})`);
+    }
+  }
+
+  // A local build: that the workspace holds the change, that the running artifact holds it and that a request reached
+  // it are three facts. A store it shares with others makes the target shared.
+  for (const t of run?.targets ?? []) {
+    if (!t.build) continue;
+    const b = t.build, has = (k) => isText(b[k]) && fs.existsSync(path.resolve(dir, b[k])), before = items.length;
+    if (!has('loaded')) add('gap', 'build', `${t.environment}: nothing on record shows that the running artifact holds the change (build.loaded); a build that succeeded shows only that the workspace compiles`);
+    if ((b.verifiesChange || run.prior?.intent === 'fix') && !has('reached')) add('gap', 'build', `${t.environment}: the run verifies a change, and nothing on record shows that a request of this run reached it (build.reached)`);
+    const shared = b.stores.filter((s) => s.shared).map((s) => s.name);
+    if (!b.stores.length) add('gap', 'build', `${t.environment}: the stores that the local process connects to are not listed (build.stores)`);
+    else if (shared.length && !t.shared) add('gap', 'build', `${t.environment} is a local process that connects to a shared store (${shared.join(', ')}): the target is shared, and its operations are held as on a shared environment`);
+    if (items.length === before) add('verified', 'build', `${t.environment}: local build; the artifact holds the change per ${b.loaded}${has('reached') ? `, a request reached it per ${b.reached}` : ''}; stores: ${b.stores.map((s) => `${s.name} (${s.shared ? 'shared' : 'not shared'})`).join(', ')}`);
+  }
+
+  if (run?.interruptions?.length) add('judgment', 'interruption', `the run was interrupted ${run.interruptions.length} time(s) and went on in this directory; the report gives each period in its run context`, run.interruptions.map((x) => `${x.stoppedAt} to ${x.resumedAt}: ${x.reason}`));
+
   // Writes: every state-changing call stood in the effect facts, went out under a fixed scope version, and what it
   // created is removed and read back. A read-only run has none of these files and gets no item.
   const writes = writeFacts(dir, runs);
@@ -463,10 +538,11 @@ function reconcile({ dir, outDir, request, outside }) {
     ...(run?.scope.exclusions ?? []).map((x) => `${x.what}: left out -- ${x.reason}`),
     ...(run?.plan?.notRun ?? []).map((x) => `${x.id}: not run -- ${x.reason}`),
     ...writes.unfinished,
+    ...priorUnfinished,
   ];
   const gaps = items.filter((i) => i.kind === 'gap');
   const completeness = gaps.length ? 'unverifiable' : unfinished.length ? 'verified-with-unfinished' : 'verified-complete';
-  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, writes: writes.summary, counts: countStatuses(records), hidden: hiddenTotals(records) };
+  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, writes: writes.summary, priorFacts, counts: countStatuses(records), hidden: hiddenTotals(records) };
 }
 
 // ---------- plans ----------
@@ -526,6 +602,7 @@ function factsText(r) {
   lines.push(`- Results files: ${r.runs.map((x) => `${x.rel} [${x.results.receipt ? `${x.results.receipt.tool.name} ${x.results.receipt.tool.version ?? 'unversioned'}` : 'no receipt'}]`).join('; ') || 'none'}`);
   lines.push(`- Scenarios: selected ${c.selected}: ${STATUSES.map((s) => `${s} ${c[s]}`).join(', ')}`);
   if (Object.keys(r.bySource).length) lines.push(`- Passed, by expectation source: ${Object.entries(r.bySource).map(([k, n]) => `${k} ${n}`).join(', ')}`);
+  if (r.priorFacts) lines.push(`- Continues ${r.priorFacts.run} (${r.priorFacts.intent}): ${r.priorFacts.judgedAgain} earlier verdict(s) judged again in this run, ${r.priorFacts.standing} standing as they were`);
   if (r.planFacts) lines.push(`- Plan (${r.planFacts.kind ?? 'receipt not usable'}${r.planFacts.sha256 ? ` ${r.planFacts.sha256.slice(0, 12)}` : ''}): ${r.planFacts.selected} of ${r.planFacts.ids} ID(s) selected; ${r.planFacts.withRecord} with a record, ${r.planFacts.withReason} with a stated reason for not running`);
   for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
   for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? `reached${o.layers.length ? ` (${o.layers.join(', ')})` : ''}` : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
@@ -592,7 +669,7 @@ export function closeRun({ run: input, mode = 'preview', report, request, outsid
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
     completeness: r.completeness, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
-    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
+    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), ...(r.priorFacts && { prior: r.priorFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
     items: r.items, unfinished: r.unfinished,
   };
   const text = factsText(r);

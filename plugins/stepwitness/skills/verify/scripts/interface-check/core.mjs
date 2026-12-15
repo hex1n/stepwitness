@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
-import { buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
+import { assertNotSealed, buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 // The results format, counts and coverage are shared by every layer; re-exported for existing importers.
 export { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory, summaryLines } from '../results/results.mjs';
@@ -461,6 +461,7 @@ export function openRun(options) {
   const ids = new Set();
   const idFiles = new Map();
   const outDir = path.resolve(o.outDir);
+  assertNotSealed(outDir);
   const pinnedInputs = !receipted ? [] : (o.inputs ?? []).map((i) => {
     if (typeof i?.role !== 'string' || !i.role || typeof i.path !== 'string' || !i.path) throw new Error('each input needs a role and a path');
     if (!fs.existsSync(i.path)) throw new Error(`input ${i.role}: ${i.path} does not exist`);

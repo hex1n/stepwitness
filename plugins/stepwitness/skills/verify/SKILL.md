@@ -75,7 +75,7 @@ Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`
 | **Page and backend**: a page run where the request, the project's instructions or the expectation source asks to compare the page's operations with a reference, or to check persisted effects at the interface layer | the page row, then [INTERFACE.md](INTERFACE.md) and [INTERFACE-CHECK.md](INTERFACE-CHECK.md) for those operations |
 | **Formal plan**: `plan` mode; a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
 | **Plan execution**: `run` with an existing plan, or a handoff brief names you as its executor | [PLAN.md](PLAN.md), [PLAN-FORMAT.md](PLAN-FORMAT.md), [PLAN-CHECK.md](PLAN-CHECK.md), then the layer row of the plan's entry |
-| **Continuation**: the request continues a delivered report | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |
+| **Continuation**: the request continues a delivered report, or a run that stopped before its delivery | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |
 | **Harness**: `harness` mode; or no harness recipe covers the environment or entry this run uses | [HARNESS.md](HARNESS.md); for a page surface, also the "Page driver" section of [PAGE.md](PAGE.md) |
 | **Local build**: the target is a build of the current checkout | the [Local builds](#local-builds) section of this file |
 | **Output elsewhere**: the user names an output path outside `.stepwitness/` | the [Output outside the workspace](#output-outside-the-workspace) section of this file |
@@ -284,7 +284,7 @@ workspace in `.scratch/.stepwitness/` to satisfy both rules.
 | `harness/HARNESS.md` | The project's harness recipes. |
 | `scenarios/{feature}/` | Repeatable checks, their synthetic inputs and expectation files. |
 | `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | A formal plan. Its receipt, its `resolve` output and the record of its check lie beside it. |
-| `runs/{feature}/{yyyymmdd-hhmm}/` | One run: the report, captures, logs, screenshots. If the directory exists, add `-2`, `-3`. Never change a delivered run. |
+| `runs/{feature}/{yyyymmdd-hhmm}/` | One run: the report, captures, logs, screenshots. If the directory exists, add `-2`, `-3`. Never change a delivered run. The tools refuse to write into it. |
 | `runs/{feature}/{yyyymmdd-hhmm}/run.json` | The request, its layers, the path of the inventory, and each environment and entry used. Write it at the first step. |
 | `runs/{feature}/{yyyymmdd-hhmm}/delivery/` | Written by `results close`. Do not edit it. |
 | `runs/{feature}/{yyyymmdd-hhmm}/effects.json`, `scope/`, `ledger.jsonl` | Only in a run that writes: the effect facts, the scope versions and the ledger. "The write boundary" states their use. Do not edit a scope version or the ledger. |
@@ -414,10 +414,28 @@ the cases that the quick regression did not run.
 
 ## Local builds
 
-When the target is a build of the current checkout, show that the loaded artifact
-holds the change. Use build evidence, the loaded class, or a behavior that only
-the change produces. Builds can share a version label. Reuse a healthy instance
-that matches, or build only the changed modules and their dependents. A clean
-build of a large project measured eight times longer. While the instance starts,
-follow the application log of this launch. Report a confirmed startup failure at
-once, even if the process stays alive.
+A local build is an added condition. The rules of the layer still apply. Keep
+three facts apart. Each one needs its own evidence.
+
+| Fact | Evidence |
+|---|---|
+| The workspace holds the change. | The diff or the commit of the checkout. A build that succeeded shows only that the workspace compiles. |
+| The running artifact holds the change. | Build evidence, the loaded class, or a behavior that only the change produces. Builds can share a version label. |
+| A request of this run reached the change. | An observation of this run that only the changed code produces. |
+
+Record the evidence under `build` of the target in `run.json`. RESULTS-FORMAT.md,
+"Run file", gives the fields. `results close` reports a missing fact as a gap.
+
+List the stores that the local process connects to: each database, each cache and
+each object store. Mark each one as shared or not shared. If a store is shared,
+the target is `shared` in `run.json`. The rules of a shared environment then
+apply to each operation that reaches that store. One local build connected to
+the shared test database, the shared cache and the test bucket.
+
+Register the data that a local run creates. Clean it and read the cleanup back,
+as on a shared environment.
+
+Reuse a healthy instance that matches, or build only the changed modules and their
+dependents. A clean build of a large project measured eight times longer. While
+the instance starts, follow the application log of this launch. Report a
+confirmed startup failure at once, even if the process stays alive.

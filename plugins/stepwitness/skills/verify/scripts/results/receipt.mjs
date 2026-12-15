@@ -23,6 +23,20 @@ export function pinFile(file, baseDir, extra = {}) {
   return { ...extra, path: path.relative(baseDir, path.resolve(file)).split(path.sep).join('/'), sha256: sha256File(file) };
 }
 
+/** The delivered run directory that holds `target`, or null: the nearest directory at or above it whose delivery/summary.json records a final close. */
+export function sealedRun(target) {
+  for (let dir = path.resolve(target); ; dir = path.dirname(dir)) {
+    try { if (JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8')).mode === 'final') return dir; } catch { /* no delivery here */ }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/** A delivered run is sealed: no tool writes into it again. */
+export function assertNotSealed(target) {
+  const dir = sealedRun(target);
+  if (dir) throw new Error(`${dir} is a delivered run and is sealed; continue the work in a new run directory`);
+}
+
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 /** The tool that wrote a receipt: its name, the plugin version (null in a copy outside a plugin) and the hash of its core source file. */
