@@ -60,6 +60,18 @@ codex plugin add stepwitness@stepwitness
 
 如果已在本机检出 StepWitness，也可以在 `marketplace add` 中使用它的绝对路径，或在 StepWitness 仓库根目录使用 `./`。用本地路径时省略 `--ref main`，安装作用域相同。
 
+## 升级与回退
+
+本版在验收产物里多出几样东西，旧的工作区照常可用：
+
+- 工具写的结果文件带凭证（`evidence-receipt/1`），交付前用 `results close` 核对运行目录，`--final` 之后目录封存，工具不再往里写。
+- 带写入的运行多出 `effects.json`、`scope/` 与 `ledger.jsonl`：写调用在发送前按获批范围核对并登记，只读运行没有这些文件。
+- 计划用 `plan-check pin` 固定版本与检查记录（`plan-receipt/1`）；页面控件只按驱动写的动作记录（`control-actions/1`）计数。
+
+旧工作区：`.stepwitness/` 里已有的运行目录、计划和场景不用改。旧的 `scenario-results/1` 结果照样能读、能合并；对旧运行目录跑 `results close` 会把缺 `run.json`、缺凭证列为缺口，不会补造凭证。2026-12-15 在两个项目已有的 98 个运行目录副本上各跑了一次，没有一个让工具出错。进行中的旧运行按开始时的版本做完，或在原目录补上 `run.json` 后接着做。
+
+回退：装回上一版本即可。已产生的运行目录、harness 与场景都留着；若本版已经在共用环境写过数据，先按台账做完清理与回读，再回退。
+
 ## 需要指定工作方式时
 
 普通请求会自动选择模式。需要单独出计划、从报告续跑或整理项目验证方法时，可以显式指定。
@@ -74,7 +86,7 @@ codex plugin add stepwitness@stepwitness
 
 ## 维护：脚本自测
 
-技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的四个工具各带一套测试，只用 Node 自带的测试运行器，不装依赖包。每套里除了举例的测试，还有一组不变量测试：把约定里“每个”“从不”“只有”这类句子写成性质，用固定种子的随机输入（`scripts/testing/random.mjs`）去验，失败时打印反例。工具按 Node 20 或更高版本编写；四套测试在 Node 26.7.0 上全部通过（2026-12-10：capture-check 24、interface-check 33、plan-check 27、results 19），其他版本没有实跑过。
+技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的四个工具各带一套测试，只用 Node 自带的测试运行器，不装依赖包。每套里除了举例的测试，还有一组不变量测试：把约定里“每个”“从不”“只有”这类句子写成性质，用固定种子的随机输入（`scripts/testing/random.mjs`）去验，失败时打印反例。工具按 Node 20 或更高版本编写；四套测试在 Node 26.7.0 上全部通过（2026-12-15：capture-check 27、interface-check 63、plan-check 38、results 56），其他版本没有实跑过。
 
 ```sh
 node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
