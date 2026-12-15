@@ -18,7 +18,7 @@ const USAGE = `usage:
   node cli.mjs scope --run DIR --basis approval|rule|local --operations ID,ID... [--request FILE --reply FILE]
                      [--plan RECEIPT.json] [--guards FILE.mjs]
   node cli.mjs admit --run DIR --target ENV --entry NAME --operation NAME [--input FILE] [--ids ID,ID...]
-                     [--scenario ID] [--guards FILE.mjs]
+                     [--scenario ID] [--guards FILE.mjs] [--dry]
   node cli.mjs ledger --run DIR TYPE key=value...     TYPE: ${RECORD_TYPES.join(', ')}`;
 
 /** Parse `merge` arguments: --inventory and --out take a value; the rest are results files. */
@@ -91,27 +91,41 @@ async function boundaryOf(opts) {
 
 /** Decide one call for a driver that is not this runner: prints the decision as one JSON line; exit 0 to send, 3 not to. */
 async function admit(argv) {
-  const opts = parseMergeArgs(argv);
+  // --dry decides without recording an attempt: a check of a scope version, not a send.
+  const dry = argv.includes('--dry'), opts = parseMergeArgs(argv.filter((a) => a !== '--dry'));
   for (const k of ['run', 'target', 'entry', 'operation']) if (!opts[k]) throw new Error(`--${k} is required`);
   const input = opts.input ? JSON.parse(fs.readFileSync(opts.input, 'utf8')) : null;
-  const d = (await boundaryOf(opts)).admit({ target: opts.target, entry: opts.entry, operation: opts.operation, input, ids: opts.ids ? list(opts.ids) : undefined, scenario: opts.scenario });
+  const d = (await boundaryOf(opts)).admit({ target: opts.target, entry: opts.entry, operation: opts.operation, input, ids: opts.ids ? list(opts.ids) : undefined, scenario: opts.scenario, dry });
   console.log(JSON.stringify(d));
   return d.ok ? 0 : 3;
 }
 
-/** Append one ledger record. Fields are key=value; a value that parses as JSON is taken as such, and a.b=value nests. */
-async function ledger(argv) {
-  const opts = parseMergeArgs(argv), [type, ...pairs] = opts._;
-  if (!opts.run) throw new Error('--run is required: the run directory');
+/**
+ * The fields of a ledger record from key=value pairs; a.b=value nests. A value that parses as JSON is taken as such,
+ * except an identifier (`id`, `callId`) and an integer beyond what a JSON number holds exactly: those stay text, so a
+ * 19-digit record ID is not rounded.
+ */
+export function parseLedgerFields(pairs) {
   const fields = {};
   for (const p of pairs) {
     const i = p.indexOf('=');
     if (i < 1) throw new Error(`${p}: write a field as key=value`);
-    let value = p.slice(i + 1);
-    try { value = JSON.parse(value); } catch { /* a plain string */ }
-    const keys = p.slice(0, i).split('.');
-    keys.slice(0, -1).reduce((o, k) => (o[k] ??= {}), fields)[keys[keys.length - 1]] = value;
+    const keys = p.slice(0, i).split('.'), raw = p.slice(i + 1), last = keys[keys.length - 1];
+    let value = raw;
+    if (last !== 'id' && last !== 'callId') {
+      try { value = JSON.parse(raw); } catch { /* a plain string */ }
+      if (typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/.test(raw.trim())) value = raw;
+    }
+    keys.slice(0, -1).reduce((o, k) => (o[k] ??= {}), fields)[last] = value;
   }
+  return fields;
+}
+
+/** Append one ledger record. */
+async function ledger(argv) {
+  const opts = parseMergeArgs(argv), [type, ...pairs] = opts._;
+  if (!opts.run) throw new Error('--run is required: the run directory');
+  const fields = parseLedgerFields(pairs);
   const rec = (await boundaryOf(opts)).record(type, fields);
   console.log(`ledger record ${rec.seq}: ${type}`);
   return 0;

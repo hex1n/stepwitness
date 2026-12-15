@@ -98,7 +98,7 @@ Output, exactly one of:
 |---|---|---|
 | `ok` | `data`, `raw` | The system answered with success. `data` is projected to the comparison shape. |
 | `error` | `code` (string or number), `raw`, optional `message` | The system answered with a business rejection. |
-| `unavailable` | `reason`, optional `raw` | The system could not be observed: connection failure, a non-business response, failed sign-in. |
+| `unavailable` | `reason`, optional `raw`, optional `sent` | The system could not be observed: connection failure, a non-business response, failed sign-in. Give `"sent": false` only when the client shows that the request never left, such as a connection that was never made. |
 
 - `raw` is the response as received, before projection. Truncate a large one and set
   `"truncated": true` inside it. It exists because the projection lives in the
@@ -338,7 +338,7 @@ The result of an attempt goes on the ledger:
 |---|---|
 | Returned a business result | `answered`, with `rejected` for a business error. |
 | Timed out, exited with an error, or returned unusable output | `unknown`. The boundary refuses the next attempt of that operation until a read-back is on the ledger. |
-| The adapter never started | `not-sent`. The attempt does not count against the cap. |
+| The adapter never started, or it answered `unavailable` with `"sent": false` | `not-sent`. The attempt does not count against the cap. |
 
 A guards module has one default export, an object. Each key is
 `"<adapter> <operation>"`. Each value is a function `(input, { created, ids })`.

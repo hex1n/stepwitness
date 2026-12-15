@@ -229,7 +229,7 @@ node scripts/results/cli.mjs effects --run DIR [--out FILE]
 node scripts/results/cli.mjs scope --run DIR --basis approval|rule|local --operations ID,ID...
                  [--request FILE --reply FILE] [--plan RECEIPT.json] [--guards FILE.mjs]
 node scripts/results/cli.mjs admit --run DIR --target ENV --entry NAME --operation NAME
-                 [--input FILE] [--ids ID,ID...] [--scenario ID] [--guards FILE.mjs]
+                 [--input FILE] [--ids ID,ID...] [--scenario ID] [--guards FILE.mjs] [--dry]
 node scripts/results/cli.mjs ledger --run DIR TYPE key=value...
 ```
 
@@ -301,6 +301,9 @@ none, then sends no write under that version.
 `admit` decides one call. The interface runner calls it for every call when it has
 `--boundary`. The command is for a driver that is not this runner. It prints one
 JSON line. Exit code 0 means "send", and 3 means "do not send".
+
+An admitted call has its attempt on the ledger. Send it, and record its result.
+`--dry` decides and records nothing.
 
 A call traced `read-only` is admitted, and nothing is recorded. A state-changing
 call is admitted when all of these hold:

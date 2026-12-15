@@ -85,7 +85,7 @@ function decodeOutput(stdout) {
   const bad = checkOutput(out);
   if (bad) return tooling(`adapter output invalid: ${bad}`);
   const base = { stdout: out, exitCode: 0 };
-  if (out.outcome === 'unavailable') return { ...base, usable: false, category: 'environment', reason: out.reason ?? 'target unavailable' };
+  if (out.outcome === 'unavailable') return { ...base, usable: false, category: 'environment', reason: out.reason ?? 'target unavailable', ...(out.sent === false && { sent: false }) };
   return { ...base, usable: true, outcome: out.outcome, code: out.code, message: out.message, data: out.data };
 }
 
@@ -563,7 +563,8 @@ export function openRun(options) {
       if (pass?.callId) {
         obs.callId = pass.callId;
         // A business result settles the attempt. Anything else leaves it unknown: a timeout does not show that nothing happened.
-        const neverStarted = !obs.usable && /^adapter did not start/.test(obs.reason ?? '');
+        // So does an adapter that never started, or one that states the request was not sent (`sent: false`).
+        const neverStarted = !obs.usable && (/^adapter did not start/.test(obs.reason ?? '') || obs.sent === false);
         o.boundary.settle(pass.callId, obs.usable ? { outcome: 'answered', rejected: obs.outcome === 'error' } : { outcome: neverStarted ? 'not-sent' : 'unknown', detail: obs.reason });
       }
       return obs;

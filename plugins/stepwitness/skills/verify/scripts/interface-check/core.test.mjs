@@ -1093,3 +1093,16 @@ test('cli: --boundary sends a case table through the send point with the project
   assert.match(r.stdout, /BLOCKED    W-2 .*the project's guard refused the input: the name is not this run's/);
   assert.deepEqual(fs.readFileSync(path.join(root, 'seen.log'), 'utf8').trim().split('\n'), ['read', 'save']);
 });
+
+test('run: an adapter that answers unavailable with sent false leaves its attempt not sent; without it the outcome stays unknown', async () => {
+  for (const [out, outcome, next] of [
+    [{ outcome: 'unavailable', reason: 'dial tcp: i/o timeout (requestState=not-sent)', sent: false }, 'not-sent', true],
+    [{ outcome: 'unavailable', reason: 'read timeout after the request went out' }, 'unknown', false],
+  ]) {
+    const dir = boundaryRun();
+    const run = openRun({ outDir: path.join(dir, 'interface'), adapters: { app: { fn: async () => out } }, target: 'local', allowWrites: true, log: quiet, boundary: openBoundary(dir) });
+    const e = await run.scenario({ id: 'W-1', title: 'save', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', {}); });
+    assert.deepEqual([e.status, e.category, ledgerOf(dir).slice(-1)[0]], ['blocked', 'environment', ['result', 'C-1', outcome]]);
+    assert.equal(openBoundary(dir).admit({ target: 'local', entry: 'app', operation: 'save', dry: true }).ok, next);
+  }
+});

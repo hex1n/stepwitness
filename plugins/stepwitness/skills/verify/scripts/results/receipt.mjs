@@ -23,10 +23,18 @@ export function pinFile(file, baseDir, extra = {}) {
   return { ...extra, path: path.relative(baseDir, path.resolve(file)).split(path.sep).join('/'), sha256: sha256File(file) };
 }
 
-/** The delivered run directory that holds `target`, or null: the nearest directory at or above it whose delivery/summary.json records a final close. */
+/** How a run directory was delivered: 'final' by `results close --final`, 'earlier' by the earlier experimental close (close/contract-status.json), or null. */
+export function deliveredBy(dir) {
+  const mode = (file) => { try { return JSON.parse(fs.readFileSync(path.join(dir, ...file), 'utf8')).mode; } catch { return null; } };
+  if (mode(['delivery', 'summary.json']) === 'final') return 'final';
+  if (mode(['close', 'contract-status.json']) === 'final') return 'earlier';
+  return null;
+}
+
+/** The delivered run directory that holds `target`, or null: the nearest directory at or above it that a final close sealed. */
 export function sealedRun(target) {
   for (let dir = path.resolve(target); ; dir = path.dirname(dir)) {
-    try { if (JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8')).mode === 'final') return dir; } catch { /* no delivery here */ }
+    if (deliveredBy(dir)) return dir;
     if (path.dirname(dir) === dir) return null;
   }
 }

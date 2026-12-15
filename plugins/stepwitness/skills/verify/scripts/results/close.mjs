@@ -9,7 +9,7 @@ import { recheckResults } from '../interface-check/recheck.mjs';
 import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { writeFacts } from './boundary.mjs';
 import { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
-import { checkReceipt, checkRunId, sha256File, toolIdentity } from './receipt.mjs';
+import { checkReceipt, checkRunId, deliveredBy, sha256File, toolIdentity } from './receipt.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
@@ -190,15 +190,20 @@ const HARNESS_FILE = path.join('harness', 'HARNESS.md');
 const VERIFIED = /\bverified\s+\d{4}-\d{2}-\d{2}\b/;
 
 /** The entries that answered a call in this run: one per target and adapter of each results file. A file of an earlier tool version names no adapter. */
+/** The (target, adapter) pairs that answered in a results file; a call that names its own target counts there. */
+function entriesOf(results) {
+  // A record that only counts coverage is no call of an entry.
+  const reached = (results.scenarios ?? []).filter((s) => s.triggered && !s.coverageOnly);
+  if (!reached.length) return [];
+  const target = results.run?.target ?? null;
+  const pairs = reached.flatMap((s) => (s.called ?? []).map((c) => [c.target ?? target, c.adapter]));
+  return [...new Map((pairs.length ? pairs : [[target, null]]).map((p) => [JSON.stringify(p), p])).values()];
+}
+
 function usedEntries(runs) {
   const byKey = new Map();
   for (const r of runs) {
-    // A record that only counts coverage is no call of an entry.
-    const reached = (r.results.scenarios ?? []).filter((s) => s.triggered && !s.coverageOnly);
-    if (!reached.length) continue;
-    const target = r.results.run?.target ?? null;
-    const adapters = [...new Set(reached.flatMap((s) => (s.called ?? []).map((c) => c.adapter)))];
-    for (const adapter of adapters.length ? adapters : [null]) {
+    for (const [target, adapter] of entriesOf(r.results)) {
       const key = JSON.stringify([target, adapter]);
       const e = byKey.get(key) ?? { target, adapter, files: [] };
       e.files.push(r.rel);
@@ -239,9 +244,7 @@ function harnessClaims(file, workspace) {
     for (const f of new Set(found)) {
       const results = resultsOfRecord(f, runsDir);
       if (!results) continue;
-      const reached = (results.scenarios ?? []).filter((s) => s.triggered);
-      const adapters = [...new Set(reached.flatMap((s) => (s.called ?? []).map((c) => c.adapter)))];
-      if (reached.length) for (const adapter of adapters.length ? adapters : [null]) proven.push({ target: results.run?.target ?? null, adapter, line: i + 1 });
+      for (const [target, adapter] of entriesOf(results)) proven.push({ target, adapter, line: i + 1 });
     }
   });
   return { proven, dead };
@@ -416,7 +419,7 @@ function reconcile({ dir, outDir, request, outside }) {
 
   // Each target the run file names has results behind it, and each results file ran on a target the run file names.
   const named = (run?.targets ?? []).map((t) => t.environment);
-  const ranOn = [...new Set(runs.map((r) => r.results.run?.target).filter(isText))];
+  const ranOn = [...new Set(runs.flatMap((r) => [r.results.run?.target, ...entriesOf(r.results).map(([t]) => t)]).filter(isText))];
   if (run && ranOn.length) {
     for (const t of run.targets.filter((t) => !ranOn.includes(t.environment))) add('judgment', 'targets', `run.json names ${t.environment} via ${t.entry}; no results file ran on it: the report states what was done there and on what evidence`);
     const unnamed = ranOn.filter((t) => !named.includes(t));
@@ -476,6 +479,16 @@ function reconcile({ dir, outDir, request, outside }) {
     let then = null;
     try { then = JSON.parse(fs.readFileSync(path.join(priorOut, 'summary.json'), 'utf8')); } catch { /* no delivery there */ }
     if (fold(priorDir) === fold(dir)) add('gap', 'prior', 'prior.run is this run directory: the work after a delivered report goes into a new directory');
+    else if (then?.mode !== 'final' && deliveredBy(priorDir) === 'earlier') {
+      // Delivered by the earlier experimental close: its delivered event pins the report, and nothing else.
+      let delivered = null;
+      try { delivered = fs.readFileSync(path.join(priorDir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)).reverse().find((e) => e.type === 'delivered'); } catch { /* no event file */ }
+      const report = delivered?.report && path.join(priorDir, delivered.report.path);
+      if (!report || !fs.existsSync(report)) add('gap', 'prior', `prior.run ${p.run} was closed by an earlier version, and its delivered report is not on record`);
+      else if (sha256File(report) !== delivered.report.sha256) add('gap', 'prior', `the report of the prior run ${p.run} differs from what was delivered`, [delivered.report.path]);
+      else add('judgment', 'prior', `continues ${p.run} (${p.intent}), delivered by an earlier version: only its report is pinned (unchanged); its other files and its data obligations are not readable by this tool, so the report states what the prior run left and how this run carries it`);
+      priorFacts = { run: p.run, intent: p.intent, judgedAgain: 0, standing: 0, earlier: true };
+    }
     else if (then?.mode !== 'final') add('gap', 'prior', `prior.run ${p.run} is not a delivered run: it has no final close`);
     else {
       const priorFiles = walk(priorDir, (f) => f === priorOut), now = new Map(pin(priorDir, priorFiles).map((f) => [f.path, f.sha256]));

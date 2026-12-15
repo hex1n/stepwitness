@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +13,7 @@ import { runCheck } from '../capture-check/core.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { pinPlan } from '../plan-check/pin.mjs';
 import { parseCloseArgs } from './cli.mjs';
+import { parseLedgerFields } from './cli.mjs';
 import { PROPERTIES, createScope, effectsProblems, effectsText, openBoundary, readLedger, writeFacts } from './boundary.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1425,4 +1427,52 @@ test('close: a local build keeps three facts apart, and a store it shares with o
   // A target with no build is no local build: the topic does not appear.
   runFile(w);
   assert.deepEqual(items(close(w), 'build'), []);
+});
+
+test('close: a run delivered by the earlier experimental close is sealed and can be a prior run; only its report is pinned', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK, two: OK });
+  // What the earlier close left: a final contract status and a delivered event that pins the report.
+  const reportFile = report(w, '# Report\n\nBoth hold.\n');
+  fs.mkdirSync(path.join(w.run, 'close'));
+  write(w.run, path.join('close', 'contract-status.json'), { format: 'contract-status/1', mode: 'final' });
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(reportFile)).digest('hex');
+  fs.writeFileSync(path.join(w.run, 'events.jsonl'), JSON.stringify({ seq: 1, type: 'delivered', report: { path: 'report.md', sha256: sha } }) + '\n');
+  assert.throws(() => openRun({ outDir: path.join(w.run, 'interface-2'), log: () => {}, adapters: {} }), /is a delivered run and is sealed/);
+  const next = nextOf(w, { run: '../20261214-0100', intent: 'remaining' });
+  let r = close(next);
+  assert.deepEqual([items(r, 'prior', 'gap'), items(r, 'prior', 'judgment').map((i) => i.detail)], [[],
+    ['continues ../20261214-0100 (remaining), delivered by an earlier version: only its report is pinned (unchanged); its other files and its data obligations are not readable by this tool, so the report states what the prior run left and how this run carries it']]);
+  assert.equal(r.summary.prior.earlier, true);
+  fs.appendFileSync(reportFile, 'Edited later.\n');
+  r = close(next);
+  assert.deepEqual(items(r, 'prior', 'gap').map((i) => [i.detail, i.ids]), [['the report of the prior run ../20261214-0100 differs from what was delivered', ['report.md']]]);
+  fs.rmSync(path.join(w.run, 'events.jsonl'));
+  assert.match(items(close(next), 'prior', 'gap')[0].detail, /was closed by an earlier version, and its delivered report is not on record/);
+});
+
+test('ledger fields: a long record ID stays exact text; counts and nested values are parsed', () => {
+  assert.deepEqual(parseLedgerFields(['id=1000000004326480010', 'callId=C-5', 'found=0', 'effect.landing=cache', 'effect.shared=true', 'ids=[1,2]', 'note=plain text', 'big=12345678901234567890']),
+    { id: '1000000004326480010', callId: 'C-5', found: 0, effect: { landing: 'cache', shared: true }, ids: [1, 2], note: 'plain text', big: '12345678901234567890' });
+  assert.equal(parseLedgerFields(['id=42']).id, '42');
+  assert.throws(() => parseLedgerFields(['=x']), /write a field as key=value/);
+});
+
+test('close: a call that names its own target counts on that target, for the targets and for the harness entries', async () => {
+  const w = workspace();
+  runFile(w, { targets: [{ environment: 'svc', entry: 'rpc', shared: false }, { environment: 'db', entry: 'select', shared: false }] });
+  const run = openRun({ outDir: path.join(w.run, 'interface'), log: () => {}, runId: RUN, target: 'svc', targets: { store: 'db' },
+    inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { app: { fn: async () => OK }, store: { fn: async () => OK } } });
+  await run.scenario({ id: 'ONE', title: 'one', kind: 'read', covers: ['OP1', 'OP2'] }, async (s) => {
+    await s.call('store', 'count', {});
+    s.check('n', await s.call('app', 'one', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } });
+  });
+  run.finish(loadInventory(w.inv));
+  // The run target alone backs the app; the store answered on db.
+  cite(w, `Drive through the app adapter. verified 2026-12-15 ([results](../runs/${RUN}/interface/results.json))`);
+  const r = close(w);
+  assert.deepEqual(items(r, 'targets'), []);
+  assert.deepEqual(items(r, 'harness', 'verified').map((i) => i.detail.split(':')[0]).sort(), ['db via adapter store', 'svc via adapter app']);
+  assert.deepEqual(r.summary.entries.map((e) => [e.target, e.adapter]).sort(), [['db', 'store'], ['svc', 'app']]);
 });
