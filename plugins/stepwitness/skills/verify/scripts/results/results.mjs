@@ -1,6 +1,8 @@
 // The scenario-results/1 format every layer writes: status counts, inventory coverage, summary lines, merge.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildReceipt, pinFile, toolIdentity } from './receipt.mjs';
 
 export const FORMAT = 'scenario-results/1';
 export const STATUSES = ['passed', 'failed', 'blocked', 'unverified', 'skipped'];
@@ -141,14 +143,61 @@ export function mergeFiles({ paths, inventory, out, log = console.log }) {
  * `coverageOnly`: status counts leave it out, and verdicts come from other results files. With an
  * inventory, every ID must be one of its items.
  */
-export function reachedResults({ ids, inventory, id, layer = 'page', evidence, itemsFile = null, now = new Date().toISOString() }) {
-  const covers = [...new Set(ids)];
-  if (!covers.length) throw new Error('reached needs at least one inventory item ID');
+export const ACTIONS_FORMAT = 'control-actions/1';
+const emptyValue = (v) => v === null || v === '' || (Array.isArray(v) && !v.length) || (v !== null && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+
+/**
+ * Read a control-actions/1 file: a header line, then one JSON record per line. A record is an action of the driver on
+ * a control, `{ control, action, value?, evidence }`, or a control that was left alone, `{ control, skipped: reason }`.
+ * An action counts when it names what was done, carries no empty value, and its evidence (a page snapshot, a
+ * screenshot, or a capture file with `:line`) exists; paths are relative to the actions file.
+ * Returns { operated: [ids], rejected: [{ id, why }], skipped: [{ id, reason }] }; a control with one counted action is
+ * operated, whatever its other records say.
+ */
+export function readActions(file) {
+  const dir = path.dirname(path.resolve(file));
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((l, i) => [l.trim(), i + 1]).filter(([l]) => l);
+  const parse = ([l, n]) => { try { return JSON.parse(l); } catch { throw new Error(`${file}:${n}: not one JSON value`); } };
+  if (!lines.length || parse(lines[0])?.format !== ACTIONS_FORMAT) throw new Error(`${file}: the first line must be the header {"format":"${ACTIONS_FORMAT}"}`);
+  const operated = new Set(), why = new Map(), skipped = new Map();
+  for (const entry of lines.slice(1)) {
+    const r = parse(entry), where = `${file}:${entry[1]}`;
+    if (typeof r?.control !== 'string' || !r.control) throw new Error(`${where}: a record names its control`);
+    if ('skipped' in r) {
+      if (typeof r.skipped !== 'string' || !r.skipped.trim()) throw new Error(`${where}: skipped gives the reason`);
+      skipped.set(r.control, r.skipped);
+      continue;
+    }
+    const target = typeof r.evidence === 'string' ? r.evidence.replace(/[:#]\d+(-\d+)?$/, '') : '';
+    const bad = typeof r.action !== 'string' || !r.action.trim() ? 'the record names no action'
+      : 'value' in r && emptyValue(r.value) ? 'the action set an empty value'
+      : !target ? 'the record cites no evidence'
+      : !fs.existsSync(path.resolve(dir, target)) ? `the evidence ${r.evidence} does not exist` : null;
+    if (bad) { if (!why.has(r.control)) why.set(r.control, bad); } else operated.add(r.control);
+  }
+  return {
+    operated: [...operated],
+    rejected: [...why].filter(([id]) => !operated.has(id)).map(([id, w]) => ({ id, why: w })),
+    skipped: [...skipped].filter(([id]) => !operated.has(id)).map(([id, reason]) => ({ id, reason })),
+  };
+}
+
+/**
+ * One coverage-only record for the items an exploration reached. `ids` come from a plain list; `actions` is the outcome
+ * of readActions. With an inventory, a control counts only by an action record: a control that the list alone names is
+ * left out of `covers` and kept in `run.controls.listedOnly`.
+ */
+export function reachedResults({ ids = [], actions = null, inventory, id, layer = 'page', evidence, itemsFile = null, actionsFile = null, now = new Date().toISOString() }) {
+  const listed = [...new Set(ids)], done = actions?.operated ?? [];
+  const kindOf = new Map((inventory?.items ?? []).map((i) => [i.id, i.kind]));
   if (inventory) {
-    const known = new Set(inventory.items.map((i) => i.id));
-    const unknown = covers.filter((c) => !known.has(c));
+    const named = [...listed, ...done, ...(actions?.rejected ?? []).map((x) => x.id), ...(actions?.skipped ?? []).map((x) => x.id)];
+    const unknown = [...new Set(named.filter((c) => !kindOf.has(c)))];
     if (unknown.length) throw new Error(`reached: not in the inventory: ${unknown.join(', ')}`);
   }
+  const listedOnly = listed.filter((c) => kindOf.get(c) === 'control' && !done.includes(c));
+  const covers = [...new Set([...listed.filter((c) => !listedOnly.includes(c)), ...done])];
+  if (!covers.length && !listedOnly.length && !actions) throw new Error('reached needs at least one inventory item ID');
   const scenario = {
     id: id ?? `REACHED/${layer}`, title: 'Inventory items the exploration reached', layer, kind: 'read',
     status: 'unverified', reason: 'coverage only: no expectation was checked; verdicts come from other results files',
@@ -156,7 +205,12 @@ export function reachedResults({ ids, inventory, id, layer = 'page', evidence, i
   };
   return {
     format: FORMAT,
-    run: { startedAt: now, finishedAt: now, target: null, selection: 'inventory items the exploration reached', allowWrites: false, declaredCovers: covers, tool: 'results reached', items: itemsFile },
+    run: {
+      startedAt: now, finishedAt: now, target: null, selection: 'inventory items the exploration reached', allowWrites: false, declaredCovers: covers, tool: 'results reached', items: itemsFile,
+      ...(actionsFile && { actions: actionsFile }),
+      ...((actions || listedOnly.length) && { controls: { operated: done, listedOnly, rejected: actions?.rejected ?? [], skipped: actions?.skipped ?? [] } }),
+      ...(inventory && { inventoryItems: inventory.items.length }),
+    },
     counts: countStatuses([scenario]),
     coverage: coverage([scenario], inventory, covers),
     scenarios: [scenario],
@@ -164,12 +218,20 @@ export function reachedResults({ ids, inventory, id, layer = 'page', evidence, i
 }
 
 /** Read reached IDs from a text file (one per line; blank lines and `#` lines skipped), write the record, return 0. */
-export function writeReached({ items, inventory, out, id, layer, evidence, log = console.log }) {
-  if (!items) throw new Error('reached needs --items FILE');
+export function writeReached({ items, actions, inventory, out, id, layer, evidence, runId, log = console.log }) {
+  if (!items && !actions) throw new Error('reached needs --items FILE or --actions FILE');
   if (!out) throw new Error('reached needs --out FILE');
-  const ids = fs.readFileSync(items, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  const results = reachedResults({ ids, inventory: inventory ? loadInventory(inventory) : undefined, id, layer, evidence, itemsFile: items });
+  const ids = items ? fs.readFileSync(items, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : [];
+  const results = reachedResults({ ids, actions: actions ? readActions(actions) : null, inventory: inventory ? loadInventory(inventory) : undefined, id, layer, evidence, itemsFile: items ?? null, actionsFile: actions ?? null });
+  // With a run ID the file carries a receipt: the list, the action records and the inventory that were read, by hash.
+  if (runId !== undefined) {
+    const dir = path.dirname(path.resolve(out));
+    results.receipt = buildReceipt({ tool: toolIdentity('results reached', fileURLToPath(import.meta.url)), runId,
+      inputs: [...(items ? [pinFile(items, dir, { role: 'items' })] : []), ...(actions ? [pinFile(actions, dir, { role: 'actions' })] : []), ...(inventory ? [pinFile(inventory, dir, { role: 'inventory' })] : [])] });
+  }
   fs.writeFileSync(out, JSON.stringify(results, null, 1) + '\n');
   for (const line of summaryLines(results)) log(line);
+  const c = results.run.controls;
+  if (c) log(`controls: ${c.operated.length} operated by an action record, ${c.listedOnly.length} only listed and not counted, ${c.rejected.length} with an action that does not count, ${c.skipped.length} left alone with a reason`);
   return 0;
 }

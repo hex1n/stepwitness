@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { holds, seeded } from '../testing/random.mjs';
-import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, summaryLines, writeReached, FORMAT } from './results.mjs';
+import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, readActions, summaryLines, writeReached, FORMAT } from './results.mjs';
 import { openRun } from '../interface-check/core.mjs';
+import { runCheck } from '../capture-check/core.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { pinPlan } from '../plan-check/pin.mjs';
 import { parseCloseArgs } from './cli.mjs';
@@ -117,8 +118,9 @@ test('cli: merge exit codes and usage', () => {
   assert.equal(cli('merge', '--out').status, 2);
 });
 
-test('reachedResults makes one triggered unverified record that covers each reached ID once', () => {
-  const r = reachedResults({ ids: ['C1', 'OP1', 'C1'], inventory: INVENTORY, now: 'T' });
+test('reachedResults makes one triggered unverified record that covers each reached ID once; a control counts by an action record, not by the list', () => {
+  const acted = { operated: ['C1'], rejected: [], skipped: [] };
+  const r = reachedResults({ ids: ['C1', 'OP1', 'C1'], actions: acted, inventory: INVENTORY, now: 'T' });
   assert.equal(r.format, FORMAT);
   assert.equal(r.scenarios.length, 1);
   const [s] = r.scenarios;
@@ -126,9 +128,44 @@ test('reachedResults makes one triggered unverified record that covers each reac
   assert.deepEqual(s.covers, ['C1', 'OP1']);
   assert.deepEqual(r.run.declaredCovers, ['C1', 'OP1']);
   assert.deepEqual(r.coverage.control, { tested: 1, total: 1, untested: [] });
+  assert.deepEqual([r.run.controls.operated, r.run.controls.listedOnly, r.run.inventoryItems], [['C1'], [], INVENTORY.items.length]);
   assert.equal(s.coverageOnly, true);
   assert.deepEqual([r.counts.unverified, r.counts.selected], [0, 0]);
+  // The list alone names the control: it is kept apart and not counted.
+  const listed = reachedResults({ ids: ['C1', 'OP1'], inventory: INVENTORY, now: 'T' });
+  assert.deepEqual([listed.scenarios[0].covers, listed.run.controls.listedOnly, listed.coverage.control], [['OP1'], ['C1'], { tested: 0, total: 1, untested: ['C1'] }]);
+  // Without an inventory the kind of an ID is not known, and the list is taken as it is.
+  assert.deepEqual(reachedResults({ ids: ['C1', 'OP1'], now: 'T' }).scenarios[0].covers, ['C1', 'OP1']);
   assert.equal(reachedResults({ ids: ['X'], id: 'EXP-1', layer: 'interface', evidence: 'explore/findings.md' }).scenarios[0].evidence, 'explore/findings.md');
+});
+
+test('readActions counts a control by an action with a value and evidence that exists; an empty value, missing evidence and a skip with its reason are kept apart', () => {
+  const dir = tmp(), file = path.join(dir, 'actions.jsonl');
+  fs.writeFileSync(path.join(dir, 'snap1.yml'), 'snapshot');
+  fs.writeFileSync(path.join(dir, 'capture.jsonl'), '{}\n{}\n');
+  const lines = (...records) => fs.writeFileSync(file, [{ format: 'control-actions/1' }, ...records].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  lines(
+    { control: 'C1', action: 'fill', value: 'fund A', evidence: 'capture.jsonl:2' },
+    { control: 'C2', action: 'fill', value: '', evidence: 'snap1.yml' },
+    { control: 'C3', action: 'click', evidence: 'gone.png' },
+    { control: 'C4', action: 'click' },
+    { control: 'C5', action: ' ', evidence: 'snap1.yml' },
+    { control: 'C6', skipped: 'would delete a record this run does not own' },
+    { control: 'C7', action: 'click', evidence: 'snap1.yml' },
+    { control: 'C7', action: 'fill', value: [], evidence: 'snap1.yml' },
+    { control: 'C8', skipped: 'not shown' },
+    { control: 'C8', action: 'select', value: 2, evidence: 'snap1.yml#3' },
+  );
+  const a = readActions(file);
+  assert.deepEqual(a.operated, ['C1', 'C7', 'C8']);
+  assert.deepEqual(a.rejected, [{ id: 'C2', why: 'the action set an empty value' }, { id: 'C3', why: 'the evidence gone.png does not exist' }, { id: 'C4', why: 'the record cites no evidence' }, { id: 'C5', why: 'the record names no action' }]);
+  assert.deepEqual(a.skipped, [{ id: 'C6', reason: 'would delete a record this run does not own' }]);
+  fs.writeFileSync(file, '{"control":"C1","action":"click","evidence":"snap1.yml"}\n');
+  assert.throws(() => readActions(file), /first line must be the header/);
+  lines({ action: 'click' });
+  assert.throws(() => readActions(file), /actions\.jsonl:2: a record names its control/);
+  lines({ control: 'C1', skipped: '' });
+  assert.throws(() => readActions(file), /skipped gives the reason/);
 });
 
 test('reachedResults rejects an empty list and, with an inventory, an unknown ID', () => {
@@ -136,13 +173,21 @@ test('reachedResults rejects an empty list and, with an inventory, an unknown ID
   assert.throws(() => reachedResults({ ids: ['C1', 'C9'], inventory: INVENTORY }), /not in the inventory: C9/);
 });
 
-test('writeReached reads an items file, and the merge counts the reached controls as tested', () => {
+test('writeReached reads an items file and the action records, and the merge counts the operated controls as tested', () => {
   const dir = tmp();
   const items = path.join(dir, 'reached.txt');
   fs.writeFileSync(items, '# explorer reached\r\nC1\r\n\r\nOP2\n');
   const out = path.join(dir, 'reached.json');
-  assert.equal(writeReached({ items, inventory: write(dir, 'inv.json', INVENTORY), out, log: () => {} }), 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).scenarios[0].covers, ['C1', 'OP2']);
+  const said = [];
+  assert.equal(writeReached({ items, inventory: write(dir, 'inv.json', INVENTORY), out, log: (l) => said.push(l) }), 0);
+  assert.deepEqual([JSON.parse(fs.readFileSync(out, 'utf8')).scenarios[0].covers, said.at(-1)], [['OP2'], 'controls: 0 operated by an action record, 1 only listed and not counted, 0 with an action that does not count, 0 left alone with a reason']);
+  const actions = path.join(dir, 'actions.jsonl');
+  fs.writeFileSync(path.join(dir, 'snap.yml'), 'snapshot');
+  fs.writeFileSync(actions, '{"format":"control-actions/1"}\n{"control":"C1","action":"fill","value":"x","evidence":"snap.yml"}\n');
+  assert.equal(writeReached({ items, actions, inventory: path.join(dir, 'inv.json'), out, runId: 'feat/20261215-0100', log: () => {} }), 0);
+  const written = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.deepEqual([written.scenarios[0].covers, written.receipt.runId, written.receipt.inputs.map((i) => i.role)], [['C1', 'OP2'], 'feat/20261215-0100', ['items', 'actions', 'inventory']]);
+  assert.throws(() => writeReached({ out, log: () => {} }), /reached needs --items FILE or --actions FILE/);
   const cap = write(dir, 'cap.json', results([sc('CAP/one', 'page', 'passed', ['OP1'])], ['OP1']));
   const merged = path.join(dir, 'merged.json');
   const lines = [];
@@ -667,4 +712,115 @@ test('close: passes are counted by the kind of expectation behind them, and a de
   assert.deepEqual([d.exitCode, d.summary.passedBySource], [0, { specified: 2, derived: 1 }]);
   assert.match(d.summary.items.find((i) => i.kind === 'judgment' && i.topic === 'verdicts').detail, /1 scenario\(s\) passed on a derived expectation: the report names what each value was derived from/);
   assert.match(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8'), /^- Passed, by expectation source: specified 2, derived 1$/m);
+});
+
+// ---------- close: the page layer ----------
+
+const PAGE_ITEMS = [{ id: 'op:list', kind: 'operation', name: 'list' }, { id: 'C1', kind: 'control', name: 'fund filter' }, { id: 'C2', kind: 'control', name: 'delete button' }];
+const minutesAgo = (n) => new Date(Date.UTC(2026, 11, 15, 1, 0, 0) - n * 60000).toISOString();
+/**
+ * A page run in a fresh workspace: a capture of one read judged by capture-check, the controls counted by `reached`
+ * from `actions` (records) and `items` (a plain list), and a run file with an exploration of `minutes` out of 40.
+ */
+function pageRun({ actions = [{ control: 'C1', action: 'fill', value: 'fund A', evidence: 'snap.yml' }, { control: 'C2', skipped: 'it deletes a record this run does not own' }], items, minutes = 35, exploration, requests = [{ op: 'list', params: { page: 0 }, outcome: 'ok' }] } = {}) {
+  const w = workspace(PAGE_ITEMS);
+  const file = (name, text) => { const f = path.join(w.run, name); fs.writeFileSync(f, text); return f; };
+  const capture = file('capture.jsonl', [{ format: 'request-capture/1' }, ...requests.map((r, i) => ({ ts: '2026-12-15T00:30:00Z', ref: { file: 'net.jsonl', line: i + 1 }, ...r }))].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const rules = write(w.scen, 'rules.json', { format: 'request-rules/1', source: 'specified', basis: 'contract', operations: { list: { fields: { page: { type: 'integer' } } }, ...(requests.some((r) => r.op === 'save') && { save: { kind: 'write', fields: {} } }) } });
+  file('snap.yml', 'snapshot');
+  file('anomalies.md', '# Anomalies\n');
+  w.check = () => runCheck({ capture: [capture], rules, inventory: w.inv, out: path.join(w.run, 'capcheck'), target: 'local stub', runId: RUN, log: () => {} });
+  w.reach = (acts = actions, list = items) => writeReached({
+    actions: acts ? file('actions.jsonl', [{ format: 'control-actions/1' }, ...acts].map((r) => JSON.stringify(r)).join('\n') + '\n') : undefined,
+    items: list ? file('reached.txt', list.join('\n') + '\n') : undefined,
+    inventory: w.inv, out: path.join(w.run, 'reached-results.json'), runId: RUN, log: () => {} });
+  w.check();
+  w.reach();
+  cite(w, `Drive the page. verified 2026-12-15 ([results](../runs/${RUN}/capcheck/results.json))`);
+  w.file = (over = {}) => runFile(w, { scope: { layers: ['page'], inventory: slashes(path.relative(w.run, w.inv)) },
+    exploration: exploration === null ? undefined : { startedAt: minutesAgo(minutes), endedAt: minutesAgo(0), timeboxMinutes: 40, record: 'anomalies.md', ...exploration }, ...over });
+  w.file();
+  return w;
+}
+const pageItems = (r, kind) => r.summary.items.filter((i) => i.topic === 'page' && (!kind || i.kind === kind));
+
+test('close: a page run counts a control by the record of an action on it; one left alone has its reason, and the exploration and the requests are on record', () => {
+  const w = pageRun();
+  const r = close(w);
+  assert.deepEqual([r.exitCode, topics(r), r.summary.completeness], [0, [], 'verified-with-unfinished']);
+  assert.deepEqual(pageItems(r).map((i) => [i.kind, i.detail]), [
+    ['verified', '2 control(s): 1 operated by an action record with evidence, 1 left alone with a reason'],
+    ['verified', 'requests of the target: 1 reached the backend, 0 stopped by the write gate (they show what the page sends, not what the backend does); 0 of a reference'],
+    ['verified', 'exploration: 35 of 40 minutes; anomaly list anomalies.md'],
+  ]);
+  assert.deepEqual([r.summary.coverage.control, r.summary.unfinished], [{ tested: 1, total: 2, untested: ['C2'] }, ['control C2: not reached -- it deletes a record this run does not own']]);
+  assert.deepEqual(r.summary.perOperation.map((o) => [o.id, o.reached, o.layers]), [['op:list', true, ['page']]]);
+  assert.match(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8'), /^  - op:list: reached \(page\); cases judged 1\/1$/m);
+  // The record that only counts coverage is no entry of the harness, and the page entry needs its recipe like any other.
+  assert.deepEqual(r.summary.entries, [{ target: 'local stub', adapter: null, files: ['capcheck/results.json'] }]);
+});
+
+test('close: a control named only in a list, an action that does not count, and a control with neither action nor reason are gaps', () => {
+  const listed = pageRun({ actions: [{ control: 'C1', action: 'fill', value: 'fund A', evidence: 'snap.yml' }], items: ['C2'] });
+  assert.deepEqual(pageItems(close(listed), 'gap').map((i) => [i.detail, i.ids]), [['named as operated in a list, with no record of an action; a control counts by an action record with evidence', ['C2']]]);
+  const empty = pageRun({ actions: [{ control: 'C1', action: 'fill', value: '', evidence: 'snap.yml' }, { control: 'C2', action: 'click', evidence: 'missing.png' }] });
+  assert.deepEqual(pageItems(close(empty), 'gap').map((i) => [i.detail, i.ids]), [['an action record that does not count, and no reason on record for leaving the control so', ['C1: the action set an empty value', 'C2: the evidence missing.png does not exist']]]);
+  // The explorer is gone: the control stays not operated, and its reason goes on record.
+  empty.reach([{ control: 'C1', action: 'fill', value: '', evidence: 'snap.yml' }, { control: 'C1', skipped: 'only an empty value was set, and the session ended' }, { control: 'C2', action: 'click', evidence: 'snap.yml' }]);
+  const stated = close(empty);
+  assert.deepEqual([pageItems(stated, 'gap').length, stated.summary.unfinished], [0, ['control C1: not reached -- only an empty value was set, and the session ended']]);
+  const silent = pageRun({ actions: [{ control: 'C1', action: 'fill', value: 'fund A', evidence: 'snap.yml' }] });
+  const s = close(silent);
+  assert.deepEqual([s.exitCode, pageItems(s, 'gap').map((i) => [i.detail, i.ids])], [1, [['not operated, with no reason on record', ['C2']]]]);
+  // An inventory with no control gives the page layer no denominator.
+  const bare = workspace([{ id: 'op:list', kind: 'operation', name: 'list' }]);
+  runFile(bare, { scope: { layers: ['page'], inventory: slashes(path.relative(bare.run, bare.inv)) } });
+  assert.ok(pageItems(close(bare), 'gap').some((i) => /the inventory holds no control/.test(i.detail)));
+});
+
+test('close: an exploration that ended well before its timebox with controls left needs its reason; none on record is for the report to state', () => {
+  const early = pageRun({ minutes: 12 });
+  const e = close(early);
+  assert.deepEqual([e.exitCode, pageItems(e, 'gap').map((i) => i.detail)], [1, ['the exploration ended after 12 of 40 minutes with 1 control(s) not operated, and no reason for the early end is on record']]);
+  early.file({ exploration: { startedAt: minutesAgo(12), endedAt: minutesAgo(0), timeboxMinutes: 40, record: 'anomalies.md', endedEarly: 'the usage limit stopped the session' } });
+  assert.ok(pageItems(close(early), 'verified').some((i) => i.detail === 'exploration: 12 of 40 minutes; ended early: the usage limit stopped the session; anomaly list anomalies.md'));
+  // Every control operated: an early end leaves nothing behind.
+  const done = pageRun({ minutes: 12, actions: [{ control: 'C1', action: 'fill', value: 'x', evidence: 'snap.yml' }, { control: 'C2', action: 'click', evidence: 'snap.yml' }] });
+  assert.deepEqual([close(done).exitCode, close(done).summary.completeness], [0, 'verified-complete']);
+  const none = pageRun({ exploration: null });
+  const n = close(none);
+  assert.deepEqual([n.exitCode, pageItems(n, 'judgment').map((i) => i.detail)], [0, ['the run records no exploration: the report says why the page was not explored']]);
+  const lost = pageRun({ exploration: { record: 'gone.md' } });
+  assert.ok(pageItems(close(lost), 'gap').some((i) => i.detail === 'the anomaly list gone.md of the exploration does not exist'));
+  const bad = pageRun();
+  bad.file({ exploration: { startedAt: 'yesterday', endedAt: minutesAgo(0), timeboxMinutes: 0 } });
+  assert.deepEqual(gaps(close(bad)).filter((i) => i.topic === 'request').map((i) => i.detail.replace('run.json: ', '').split(' ')[0]), ['exploration.startedAt', 'exploration.timeboxMinutes', 'exploration.record']);
+});
+
+test('close: a capture verdict edited by hand, a hand-written capture record and two versions of the inventory are gaps; a request the gate stopped is for the report to state', () => {
+  const w = pageRun();
+  const f = path.join(w.run, 'capcheck', 'results.json'), r = JSON.parse(fs.readFileSync(f, 'utf8'));
+  r.scenarios[0].status = 'failed';
+  fs.writeFileSync(f, JSON.stringify(r));
+  const edited = close(w);
+  assert.deepEqual(gaps(edited).map((i) => [i.topic, i.ids]), [['evidence', ['verdict-mismatch CAP/list']]]);
+  // A results file in the capture's ID space that no tool wrote.
+  const hand = pageRun();
+  fs.mkdirSync(path.join(hand.run, 'manual'));
+  write(path.join(hand.run, 'manual'), 'results.json', results([sc('CAP/export', 'page', 'passed', ['op:list'])]));
+  assert.match(gaps(close(hand)).find((i) => i.topic === 'evidence').detail, /manual\/results\.json has no receipt/);
+  // The inventory grows after the judgment: the two files counted against different lists.
+  const grown = pageRun();
+  write(grown.scen, 'inventory.json', { items: [...PAGE_ITEMS, { id: 'C3', kind: 'control', name: 'added later' }] });
+  grown.reach([{ control: 'C1', action: 'fill', value: 'x', evidence: 'snap.yml' }, { control: 'C2', skipped: 'not owned' }, { control: 'C3', action: 'click', evidence: 'snap.yml' }]);
+  const g = close(grown);
+  assert.deepEqual(gaps(g).map((i) => i.topic).sort(), ['evidence', 'scope']);
+  assert.deepEqual(gaps(g).find((i) => i.topic === 'scope').ids, ['capcheck/results.json (3 items)', 'reached-results.json (4 items)']);
+  grown.check();
+  assert.deepEqual(topics(close(grown)), []);
+  // A write that the gate stopped shows the request's shape and nothing about the backend.
+  const gated = pageRun({ requests: [{ op: 'list', params: { page: 0 }, outcome: 'ok' }, { op: 'save', params: { name: 'a' }, blocked: true }] });
+  const q = close(gated);
+  assert.ok(pageItems(q, 'judgment').some((i) => /^requests of the target: 1 reached the backend, 1 stopped by the write gate/.test(i.detail)));
+  assert.deepEqual(q.summary.entries.map((x) => x.files), [['capcheck/results.json']]);
 });

@@ -9,7 +9,7 @@ capture adapter converts the project's network log into the capture format below
 | File | Role |
 |---|---|
 | `scripts/capture-check/core.mjs` | Library; its exports are the API. |
-| `scripts/capture-check/cli.mjs` | `check` entry point. |
+| `scripts/capture-check/cli.mjs` | Entry points: `check` and `recheck`. |
 
 ## Capture format (`request-capture/1`)
 
@@ -130,6 +130,11 @@ only such requests carry and no rule names gets no record. Each record has:
    `requests by side`, with one line per source when there are several. Read it
    before the verdicts: a reference page whose requests carry no mark shows there
    as target requests.
+9. `run.requests` holds `{ target, reference }`, each `{ total, reached, gated,
+   unanswered }`. A gated request shows what the page sends. It is not a call that
+   reached the backend, and its operation is not `triggered` by it.
+10. With `--inventory`, `run.inventoryItems` holds the number of items that the
+    inventory had when the check ran.
 
 Field coverage counts only requests that reached the system. For each rule path:
 `non-empty` (held a value other than `null`, `""`, `[]`, `{}` at least once),
@@ -168,11 +173,43 @@ the operation is not closed, it lists fields without a rule instead of fields
 outside the rules. It also lists inventory operations never called and a table of
 reference operations and reference requests. Neither gets an evidence file.
 
+## Receipt and recheck
+
+Give `check` the run's ID with `--run-id`, and the `environment` of the run's
+target with `--target`. The results file then carries an
+`evidence-receipt/1` receipt, as RESULTS-FORMAT.md describes. The receipt pins
+these files by hash:
+
+- each capture file (role `capture`)
+- the rules (role `rules`)
+- the inventory, when one was given (role `inventory`)
+- the evidence file of each record
+
+`recheck RESULTS.json` judges the file again from the pinned capture and rules. It
+prints one line per problem and exits 0 when there is none, 1 otherwise.
+`results close` runs the same check on each capture-check results file.
+
+| Code | Meaning |
+|---|---|
+| `no-receipt` | The file has no receipt. It ran without `--run-id`, or no tool wrote it. |
+| `run-id-mismatch` | The receipt is of another run than `--run-id` names. |
+| `input-missing`, `input-changed` | A pinned capture, rules or inventory file is gone or changed. The file is then not judged again. |
+| `evidence-missing`, `evidence-changed`, `evidence-unpinned` | An evidence file is gone or changed, or a record has none pinned. |
+| `verdict-mismatch` | The file gives another status or another reach than the capture and the rules give. |
+| `record-unknown` | The file holds a record that the capture and the rules do not give. |
+| `record-missing` | The capture and the rules give a record that the file lacks. |
+
+After the inventory or the rules change, run `check` again. First remove the
+earlier output directory from the run directory. `results close` reads every
+results file there, and an earlier file would count as a second attempt. The
+exploration does not run again for that.
+
 ## Command line
 
 ```
 node scripts/capture-check/cli.mjs check --capture FILE|DIR [--capture ...] --rules FILE [--inventory FILE] --out DIR
-                   [--target LABEL] [--layer page|interface]
+                   [--target LABEL] [--layer page|interface] [--run-id ID]
+node scripts/capture-check/cli.mjs recheck RESULTS.json [--run-id ID]
 ```
 
 A directory contributes its `*.jsonl` files, not recursively. Use a fresh `--out`

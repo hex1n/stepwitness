@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyze, analyzeOperation, checkRulesFile, isJudged, judgeOperation, loadCapture, sideCounts, sideLines, nameCheck, neverCalled, parseCapture, parsePath, renderSummary, runCheck, select, toResults, CAPTURE_FORMAT, RULES_FORMAT } from './core.mjs';
+import { analyze, analyzeOperation, checkRulesFile, isJudged, judgeOperation, loadCapture, sideCounts, sideLines, nameCheck, neverCalled, parseCapture, parsePath, renderSummary, recheckCapture, runCheck, select, toResults, CAPTURE_FORMAT, RULES_FORMAT } from './core.mjs';
 import { mergeFiles, FORMAT } from '../results/results.mjs';
 import { holds, seeded } from '../testing/random.mjs';
 
@@ -420,4 +420,77 @@ test('invariant: a required key under [] is reported once per element that lacks
     const reported = analyze([req('op', { list })], ruleSet)[0].rules[0].violations;
     return reported !== list.filter((x) => !has(x)).length && `list=${J(list)}: ${reported} reported`;
   });
+});
+
+// ---------- receipt and a second judgment from the capture ----------
+
+/** A run directory with a capture of two operations (one request of `save` stopped by the gate), rules and an inventory; `check` already ran with a run ID. */
+function pinnedCheck() {
+  const dir = tmp(), out = path.join(dir, 'capcheck');
+  const cap = write(dir, 'capture.jsonl', jsonl([
+    req('list', { page: 0, channelId: '42' }), req('list', { page: 'x', channelId: '42' }),
+    req('save', { name: 'a' }, { blocked: true, outcome: undefined }),
+  ]));
+  const rulesFile = write(dir, 'rules.json', { format: RULES_FORMAT, ...SPEC, operations: { list: { fields: { page: { type: 'integer' } } }, save: { kind: 'write', fields: { name: { type: 'string' } } } } });
+  const inv = write(dir, 'inventory.json', { items: [{ id: 'op:list', kind: 'operation', name: 'list' }, { id: 'op:save', kind: 'operation', name: 'save' }] });
+  runCheck({ capture: [cap], rules: rulesFile, inventory: inv, out, target: 'test', runId: 'feat/20261215-0100', log: () => {} });
+  const file = path.join(out, 'results.json');
+  return { dir, out, cap, rulesFile, inv, file, read: () => JSON.parse(fs.readFileSync(file, 'utf8')), save: (r) => fs.writeFileSync(file, JSON.stringify(r)) };
+}
+const codes = (file, o) => recheckCapture(file, o).problems.map((p) => `${p.code}${p.id ? ` ${p.id}` : ''}`);
+
+test('runCheck with a run ID pins the capture, the rules, the inventory and each evidence file; requests stopped by the gate are counted apart from those that reached the backend', () => {
+  const c = pinnedCheck(), r = c.read();
+  assert.deepEqual([r.receipt.format, r.receipt.tool.name, r.receipt.runId, r.receipt.target], ['evidence-receipt/1', 'capture-check', 'feat/20261215-0100', 'test']);
+  assert.deepEqual(r.receipt.inputs.map((i) => [i.role, i.path]), [['capture', '../capture.jsonl'], ['rules', '../rules.json'], ['inventory', '../inventory.json']]);
+  assert.deepEqual(r.receipt.evidence.map((e) => e.id), ['CAP/list', 'CAP/save']);
+  assert.deepEqual([r.run.requests.target, r.run.requests.reference.total, r.run.inventoryItems], [{ total: 3, reached: 2, gated: 1, unanswered: 0 }, 0, 2]);
+  // A request that the gate stopped shows what the page sends; the operation did not reach the backend.
+  assert.deepEqual(r.scenarios.map((s) => [s.id, s.status, s.triggered]), [['CAP/list', 'failed', true], ['CAP/save', 'passed', false]]);
+  assert.deepEqual(codes(c.file, { runId: 'feat/20261215-0100' }), []);
+  // Without a run ID there is no receipt, as before.
+  const bare = path.join(c.dir, 'bare');
+  runCheck({ capture: [c.cap], rules: c.rulesFile, out: bare, log: () => {} });
+  assert.deepEqual([JSON.parse(fs.readFileSync(path.join(bare, 'results.json'), 'utf8')).receipt, codes(path.join(bare, 'results.json'))], [undefined, ['no-receipt']]);
+});
+
+test('recheckCapture judges the file again from its capture: an edited verdict, a record the capture does not give, a dropped record and a changed input are named', () => {
+  const edited = pinnedCheck(), e = edited.read();
+  e.scenarios[0].status = 'passed';
+  edited.save(e);
+  assert.deepEqual(codes(edited.file), ['verdict-mismatch CAP/list']);
+  assert.match(recheckCapture(edited.file).problems[0].detail, /the file says passed; the capture and the rules give failed/);
+  const reach = pinnedCheck(), g = reach.read();
+  g.scenarios[1].triggered = true;
+  reach.save(g);
+  assert.match(recheckCapture(reach.file).problems[0].detail, /the file says passed; the capture and the rules give passed, not reached/);
+  const added = pinnedCheck(), a = added.read();
+  a.scenarios.push({ ...a.scenarios[0], id: 'CAP/export', status: 'passed' });
+  added.save(a);
+  assert.deepEqual(codes(added.file), ['evidence-unpinned CAP/export', 'record-unknown CAP/export']);
+  const dropped = pinnedCheck(), d = dropped.read();
+  d.scenarios.shift();
+  dropped.save(d);
+  assert.deepEqual(codes(dropped.file), ['record-missing CAP/list']);
+  // A capture changed after the check is another input: the file is not judged again against it.
+  const moved = pinnedCheck();
+  fs.appendFileSync(moved.cap, JSON.stringify(req('list', { page: 1 })) + '\n');
+  assert.deepEqual(codes(moved.file), ['input-changed']);
+  assert.deepEqual(codes(moved.file, { runId: 'feat/other' }), ['run-id-mismatch', 'input-changed']);
+});
+
+test('cli: check takes --run-id, and recheck exits 0 for a file that agrees with its capture and 1 otherwise', () => {
+  const c = pinnedCheck();
+  const cli = (...a) => spawnSync(process.execPath, [path.join(here, 'cli.mjs'), ...a], { encoding: 'utf8' });
+  const out2 = path.join(c.dir, 'again');
+  assert.equal(cli('check', '--capture', c.cap, '--rules', c.rulesFile, '--out', out2, '--run-id', 'feat/20261215-0100').status, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out2, 'results.json'), 'utf8')).receipt.runId, 'feat/20261215-0100');
+  const ok = cli('recheck', c.file, '--run-id', 'feat/20261215-0100');
+  assert.deepEqual([ok.status, ok.stdout.trim()], [0, '0 problem(s)']);
+  const r = c.read();
+  r.scenarios[0].status = 'passed';
+  c.save(r);
+  const bad = cli('recheck', c.file);
+  assert.deepEqual([bad.status, bad.stdout.includes('verdict-mismatch CAP/list:'), bad.stdout.trim().endsWith('1 problem(s)')], [1, true, true]);
+  assert.deepEqual([cli('recheck').status, cli('recheck', c.file, '--other', 'x').status], [2, 2]);
 });

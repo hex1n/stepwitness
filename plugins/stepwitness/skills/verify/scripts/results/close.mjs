@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recheckCapture } from '../capture-check/core.mjs';
 import { recheckResults } from '../interface-check/recheck.mjs';
 import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
-import { checkRunId, sha256File, toolIdentity } from './receipt.mjs';
+import { checkReceipt, checkRunId, sha256File, toolIdentity } from './receipt.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
@@ -38,6 +39,13 @@ export function runProblems(run) {
     if (!isText(run.plan?.receipt)) bad.push('plan.receipt is the path of the plan receipt, relative to the run directory');
     if (!Array.isArray(run.plan?.selected) || !run.plan.selected.length || run.plan.selected.some((id) => !isText(id))) bad.push('plan.selected lists the IDs selected before execution');
     for (const x of run.plan?.notRun ?? []) if (!isText(x?.id) || !isText(x?.reason)) bad.push('each of plan.notRun needs id and reason');
+  }
+  if (run.exploration !== undefined) {
+    const e = run.exploration, at = (x) => isText(x) && Number.isFinite(Date.parse(x));
+    if (!at(e?.startedAt) || !at(e?.endedAt) || Date.parse(e.endedAt) < Date.parse(e.startedAt)) bad.push('exploration.startedAt and exploration.endedAt are times, in that order');
+    if (!(e?.timeboxMinutes > 0)) bad.push('exploration.timeboxMinutes is the timebox that was set, in minutes');
+    if (!isText(e?.record)) bad.push('exploration.record is the path of the anomaly list, relative to the run directory');
+    if (e?.endedEarly !== undefined && !isText(e.endedEarly)) bad.push('exploration.endedEarly gives the reason the exploration ended before its timebox');
   }
   if (!Array.isArray(run.targets) || !run.targets.length) bad.push('targets lists each environment and entry the run used');
   for (const t of Array.isArray(run.targets) ? run.targets : []) if (!isText(t?.environment) || !isText(t?.entry) || typeof t.shared !== 'boolean') bad.push('each target needs environment, entry and shared (true or false)');
@@ -72,12 +80,16 @@ function loadResults(dir, files, runId) {
     if (results?.format !== FORMAT || results.run?.merged) return [];
     const layers = [...new Set((results.scenarios ?? []).map((s) => s.layer))];
     const tool = results.receipt?.tool?.name ?? null;
-    // The recheck reads interface-check evidence; a file of another tool is held to its receipt when it has one.
-    const rechecked = tool === 'interface-check' || (!tool && layers.every((l) => l === 'interface'));
+    // An interface-check file is judged again from its evidence, a capture-check file from its capture and rules;
+    // a file of another tool is held to its receipt.
+    const byInterface = tool === 'interface-check' || (!tool && layers.every((l) => l === 'interface'));
+    const rechecked = byInterface || tool === 'capture-check';
     let problems = [];
-    if (rechecked) {
-      try { problems = recheckResults(file, { runId }).problems; } catch (e) { problems = [{ code: 'recheck-failed', detail: e.message }]; }
-    } else if (!results.receipt) problems = [{ code: 'no-receipt', detail: 'the file has no receipt' }];
+    try {
+      if (byInterface) problems = recheckResults(file, { runId }).problems;
+      else if (tool === 'capture-check') problems = recheckCapture(file, { runId }).problems;
+      else problems = results.receipt ? checkReceipt(results, file, { runId }) : [{ code: 'no-receipt', detail: 'the file has no receipt' }];
+    } catch (e) { problems = [{ code: 'recheck-failed', detail: e.message }]; }
     return [{ file, rel: posix(path.relative(dir, file)), results, layers, tool, rechecked, problems }];
   });
 }
@@ -159,7 +171,8 @@ const VERIFIED = /\bverified\s+\d{4}-\d{2}-\d{2}\b/;
 function usedEntries(runs) {
   const byKey = new Map();
   for (const r of runs) {
-    const reached = (r.results.scenarios ?? []).filter((s) => s.triggered);
+    // A record that only counts coverage is no call of an entry.
+    const reached = (r.results.scenarios ?? []).filter((s) => s.triggered && !s.coverageOnly);
     if (!reached.length) continue;
     const target = r.results.run?.target ?? null;
     const adapters = [...new Set(reached.flatMap((s) => (s.called ?? []).map((c) => c.adapter)))];
@@ -315,9 +328,55 @@ function reconcile({ dir, outDir, request, outside }) {
   const perOperation = (inventory?.items ?? []).filter((i) => i.kind === 'operation').map((i) => {
     const cases = judged.filter((s) => s.covers?.includes(i.id));
     // `declared`: a case of a table the run read covers the operation, whether or not that case ran.
-    return { id: i.id, name: i.name, reached: !cov.operation.untested.includes(i.id), declared: declared.includes(i.id), cases: { judged: cases.filter((s) => s.status === 'passed' || s.status === 'failed').length, total: cases.length } };
+    const layers = Object.entries(cov.byLayer ?? {}).filter(([, t]) => t.operation && !t.operation.untested.includes(i.id)).map(([l]) => l);
+    return { id: i.id, name: i.name, reached: !cov.operation.untested.includes(i.id), layers, declared: declared.includes(i.id), cases: { judged: cases.filter((s) => s.status === 'passed' || s.status === 'failed').length, total: cases.length } };
   });
   if (cov?.byDeclaration?.length) add('judgment', 'scope', 'counted as reached because a scenario declares it, with no call named for it in the inventory', cov.byDeclaration);
+
+  // Every results file that read an inventory read the same one: a count against 46 items and a merge against 62 do not add up.
+  const versions = new Map();
+  for (const r of runs) {
+    const pin = (r.results.receipt?.inputs ?? []).find((i) => i.role === 'inventory');
+    if (pin) versions.set(pin.sha256, [...(versions.get(pin.sha256) ?? []), `${r.rel}${r.results.run?.inventoryItems !== undefined ? ` (${r.results.run.inventoryItems} items)` : ''}`]);
+  }
+  if (versions.size > 1) add('gap', 'scope', 'the results files read different versions of the inventory; judge and count against the final one', [...versions.values()].map((v) => v.join(', ')));
+
+  // The page layer: controls counted from the records of actions, verdicts from the capture, and an exploration on record.
+  const control = { operated: new Set(), listedOnly: new Set(), rejected: new Map(), skipped: new Map() };
+  for (const r of runs) {
+    const c = r.results.run?.controls;
+    if (!c) continue;
+    for (const id of c.operated ?? []) control.operated.add(id);
+    for (const id of c.listedOnly ?? []) control.listedOnly.add(id);
+    for (const x of c.rejected ?? []) control.rejected.set(x.id, x.why);
+    for (const x of c.skipped ?? []) control.skipped.set(x.id, x.reason);
+  }
+  if (run?.scope.layers.includes('page') && !(run.scope.exclusions ?? []).some((x) => x.what === 'layer:page')) {
+    const controls = (inventory?.items ?? []).filter((i) => i.kind === 'control');
+    if (inventory && !controls.length) add('gap', 'page', 'the inventory holds no control: the page layer has no denominator');
+    const listed = [...control.listedOnly].filter((id) => !control.operated.has(id));
+    if (listed.length) add('gap', 'page', 'named as operated in a list, with no record of an action; a control counts by an action record with evidence', listed);
+    // An action that does not count leaves the control not operated; with a reason on record it is stated work, like any control left alone.
+    const refused = [...control.rejected].filter(([id]) => !control.operated.has(id) && !control.skipped.has(id)).map(([id, why]) => `${id}: ${why}`);
+    if (refused.length) add('gap', 'page', 'an action record that does not count, and no reason on record for leaving the control so', refused);
+    const silent = controls.filter((i) => cov?.control?.untested.includes(i.id) && !control.skipped.has(i.id) && !control.listedOnly.has(i.id) && !control.rejected.has(i.id)).map((i) => i.id);
+    if (silent.length) add('gap', 'page', 'not operated, with no reason on record', silent);
+    if (controls.length && !listed.length && !refused.length && !silent.length) add('verified', 'page', `${controls.length} control(s): ${controls.length - cov.control.untested.length} operated by an action record with evidence, ${cov.control.untested.length} left alone with a reason`);
+    const captured = runs.filter((r) => r.tool === 'capture-check' || r.results.run?.tool === 'capture-check');
+    if (captured.length) {
+      const q = captured.reduce((n, r) => ({ reached: n.reached + (r.results.run?.requests?.target.reached ?? 0), gated: n.gated + (r.results.run?.requests?.target.gated ?? 0), reference: n.reference + (r.results.run?.requests?.reference.total ?? 0) }), { reached: 0, gated: 0, reference: 0 });
+      add(q.gated ? 'judgment' : 'verified', 'page', `requests of the target: ${q.reached} reached the backend, ${q.gated} stopped by the write gate (they show what the page sends, not what the backend does); ${q.reference} of a reference`);
+    } else if (judged.some((x) => x.layer === 'page')) add('judgment', 'page', 'the page layer has no capture-check results: the report says what its verdicts rest on');
+    const e = run.exploration;
+    if (!e) add('judgment', 'page', 'the run records no exploration: the report says why the page was not explored');
+    else {
+      const minutes = Math.round((Date.parse(e.endedAt) - Date.parse(e.startedAt)) / 60000);
+      if (!fs.existsSync(path.resolve(dir, e.record))) add('gap', 'page', `the anomaly list ${e.record} of the exploration does not exist`);
+      const left = cov?.control?.untested.length ?? 0;
+      if (minutes < 0.75 * e.timeboxMinutes && left && !isText(e.endedEarly)) add('gap', 'page', `the exploration ended after ${minutes} of ${e.timeboxMinutes} minutes with ${left} control(s) not operated, and no reason for the early end is on record`);
+      else add('verified', 'page', `exploration: ${minutes} of ${e.timeboxMinutes} minutes${isText(e.endedEarly) ? `; ended early: ${e.endedEarly}` : ''}; anomaly list ${e.record}`);
+    }
+  }
 
   // Repeatable checks belong to the project's scenarios, not to one run.
   if (workspace) {
@@ -354,7 +413,7 @@ function reconcile({ dir, outDir, request, outside }) {
       const backs = (e) => claims.proven.find((c) => c.target === e.target && (c.adapter === e.adapter || c.adapter === null || e.adapter === null));
       const lacking = used.filter((e) => !backs(e));
       for (const e of used.filter(backs)) add('verified', 'harness', `${label(e)}: ${posix(HARNESS_FILE)} line ${backs(e).line} cites a record in which it answered`);
-      if (lacking.length) add('gap', 'harness', `an entry answered in this run, and no line of ${posix(HARNESS_FILE)} that holds verified YYYY-MM-DD cites a results or evidence file in which it answered${claims.dead.length ? `; line(s) ${claims.dead.join(', ')} cite no file of a run that exists` : ''}`, lacking.map(support));
+      if (lacking.length) add('gap', 'harness', `an entry answered in this run, and no line of ${posix(HARNESS_FILE)} that holds verified YYYY-MM-DD cites a results or evidence file in which it answered${claims.dead.length ? `; line(s) ${claims.dead.join(', ')} cite no file of a run that exists` : ''} (the skill's HARNESS.md, "A new entry during a run", gives the line)`, lacking.map(support));
     }
   }
   const secrets = scanSecrets(dir, files);
@@ -394,7 +453,7 @@ function reconcile({ dir, outDir, request, outside }) {
   // Work the request called for that is not done, stated as such.
   const unfinished = [
     ...STATUSES.filter((s) => s !== 'passed' && s !== 'failed').flatMap((st) => judged.filter((s) => s.status === st).map((s) => `${s.id}: ${st}${s.reason ? ` -- ${s.reason}` : ''}`)),
-    ...['operation', 'control'].flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached`)),
+    ...['operation', 'control'].flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached${k === 'control' && control.skipped.has(id) ? ` -- ${control.skipped.get(id)}` : ''}`)),
     ...(run?.scope.exclusions ?? []).map((x) => `${x.what}: left out -- ${x.reason}`),
     ...(run?.plan?.notRun ?? []).map((x) => `${x.id}: not run -- ${x.reason}`),
   ];
@@ -462,7 +521,7 @@ function factsText(r) {
   if (Object.keys(r.bySource).length) lines.push(`- Passed, by expectation source: ${Object.entries(r.bySource).map(([k, n]) => `${k} ${n}`).join(', ')}`);
   if (r.planFacts) lines.push(`- Plan (${r.planFacts.kind ?? 'receipt not usable'}${r.planFacts.sha256 ? ` ${r.planFacts.sha256.slice(0, 12)}` : ''}): ${r.planFacts.selected} of ${r.planFacts.ids} ID(s) selected; ${r.planFacts.withRecord} with a record, ${r.planFacts.withReason} with a stated reason for not running`);
   for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
-  for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? 'reached' : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
+  for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? `reached${o.layers.length ? ` (${o.layers.join(', ')})` : ''}` : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
   for (const h of r.hidden) lines.push(`- Hidden by compare rules: ${h.rule} ${h.path || '$'} -- ${h.count} difference(s) in ${h.scenarios} scenario(s)`);
   const part = (title, list) => { if (list.length) { lines.push('', title); for (const l of list) lines.push(`- ${l}`); } };
   const show = (i) => `${i.topic}: ${i.detail}${i.ids ? ` -- ${i.ids.slice(0, 8).join('; ')}${i.ids.length > 8 ? `; and ${i.ids.length - 8} more` : ''}` : ''}`;

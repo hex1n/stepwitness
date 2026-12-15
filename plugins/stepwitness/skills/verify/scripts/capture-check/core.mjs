@@ -1,7 +1,9 @@
 // Capture check: judge recorded requests against field rules offline, count field coverage, list error responses.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, loadInventory, summaryLines } from '../results/results.mjs';
+import { buildReceipt, checkReceipt, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 export const CAPTURE_FORMAT = 'request-capture/1';
 export const RULES_FORMAT = 'request-rules/1';
@@ -463,6 +465,8 @@ export function nameWarnings(names) {
 
 /** Build the scenario-results/1 object from analyses; the reference side is listed apart and never judged. */
 export function toResults(analyses, { startedAt, target = null, inventory, layer = 'page', capture = [], rules = null, sides = [] }) {
+  // Requests by what became of them: a gated request shows what the page sends and never reached the backend.
+  const tally = (list) => ({ total: list.reduce((n, a) => n + a.requests, 0), reached: list.reduce((n, a) => n + a.reached, 0), gated: list.reduce((n, a) => n + a.gated, 0), unanswered: list.reduce((n, a) => n + a.unanswered, 0) });
   const judged = analyses.filter(isJudged);
   const files = evidenceNames(judged.map((a) => scenarioId(a.name)));
   const scenarios = judged.map((a) => {
@@ -485,6 +489,8 @@ export function toResults(analyses, { startedAt, target = null, inventory, layer
       allowWrites: false, declaredCovers: declared, tool: 'capture-check', capture, rules,
       reference: analyses.filter((a) => !isJudged(a)).map((a) => a.name), sides,
       unmatched: { rulesOnly: names.rulesOnly, captureOnly: names.captureOnly, pairs: names.pairs },
+      requests: { target: tally(judged), reference: tally(analyses.filter((a) => !isJudged(a))) },
+      ...(inventory && { inventoryItems: inventory.items.length }),
     },
     counts: countStatuses(scenarios),
     coverage: coverage(scenarios, inventory, declared),
@@ -587,7 +593,7 @@ export function analyze(requests, rules) {
  * Run a check: load inputs, write results.json, summary.md and evidence/<id>.json into `out`, log the summary,
  * and return the exit code (0 only when every judged operation passed; reference operations do not count).
  */
-export function runCheck({ capture, rules, inventory, out, target, layer = 'page', log = console.log }) {
+export function runCheck({ capture, rules, inventory, out, target, layer = 'page', runId, log = console.log }) {
   if (!capture?.length) throw new Error('--capture is required');
   if (!rules) throw new Error('--rules is required');
   if (!out) throw new Error('--out is required');
@@ -603,6 +609,14 @@ export function runCheck({ capture, rules, inventory, out, target, layer = 'page
     const { op, ...rest } = a;
     fs.writeFileSync(path.join(out, s.evidence), JSON.stringify({ id: s.id, title: s.title, ...rest, closed: !!op?.closed, checks: s.checks }, null, 1) + '\n');
   }
+  // With a run ID the results carry a receipt: the capture, the rules and the inventory that were read, and each evidence file, by hash.
+  if (runId !== undefined) {
+    results.receipt = buildReceipt({
+      tool: toolIdentity('capture-check', fileURLToPath(import.meta.url)), runId, target: target ?? null,
+      inputs: [...cap.files.map((f) => pinFile(f, out, { role: 'capture' })), pinFile(rules, out, { role: 'rules' }), ...(inventory ? [pinFile(inventory, out, { role: 'inventory' })] : [])],
+      evidence: results.scenarios.map((s) => pinFile(path.join(out, s.evidence), out, { id: s.id })),
+    });
+  }
   fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify(results, null, 1) + '\n');
   fs.writeFileSync(path.join(out, 'summary.md'), renderSummary(analyses, results, inv));
   for (const w of nameWarnings(nameCheck(analyses))) log(w);
@@ -612,4 +626,32 @@ export function runCheck({ capture, rules, inventory, out, target, layer = 'page
   for (const line of sideLines(results.run.sides)) log(line);
   log(`summary: ${path.join(out, 'summary.md')}`);
   return results.scenarios.length && results.scenarios.every((s) => s.status === 'passed') ? 0 : 1;
+}
+
+/**
+ * Judge a capture-check results file again from the files its receipt pins: the capture, the rules and the inventory.
+ * Returns { problems: [{ code, id?, detail }] }: the receipt's own problems, then `record-unknown` (a record the capture
+ * does not give), `record-missing` (a judged operation the file lacks) and `verdict-mismatch` (another status, or
+ * another reach, than the capture gives). A file with no receipt, or with a changed input, is not judged again.
+ */
+export function recheckCapture(resultsFile, { runId } = {}) {
+  const results = JSON.parse(fs.readFileSync(resultsFile, 'utf8'));
+  if (results.format !== FORMAT) throw new Error(`${resultsFile}: format is ${results.format}, expected ${FORMAT}`);
+  const problems = checkReceipt(results, resultsFile, { runId });
+  if (problems.some((p) => p.code === 'no-receipt' || p.code === 'receipt-format' || p.code.startsWith('input-'))) return { problems };
+  const dir = path.dirname(path.resolve(resultsFile));
+  const of = (role) => results.receipt.inputs.filter((i) => i.role === role).map((i) => path.resolve(dir, i.path));
+  const [rulesFile] = of('rules'), [inventoryFile] = of('inventory');
+  if (!rulesFile || !of('capture').length) return { problems: [...problems, { code: 'receipt-format', detail: 'the receipt pins no capture or no rules' }] };
+  const cap = loadCapture(of('capture')), ruleSet = loadRules(rulesFile);
+  const again = toResults(analyze(cap.requests, ruleSet), { startedAt: results.run?.startedAt, target: results.run?.target ?? null, inventory: inventoryFile ? loadInventory(inventoryFile) : undefined, layer: results.scenarios?.[0]?.layer ?? 'page' });
+  const now = new Map(again.scenarios.map((x) => [x.id, x]));
+  const then = new Map((results.scenarios ?? []).filter((x) => !x.coverageOnly).map((x) => [x.id, x]));
+  for (const [id, x] of then) {
+    const y = now.get(id);
+    if (!y) problems.push({ code: 'record-unknown', id, detail: 'the capture and the rules give no such record' });
+    else if (x.status !== y.status || !!x.triggered !== !!y.triggered) problems.push({ code: 'verdict-mismatch', id, detail: `the file says ${x.status}${x.triggered ? '' : ', not reached'}; the capture and the rules give ${y.status}${y.triggered ? '' : ', not reached'}` });
+  }
+  for (const id of now.keys()) if (!then.has(id)) problems.push({ code: 'record-missing', id, detail: 'the capture and the rules give this record; the file lacks it' });
+  return { problems };
 }

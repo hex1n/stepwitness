@@ -170,7 +170,8 @@ or launch, identity, drive and state read. Write them in
   reason in the recipe.
 - When a local recipe contradicts what the run observed, replace it with the
   observed recipe and its status. Name the change in the report.
-- A dispatched executor does not edit the harness. It returns the drift, and its
+- A dispatched executor is a session that another session sent with a handoff
+  brief. It does not edit the harness. It returns the drift, and its
   close reports the entry as a gap. The session that dispatched it merges the
   drift before delivery. A later `results close --check` then finds the line.
 

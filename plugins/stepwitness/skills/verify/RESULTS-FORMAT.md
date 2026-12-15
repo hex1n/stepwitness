@@ -37,8 +37,8 @@ Without an inventory the total counts only the IDs scenarios declare, and
 
 ```
 node scripts/results/cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
-node scripts/results/cli.mjs reached --items FILE --out FILE [--inventory FILE] [--id ID]
-                 [--layer page|interface] [--evidence PATH]
+node scripts/results/cli.mjs reached (--items FILE | --actions FILE | both) --out FILE
+                 [--inventory FILE] [--id ID] [--layer page|interface] [--evidence PATH] [--run-id ID]
 ```
 
 `merge` combines results files from any layer and prints tested/total per kind,
@@ -50,10 +50,21 @@ Before a merge, make sure no scenario ID appears in more than one input file. Ex
 selection is nonempty and every scenario in it passed, 1 otherwise, 2 for usage or
 configuration errors.
 
-`reached` writes one results file for the inventory items an exploration operated,
-so they enter the merge's tested/total. `--items` is a text file with one item ID
-per line. Blank lines and lines that start with `#` are skipped. The file holds one
-record:
+`reached` writes one results file for the inventory items that an exploration
+reached, so they enter the tested/total counts. It reads two kinds of input:
+
+- `--actions` is a `control-actions/1` file: the driver's record of each action on
+  a control. "Action records" below gives the format. A control counts only by
+  such a record.
+- `--items` is a text file with one item ID per line, for items that are not
+  controls. Blank lines and lines that start with `#` are skipped.
+
+With `--inventory`, a control that only `--items` names is not counted. The tool
+keeps it in `run.controls.listedOnly`, and `results close` reports it. Give `--out`
+a name that ends with `results.json`, in the run directory. `results close` reads
+only such files. With `--run-id`, the file carries a receipt that pins the inputs.
+
+The file holds one record:
 
 - ID `REACHED/<layer>`, or the `--id` value; layer `page` unless `--layer` says
   otherwise.
@@ -65,6 +76,36 @@ record:
 
 With `--inventory`, an ID that the inventory lacks is an error. Exit codes: 0 when
 the file is written, 2 for usage or input errors.
+
+### Action records (`control-actions/1`)
+
+JSONL. The first line is the header `{"format": "control-actions/1"}`. Every other
+line is one record. Paths are relative to the file.
+
+```
+{"control": "list/filter/fund", "action": "fill", "value": "Fund A", "evidence": "capture.jsonl:12"}
+{"control": "list/button/delete", "skipped": "it deletes a record that this run does not own"}
+```
+
+| Field | Rule |
+|---|---|
+| `control` | Required: the ID of the control in the inventory. |
+| `action` | What the driver did, such as `fill`, `select` or `click`. |
+| `value` | The value that the action set. An action that sets an empty value does not count. |
+| `evidence` | A page snapshot or a screenshot, or a capture file with `:line`. The file must exist. |
+| `skipped` | Instead of an action: the reason the control was left alone. |
+
+A control with one action that counts is operated, whatever its other records say.
+`run.controls` holds the outcome:
+
+| Key | Holds |
+|---|---|
+| `operated` | The controls with an action that counts. Only these enter `covers`. |
+| `listedOnly` | The controls that only `--items` names. |
+| `rejected` | `[{ id, why }]`: the controls whose actions do not count. |
+| `skipped` | `[{ id, reason }]`: the controls left alone, each with its reason. |
+
+An interface replay is no action on a control. Do not write a record for it.
 
 ## Results format (`scenario-results/1`)
 
@@ -172,6 +213,7 @@ executor writes it at the first step and adds to it as facts change.
 | `scope.inventory` | The inventory, as a path relative to the run directory. Without one, `scope.noInventory` gives the reason. |
 | `scope.exclusions` | `[{ "what", "reason" }]`: what the run leaves out and why. `layer:page` or `layer:interface` names a whole layer. |
 | `targets` | Each environment and entry the run used, and whether it is shared. A local process that reaches a shared store is a shared target. The runner's `--target` is the `environment` of one of them. |
+| `exploration` | Only for a page run that explored: `{ "startedAt", "endedAt", "timeboxMinutes", "record", "endedEarly" }`. `record` is the path of the anomaly list, relative to the run directory. `endedEarly` is optional. It gives the reason when the exploration ended well before its timebox with controls left. |
 | `plan` | Only when the run executes a formal plan: `{ "receipt", "selected", "notRun" }`. `receipt` is the path of the plan receipt, relative to the run directory. `selected` lists the IDs selected before execution. `notRun` is `[{ "id", "reason" }]`: each selected ID that did not run and has no record of the runner. |
 
 ## Close (`verify-delivery/1`)
@@ -231,9 +273,10 @@ nothing judged cannot.
 | `layers` | Each layer the request names has scenarios behind it, or an exclusion with a reason. |
 | `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. `passedBySource` counts the passes per source. A pass on a `derived` expectation is listed for the report to state: what the value was derived from, and that it does not come from the response under test. |
 | `plan` | The plan, its `resolve` output, its base and its check record are the pinned versions. A check is on record. A check by the author, a revision after the check, a list plan and each held ID are listed for the delivery to state. With `plan` in the run file: each selected ID is an ID of the plan and has a record or a reason in `notRun`, not both. A held ID did not run. |
-| `evidence` | Each results file has a receipt, and an interface results file is judged again from its evidence. |
+| `evidence` | Each results file has a receipt. An interface-check file is judged again from its evidence. A capture-check file is judged again from its capture and rules. A file of another tool is held to its receipt. |
 | `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. |
-| `scope` | The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory". `perOperation` gives reach and the cases judged out of the cases that cover it. |
+| `page` | Only when the run file names the page layer. The inventory holds controls. Each control is operated by an action record, or left alone with a reason. A control that only a list names is a gap. So is a control whose action does not count, or that has no action, when no `skipped` reason is on record. Requests that the write gate stopped are listed for the report to state. An exploration is on record with its anomaly list. If it used less than three quarters of its timebox and controls are left, it has a reason in `endedEarly`. |
+| `scope` | The results files that pin an inventory pin the same version of it. The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory". `perOperation` gives reach and the cases judged out of the cases that cover it. |
 | `repeatable checks` | The case tables the run read lie outside the run directory. |
 | `targets` | Each results file ran on a target that the run file names. A target of the run file with no results file is listed for the report to state. |
 | `harness` | Each entry that answered a call has a line of `harness/HARNESS.md` that holds `verified YYYY-MM-DD` and cites a results or evidence file in which that entry answered. An entry here is an adapter that answered on a target. A record of an earlier run counts. `entries` lists the entries. A results file of an earlier tool version names no adapter, and its target alone is matched. |
@@ -242,7 +285,8 @@ nothing judged cannot.
 | `delivery` | In `--check`: the directory is sealed and unchanged. |
 
 It reconciles interface results. It does not judge whether an expectation or a
-query trace is right. It does not reconcile page captures or written data. The
-report states those as the other files require. For a plan, it checks the versions
+query trace is right. It does not reconcile written data. The report states that
+as the other files require. For the page layer, it does not judge what the
+explorer saw on the page. For a plan, it checks the versions
 and the selection. It does not judge what the plan says. For a harness recipe, it
 checks that a record backs the line. It does not judge what the recipe says.

@@ -9,7 +9,8 @@ import { closePlan, closeRun } from './close.mjs';
 
 const USAGE = `usage:
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
-  node cli.mjs reached --items FILE --out FILE [--inventory FILE] [--id ID] [--layer page|interface] [--evidence PATH]
+  node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
+                       [--evidence PATH] [--run-id ID]
   node cli.mjs close --run DIR (--preview | --final --report FILE | --check [--request FILE]) [--outside]
   node cli.mjs close --plan RECEIPT.json`;
 
@@ -61,7 +62,7 @@ function main() {
       const opts = parseMergeArgs(rest);
       if (opts._.length) throw new Error(`reached takes no positional arguments: ${opts._.join(' ')}`);
       if (opts.layer && !['page', 'interface'].includes(opts.layer)) throw new Error('--layer is page or interface');
-      process.exitCode = writeReached({ items: opts.items, inventory: opts.inventory, out: opts.out, id: opts.id, layer: opts.layer, evidence: opts.evidence });
+      process.exitCode = writeReached({ items: opts.items, actions: opts.actions, inventory: opts.inventory, out: opts.out, id: opts.id, layer: opts.layer, evidence: opts.evidence, runId: opts['run-id'] });
       return;
     }
     if (cmd === 'close') { process.exitCode = close(rest); return; }
