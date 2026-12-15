@@ -28,7 +28,7 @@ names and paths are operands. Otherwise, infer the mode from the request.
 | Mode | You deliver | First step | Done when |
 |---|---|---|---|
 | `run` | A report in the run directory, with the evidence behind each verdict | Find the harness recipe for the environment and entry. Then create the run directory and write `run.json`. | `results close --final --report FILE` sealed the run directory. |
-| `plan` | A formal plan and the record of its check | The Formal plan row | The plan passed its check, and you delivered both. |
+| `plan` | A formal plan and the record of its check | The Formal plan row | `results close --plan RECEIPT` reported no gap, and you delivered both. |
 | `harness` | The project's harness | The Harness row | A fresh shell ran the recipe once, with a real business call. |
 
 For a `run`, the route is not fixed at the start. The table in "When the facts
@@ -73,7 +73,7 @@ Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`
 | **Page**: the request reaches a user interface, and it does not name the interface layer | [PAGE.md](PAGE.md), [CAPTURE-CHECK.md](CAPTURE-CHECK.md), [DELIVER.md](DELIVER.md); [RESULTS-FORMAT.md](RESULTS-FORMAT.md) to count against an inventory or merge results files |
 | **Interface**: the request names the interface layer, or no page is in scope | [INTERFACE.md](INTERFACE.md), [INTERFACE-CHECK.md](INTERFACE-CHECK.md), [RESULTS-FORMAT.md](RESULTS-FORMAT.md), [DELIVER.md](DELIVER.md) |
 | **Page and backend**: a page run where the request, the project's instructions or the expectation source asks to compare the page's operations with a reference, or to check persisted effects at the interface layer | the page row, then [INTERFACE.md](INTERFACE.md) and [INTERFACE-CHECK.md](INTERFACE-CHECK.md) for those operations |
-| **Formal plan**: `plan` mode; a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree |
+| **Formal plan**: `plan` mode; a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
 | **Plan execution**: `run` with an existing plan, or a handoff brief names you as its executor | [PLAN.md](PLAN.md), [PLAN-FORMAT.md](PLAN-FORMAT.md), [PLAN-CHECK.md](PLAN-CHECK.md), then the layer row of the plan's entry |
 | **Continuation**: the request continues a delivered report | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |
 | **Harness**: `harness` mode; or no harness recipe covers the environment or entry this run uses | [HARNESS.md](HARNESS.md); for a page surface, also the "Page driver" section of [PAGE.md](PAGE.md) |
@@ -207,7 +207,7 @@ workspace in `.scratch/.stepwitness/` to satisfy both rules.
 | `.stepwitness/.gitignore` | Write `*` when you create the workspace. |
 | `harness/HARNESS.md` | The project's harness recipes. |
 | `scenarios/{feature}/` | Repeatable checks, their synthetic inputs and expectation files. |
-| `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | A formal plan. |
+| `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md` | A formal plan. Its receipt, its `resolve` output and the record of its check lie beside it. |
 | `runs/{feature}/{yyyymmdd-hhmm}/` | One run: the report, captures, logs, screenshots. If the directory exists, add `-2`, `-3`. Never change a delivered run. |
 | `runs/{feature}/{yyyymmdd-hhmm}/run.json` | The request, its layers, the path of the inventory, and each environment and entry used. Write it at the first step. |
 | `runs/{feature}/{yyyymmdd-hhmm}/delivery/` | Written by `results close`. Do not edit it. |

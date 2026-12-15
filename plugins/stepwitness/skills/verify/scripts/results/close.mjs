@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recheckResults } from '../interface-check/recheck.mjs';
+import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
 import { checkRunId, sha256File, toolIdentity } from './receipt.mjs';
 
@@ -33,6 +34,11 @@ export function runProblems(run) {
   if (!Array.isArray(layers) || !layers.length || layers.some((l) => !LAYERS.includes(l))) bad.push(`scope.layers lists the layers the request names: ${LAYERS.join(', ')}`);
   if (run.scope?.inventory !== undefined && !isText(run.scope.inventory)) bad.push('scope.inventory is a path relative to the run directory');
   for (const x of run.scope?.exclusions ?? []) if (!isText(x?.what) || !isText(x?.reason)) bad.push('each of scope.exclusions needs what and reason');
+  if (run.plan !== undefined) {
+    if (!isText(run.plan?.receipt)) bad.push('plan.receipt is the path of the plan receipt, relative to the run directory');
+    if (!Array.isArray(run.plan?.selected) || !run.plan.selected.length || run.plan.selected.some((id) => !isText(id))) bad.push('plan.selected lists the IDs selected before execution');
+    for (const x of run.plan?.notRun ?? []) if (!isText(x?.id) || !isText(x?.reason)) bad.push('each of plan.notRun needs id and reason');
+  }
   if (!Array.isArray(run.targets) || !run.targets.length) bad.push('targets lists each environment and entry the run used');
   for (const t of Array.isArray(run.targets) ? run.targets : []) if (!isText(t?.environment) || !isText(t?.entry) || typeof t.shared !== 'boolean') bad.push('each target needs environment, entry and shared (true or false)');
   return bad;
@@ -355,21 +361,95 @@ function reconcile({ dir, outDir, request, outside }) {
   if (secrets.hits.length) add('gap', 'credentials', 'text that looks like a credential is in the run directory', secrets.hits.slice(0, 20));
   else add('verified', 'credentials', `${secrets.scanned} text file(s) scanned, no credential pattern found; this covers the files, not what a session printed`);
 
+  // A run that executes a plan: the plan is the version that was pinned and checked, and every selected ID is
+  // accounted for once, by a record or by a stated reason for not running it.
+  let planFacts = null;
+  if (run?.plan) {
+    const p = planState(path.resolve(dir, run.plan.receipt));
+    for (const i of p.items) items.push(i);
+    const known = new Map(p.ids.map((i) => [i.id, i]));
+    const selected = [...new Set(run.plan.selected)];
+    const byRecord = new Map(judged.map((s) => [s.id, s]));
+    const stated = new Map((run.plan.notRun ?? []).map((x) => [x.id, x.reason]));
+    const unknown = selected.filter((id) => !known.has(id));
+    if (unknown.length && p.receipt) add('gap', 'plan', 'selected, and not an ID of the plan', unknown);
+    const lost = selected.filter((id) => !byRecord.has(id) && !stated.has(id));
+    if (lost.length) add('gap', 'plan', 'selected, with no record and no stated reason for not running', lost);
+    const twice = selected.filter((id) => byRecord.has(id) && stated.has(id));
+    if (twice.length) add('gap', 'plan', 'counted twice: a record exists, and plan.notRun also gives a reason for not running', twice);
+    const stray = [...stated.keys()].filter((id) => !selected.includes(id));
+    if (stray.length) add('gap', 'plan', 'plan.notRun names an ID that is not selected', stray);
+    const ranHeld = [...byRecord.values()].filter((s) => s.triggered && known.get(s.id)?.held.length).map((s) => `${s.id} (${known.get(s.id).held.join(', ')})`);
+    if (ranHeld.length) add('gap', 'plan', 'ran although the plan holds it', ranHeld);
+    const withRecord = selected.filter((id) => byRecord.has(id) && !stated.has(id)).length, withReason = selected.filter((id) => stated.has(id) && !byRecord.has(id)).length;
+    if (!unknown.length && !lost.length && !twice.length) add('verified', 'plan', `${selected.length} selected ID(s): ${withRecord} with a record, ${withReason} with a stated reason for not running`);
+    planFacts = { receipt: run.plan.receipt, kind: p.receipt?.kind ?? null, sha256: p.receipt?.plan.sha256 ?? null, ids: p.ids.length, selected: selected.length, withRecord, withReason, notRun: run.plan.notRun ?? [] };
+  }
+
+  // Passed on what kind of expectation: a derived value is only as good as the source it was derived from.
+  const bySource = {};
+  for (const s of judged.filter((x) => x.status === 'passed')) for (const src of s.expectationSources ?? []) bySource[src] = (bySource[src] ?? 0) + 1;
+  if (bySource.derived) add('judgment', 'verdicts', `${bySource.derived} scenario(s) passed on a derived expectation: the report names what each value was derived from, and that it does not come from the response under test`);
+
   // Work the request called for that is not done, stated as such.
   const unfinished = [
     ...STATUSES.filter((s) => s !== 'passed' && s !== 'failed').flatMap((st) => judged.filter((s) => s.status === st).map((s) => `${s.id}: ${st}${s.reason ? ` -- ${s.reason}` : ''}`)),
     ...['operation', 'control'].flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached`)),
     ...(run?.scope.exclusions ?? []).map((x) => `${x.what}: left out -- ${x.reason}`),
+    ...(run?.plan?.notRun ?? []).map((x) => `${x.id}: not run -- ${x.reason}`),
   ];
   const gaps = items.filter((i) => i.kind === 'gap');
   const completeness = gaps.length ? 'unverifiable' : unfinished.length ? 'verified-with-unfinished' : 'verified-complete';
-  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, counts: countStatuses(records), hidden: hiddenTotals(records) };
+  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, counts: countStatuses(records), hidden: hiddenTotals(records) };
+}
+
+// ---------- plans ----------
+
+/** What a plan receipt establishes, as items: the plan, its resolve output and its base are the pinned versions, and a check is on record for this version. */
+function planState(receiptFile) {
+  const items = [], add = (kind, detail, ids) => items.push({ kind, topic: 'plan', detail, ...(ids?.length && { ids }) });
+  const p = checkPlanReceipt(receiptFile);
+  for (const x of p.problems) add('gap', x.code.endsWith('plan-changed') ? `${x.detail}; the receipt and its check do not cover this version` : x.detail);
+  const r = p.receipt;
+  if (!r) return { ...p, items };
+  if (!p.problems.length) add('verified', `${r.kind} plan ${r.plan.path} is the pinned version ${r.plan.sha256.slice(0, 12)}${r.resolved ? ', and so is its resolve output' : ''}${r.base ? `; its base is pinned too (${p.chain.slice(1).join(' <- ')})` : ''}`);
+  if (r.kind === 'list') add('judgment', 'a list plan: its IDs were given by hand, and the tool checked only that each stands in the plan');
+  if (!r.check) add('gap', 'no check of the plan is on record: pin it again with the check options after the check');
+  else {
+    add('verified', `the check read version ${r.check.checked.slice(0, 12)}${r.check.checked === r.plan.sha256 ? ', the pinned one' : `; the plan was revised after it to ${r.plan.sha256.slice(0, 12)}`}; its record is ${r.check.record.path}`);
+    if (!r.check.independent) add('judgment', 'the plan was checked by its author: the delivery says that no independent check was done');
+    else if (r.check.checked !== r.plan.sha256) add('judgment', 'the plan was revised after the check: the delivery says whether the checker confirmed the repairs');
+  }
+  const held = p.ids.filter((i) => i.held.length);
+  if (held.length) add('judgment', 'held by the plan and not to run until decided or unblocked', held.map((i) => `${i.id} (${i.held.join(', ')})`));
+  return { ...p, items };
+}
+
+/**
+ * Close a plan that is delivered on its own: reconcile the receipt with the plan, its resolve output, its base and its
+ * check record. It needs no run directory and writes nothing. options: { receipt, log }.
+ * Returns { summary, exitCode }: 0 when nothing is a gap, 1 otherwise.
+ */
+export function closePlan({ receipt: file, log = console.log }) {
+  if (!isText(file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`plan receipt ${JSON.stringify(file)} does not exist`);
+  const p = planState(path.resolve(file));
+  const gaps = p.items.filter((i) => i.kind === 'gap');
+  const show = (i) => `${i.detail}${i.ids ? ` -- ${i.ids.slice(0, 8).join('; ')}${i.ids.length > 8 ? `; and ${i.ids.length - 8} more` : ''}` : ''}`;
+  const lines = [`Plan ${p.receipt ? `${p.receipt.plan.path} (${p.receipt.kind}, ${p.ids.length} ID(s))` : path.basename(file)}: ${gaps.length ? 'unverifiable -- at least one gap' : 'verified -- the plan, what it rests on and its check are the pinned versions'}`];
+  const part = (title, kind) => { const list = p.items.filter((i) => i.kind === kind); if (list.length) { lines.push('', title); for (const i of list) lines.push(`- ${show(i)}`); } };
+  part('Gaps:', 'gap');
+  part('For the delivery to state:', 'judgment');
+  part('Checked:', 'verified');
+  for (const l of lines) log(l);
+  const summary = { format: DELIVERY_FORMAT, mode: 'plan', generatedAt: new Date().toISOString(), tool: toolIdentity('results close', fileURLToPath(import.meta.url)),
+    plan: p.receipt && { path: p.receipt.plan.path, sha256: p.receipt.plan.sha256, kind: p.receipt.kind, check: p.receipt.check, chain: p.chain }, ids: p.ids, items: p.items, completeness: gaps.length ? 'unverifiable' : 'verified-complete' };
+  return { summary, exitCode: gaps.length ? 1 : 0 };
 }
 
 function factsText(r) {
   const MEANS = {
     'verified-complete': 'every verdict has evidence behind it, and nothing the request called for is left undone',
-    'verified-with-unfinished': 'what ran has evidence behind it; some of what the request called for is not done (see Unfinished)',
+    'verified-with-unfinished': 'what ran has evidence behind it; some of what the request called for is not done or not verified (see Unfinished)',
     unverifiable: 'at least one gap: something the request or the run calls for has no evidence behind it',
   };
   const c = r.counts, lines = [`Run ${r.run?.id ?? '(no run file)'}: ${r.completeness} -- ${MEANS[r.completeness]}`, ''];
@@ -379,13 +459,15 @@ function factsText(r) {
   }
   lines.push(`- Results files: ${r.runs.map((x) => `${x.rel} [${x.results.receipt ? `${x.results.receipt.tool.name} ${x.results.receipt.tool.version ?? 'unversioned'}` : 'no receipt'}]`).join('; ') || 'none'}`);
   lines.push(`- Scenarios: selected ${c.selected}: ${STATUSES.map((s) => `${s} ${c[s]}`).join(', ')}`);
+  if (Object.keys(r.bySource).length) lines.push(`- Passed, by expectation source: ${Object.entries(r.bySource).map(([k, n]) => `${k} ${n}`).join(', ')}`);
+  if (r.planFacts) lines.push(`- Plan (${r.planFacts.kind ?? 'receipt not usable'}${r.planFacts.sha256 ? ` ${r.planFacts.sha256.slice(0, 12)}` : ''}): ${r.planFacts.selected} of ${r.planFacts.ids} ID(s) selected; ${r.planFacts.withRecord} with a record, ${r.planFacts.withReason} with a stated reason for not running`);
   for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
   for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? 'reached' : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
   for (const h of r.hidden) lines.push(`- Hidden by compare rules: ${h.rule} ${h.path || '$'} -- ${h.count} difference(s) in ${h.scenarios} scenario(s)`);
   const part = (title, list) => { if (list.length) { lines.push('', title); for (const l of list) lines.push(`- ${l}`); } };
   const show = (i) => `${i.topic}: ${i.detail}${i.ids ? ` -- ${i.ids.slice(0, 8).join('; ')}${i.ids.length > 8 ? `; and ${i.ids.length - 8} more` : ''}` : ''}`;
   part('Gaps (no evidence behind something the request or the run calls for):', r.gaps.map(show));
-  part('Unfinished (run first each case that you meant to run and that has not run; state the rest in the report, each with its reason):', r.unfinished);
+  part('Unfinished or not verified (run first each case that you meant to run and that has not run; state the rest in the report, each with its reason):', r.unfinished);
   part('For the report to state (evidence exists; the meaning is yours):', r.items.filter((i) => i.kind === 'judgment').map(show));
   part('Checked against the evidence:', r.items.filter((i) => i.kind === 'verified').map(show));
   part('Not applicable:', r.items.filter((i) => i.kind === 'n-a').map(show));
@@ -440,7 +522,7 @@ export function closeRun({ run: input, mode = 'preview', report, request, outsid
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
     completeness: r.completeness, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
-    counts: r.counts, coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
+    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
     items: r.items, unfinished: r.unfinished,
   };
   const text = factsText(r);

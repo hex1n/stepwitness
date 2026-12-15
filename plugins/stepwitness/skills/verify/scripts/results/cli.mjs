@@ -5,12 +5,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import { mergeFiles, writeReached } from './results.mjs';
-import { closeRun } from './close.mjs';
+import { closePlan, closeRun } from './close.mjs';
 
 const USAGE = `usage:
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached --items FILE --out FILE [--inventory FILE] [--id ID] [--layer page|interface] [--evidence PATH]
-  node cli.mjs close --run DIR (--preview | --final --report FILE | --check [--request FILE]) [--outside]`;
+  node cli.mjs close --run DIR (--preview | --final --report FILE | --check [--request FILE]) [--outside]
+  node cli.mjs close --plan RECEIPT.json`;
 
 /** Parse `merge` arguments: --inventory and --out take a value; the rest are results files. */
 export function parseMergeArgs(argv) {
@@ -23,9 +24,9 @@ export function parseMergeArgs(argv) {
   return opts;
 }
 
-/** Parse `close` arguments: --run, --report and --request take a value; the modes and --outside are switches. */
+/** Parse `close` arguments: --run, --report, --request and --plan take a value; the modes and --outside are switches. */
 export function parseCloseArgs(argv) {
-  const switches = ['--preview', '--final', '--check', '--outside'], values = ['--run', '--report', '--request'];
+  const switches = ['--preview', '--final', '--check', '--outside'], values = ['--run', '--report', '--request', '--plan'];
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -34,6 +35,10 @@ export function parseCloseArgs(argv) {
     else throw new Error(`close does not take ${a}`);
   }
   const modes = ['preview', 'final', 'check'].filter((m) => opts[m]);
+  if (opts.plan) {
+    if (opts.run || modes.length || opts.report || opts.request || opts.outside) throw new Error('--plan closes a plan on its own and takes no other option');
+    return { plan: opts.plan };
+  }
   if (modes.length !== 1) throw new Error('close takes exactly one of --preview, --final, --check');
   if (!opts.run) throw new Error('--run is required: the run directory');
   if (opts.request && modes[0] !== 'check') throw new Error('--request goes with --check');
@@ -42,6 +47,7 @@ export function parseCloseArgs(argv) {
 
 function close(argv) {
   const o = parseCloseArgs(argv);
+  if (o.plan) return closePlan({ receipt: o.plan }).exitCode;
   const request = o.requestFile ? JSON.parse(fs.readFileSync(o.requestFile, 'utf8')) : undefined;
   // A caller checking a request that produced no run directory gets that as the answer, not a usage error.
   if (o.mode === 'check' && request && !fs.existsSync(o.run)) { console.log(`no delivery: ${o.run} does not exist`); return 1; }

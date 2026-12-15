@@ -1,11 +1,12 @@
 # Plan check
 
-Reads an `execution-anchors/v1` plan once, so that its three commands read it the
-same way:
+Reads an `execution-anchors/v1` plan once, so that its commands read it the same
+way:
 
 - `lint` reports where the plan breaks the format contract.
 - `resolve` writes every executable ID's facts with their origin.
 - `coverage` (optional) reconciles declared `Covers` with an inventory.
+- `pin` writes the receipt of one version of a plan. It also takes a list plan.
 
 Node 20 or later (tested on Node 26), ESM, no packages. It
 reads only the restricted layout the contract prescribes and never guesses. It
@@ -15,7 +16,8 @@ without a report.
 | File | Role |
 |---|---|
 | `scripts/plan-check/core.mjs` | Library: parse, lint rules, resolve, coverage. |
-| `scripts/plan-check/cli.mjs` | Thin entry points: `lint`, `resolve`, `coverage`. |
+| `scripts/plan-check/cli.mjs` | Thin entry points: `lint`, `resolve`, `coverage`, `pin`. |
+| `scripts/plan-check/pin.mjs` | Library: write a plan receipt, and check one against the disk. |
 
 ## Command line
 
@@ -23,16 +25,21 @@ without a report.
 node scripts/plan-check/cli.mjs lint PLAN.md
 node scripts/plan-check/cli.mjs resolve PLAN.md --out FILE
 node scripts/plan-check/cli.mjs coverage PLAN.md --inventory FILE [--out FILE]
+node scripts/plan-check/cli.mjs pin PLAN.md --out RECEIPT.json
+     (--resolved FILE | --ids ID,ID... | --ids-file FILE) [--base RECEIPT.json]
+     [--checked SHA256 --check-record FILE (--independent | --self-check) [--checker TEXT]]
 ```
 
 A plan without `execution-anchors/v1` gets one `not-v1` finding from `lint` and
-nothing else; `resolve` and `coverage` skip it. Exit codes:
+nothing else. `resolve` and `coverage` skip it. That finding does not mean that a
+list plan fails. Pin a list plan with `pin --ids`. Exit codes:
 
 - `lint`: 0 without errors, 1 with errors.
 - `resolve`: writes its file; 1 when lint has errors, 0 otherwise.
 - `coverage`: 1 when a declared ID is missing from the inventory, 0 otherwise; it
   does not run without `--inventory`.
-- 2 for usage errors and skipped plans.
+- `pin`: 0 when it wrote the receipt.
+- 2 for usage errors and skipped plans, and when `pin` refuses a plan.
 
 ## What the parser reads
 
@@ -149,6 +156,56 @@ IDs the inventory lacks, items only held IDs cover, and executable IDs without
 Covers (listed, not an error). `--out` writes the generated coverage map in
 Markdown, one table per kind, naming for each item the IDs that cover it. A variant
 row is left out where its base already covers the item.
+
+## Plan receipt (`plan-receipt/1`)
+
+`pin` records which version of a plan was resolved and checked. A later reader can
+then tell whether the plan in front of it is that version.
+
+| Plan | Options | The receipt holds |
+|---|---|---|
+| Scenario tree | `--resolved FILE` | The plan and its `resolve` output, each by hash. `pin` writes the `resolve` output to FILE. Lint errors stop the pin. |
+| List | `--ids` or `--ids-file` | The plan by hash, and the IDs. Each ID must stand in the plan as a whole word. |
+| Either, changing another plan | `--base RECEIPT.json` | Also the receipt of the other plan, by hash. A list plan that restates nothing needs no `--ids`. |
+
+`pin` refuses a plan that has scenario blocks and no format declaration. Such a
+plan is a tree that lost its declaration, not a list.
+
+Each ID carries `held`: the `NEEDS-DECISION` and `BLOCKED` tokens that hold it. In
+a tree, the tokens come from the ID and from each node above it. In a list, they
+come from the lines that name the ID.
+
+Record the check in a second pin, after the repairs:
+
+| Option | Meaning |
+|---|---|
+| `--checked SHA256` | The hash of the version that the checker read. It must be the version pinned before at the same `--out`, or the current version. |
+| `--check-record FILE` | The file that holds what the check found. The receipt pins it by hash. |
+| `--independent` or `--self-check` | Whether a fresh context did the check, or the author. |
+| `--checker TEXT` | Optional: who checked. |
+
+```
+{
+  "format": "plan-receipt/1",
+  "tool": { "name": "plan-check pin", "version": "...", "sha256": "..." },
+  "pinnedAt": "...",
+  "plan": { "path": "plan.md", "sha256": "..." },
+  "kind": "tree",
+  "resolved": { "path": "plan.resolved.json", "sha256": "..." },
+  "ids": [{ "id": "SC-01", "held": [] }, { "id": "SC-02", "held": ["BLOCKED"] }],
+  "base": { "path": "base.receipt.json", "sha256": "...", "plan": { "sha256": "..." } },
+  "check": { "checked": "...", "record": { "path": "plan.check.md", "sha256": "..." }, "independent": true }
+}
+```
+
+Paths are relative to the receipt. A list plan has no `resolved`. `base` is present
+only with `--base`. `check` is `null` until the second pin.
+
+`results close --plan RECEIPT.json` checks a receipt against the disk.
+RESULTS-FORMAT.md gives what it reconciles. A file that changed after the pin is
+another version than the pinned one. This holds for the plan, its `resolve` output,
+its check record and its base. The IDs in force are the plan's own IDs, then the
+IDs of its base that it does not restate.
 
 ## Limits
 

@@ -336,3 +336,9 @@
 | 4 | `--outside` 用没用过不留痕；`run.json` 声明的目标没有任何结果文件也不提；结果文件的目标与 `run.json` 对不上也不提 | `results close`：带 `--outside` 时摘要记 `outside: true` 并列给报告说明；新增 `targets` 一项。SKILL「Output outside the workspace」、RESULTS-FORMAT「Close」「Run file」 | 31、约定 |
 | 5 | 一个被试查了环境进程的命令行并找到环境的数据文件与日志位置，报告没提；技能没有对应条文（用户问作者意见，按作者意见加） | SKILL「Authorization」加一条；HARNESS「Entries」末段 | 36 |
 | 6 | HARNESS 其余条文按 Controlled English 重写，含义不变 | HARNESS 全文 | 约定 |
+| 7 | 计划的检查记录只是计划里或回复里的一段话：看不出检查的是哪个版本，计划事后改了也看不出；同名的旧计划可以冒充本次计划 | `plan-check pin`（`scripts/plan-check/pin.mjs`，格式 `plan-receipt/1`）：按内容哈希固定计划、场景树的 `resolve` 输出、检查记录与被检查的版本（必须是此前固定过的版本或当前版本）；`results close --plan` 只读核对，不要运行目录。PLAN「Check the plan before delivery」改为八步（先固定、把哈希交给检查者、修复后带检查再固定、`close --plan`）；SKILL「Start」的 `plan` 行 | 27 |
+| 8 | 没有场景树的列表计划只得到一句 `not-v1`，容易被读成计划不合格；带场景树的计划删掉格式声明就能当列表计划过关 | `pin` 接受列表计划（显式 ID，每个都要在计划里出现；同一行的 `NEEDS-DECISION`、`BLOCKED` 记为挂起），拒绝「有场景块而没有声明」的计划；PLAN-FORMAT 开头加列表计划一段；PLAN「What a plan holds」 | 26、27 |
+| 9 | 按计划执行时「选中了哪些、跑了哪些、没跑的为什么」对不上也没人发现；挂起的 ID 被执行也没人发现 | `run.json` 加 `plan: { receipt, selected, notRun }`；`results close` 新增 `plan` 一项：计划是固定并检查过的版本；每个选中的 ID 要么有记录、要么在 `notRun` 里有原因，不能都有、不能都没有；挂起的 ID 不能有触达系统的记录；不在计划里的读用例不算在内。PLAN「Execute a plan」重写；RESULTS-FORMAT「Run file」「Close」 | 26、28 |
+| 10 | 第二份计划只写「以某某计划为基础，全部沿用」，被引用的版本没有固定，最终生效的范围要靠读两份文件拼 | `pin --base`：固定被引用计划的凭证；生效的 ID 是本计划自己的，加上基础计划里没有被重述的；基础计划或其凭证事后变了会报出。PLAN「What a plan holds」加一条 | 26 |
+| 11 | 采用实验里预期取自被测系统自己的响应，却以 `derived` 通过，交付核对当作已核对；第一次观察排在「未完成」标题下 | `results close`：通过项按预期来源计数（`passedBySource`），有 `derived` 通过时列给报告说明来源且不取自被测响应；标题改为「Unfinished or not verified」。工具不判来源是否独立 | 23 |
+| 12 | PLAN 全文按 Controlled English 重写（含没有改规则的「Hand off」一节），含义不变；新增两句：已有计划不代替本轮授权，已有批准不代表环境、目标与计划仍一致；计划解析不了不能成为缩小选择的理由；一处有意的放宽：清单与预期文件已由 runner 的凭证按哈希固定时，报告的运行上下文不必再列一遍；挂起而被选中的 ID 记进 `plan.notRun`（不触发），报告里连同挂起它的标记一起写出，工具不为它计任何记录；工具跑不了或拒绝固定时，不写 `plan`，在报告的运行上下文按路径与哈希固定计划并说明原因 | PLAN 全文 | 26、2 |

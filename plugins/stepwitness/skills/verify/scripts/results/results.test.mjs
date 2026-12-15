@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { holds, seeded } from '../testing/random.mjs';
 import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, summaryLines, writeReached, FORMAT } from './results.mjs';
 import { openRun } from '../interface-check/core.mjs';
-import { closeRun } from './close.mjs';
+import { closePlan, closeRun } from './close.mjs';
+import { pinPlan } from '../plan-check/pin.mjs';
 import { parseCloseArgs } from './cli.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -550,4 +551,120 @@ test('close: the workspace is .stepwitness at the root of the repository; a nest
   fs.writeFileSync(path.join(repo, 'notes', 'draft.md'), 'written during the run');
   const s = close(root);
   assert.deepEqual([s.exitCode, items(s, 'workspace', 'judgment').map((i) => i.ids)], [0, [['notes/']]]);
+});
+
+// ---------- close: plans ----------
+
+const PLAN_TEXT = `# Approved writes
+
+| ID | Write | Expected result |
+|---|---|---|
+| W-01 | create one order | SUCCESS, one row |
+| W-02 | create a duplicate | DUPLICATE, no row |
+| W-03 | cancel the order | CANCELLED |
+| W-04 | export the orders | one file |
+| W-05 | purge the orders | NEEDS-DECISION: the contract does not say |
+`;
+const PLAN_IDS = ['W-01', 'W-02', 'W-03', 'W-04', 'W-05'];
+/** A plan beside the workspace's other files, pinned; with `check`, also checked: 'independent', 'self' or 'revised'. */
+function pinned(w, check) {
+  const dir = path.join(w.ws, 'plans', 'feat');
+  fs.mkdirSync(dir, { recursive: true });
+  const plan = path.join(dir, 'plan.md'), receipt = path.join(dir, 'plan.receipt.json'), record = path.join(dir, 'plan.check.md');
+  fs.writeFileSync(plan, PLAN_TEXT);
+  const first = pinPlan({ plan, out: receipt, ids: PLAN_IDS });
+  if (check) {
+    fs.writeFileSync(record, 'Read by a checker. Nothing can touch data the run did not create.\n');
+    if (check === 'revised') fs.writeFileSync(plan, PLAN_TEXT.replace('one file', 'one file of 12 rows'));
+    pinPlan({ plan, out: receipt, ids: PLAN_IDS, check: { checked: first.plan.sha256, record, independent: check !== 'self' } });
+  }
+  return { plan, receipt, record };
+}
+/** One runner pass with one read per scenario ID, into `out`. */
+async function runIds(w, out, ids, { derived = false } = {}) {
+  const run = openRun({ outDir: path.join(w.run, out), log: () => {}, runId: RUN, target: 'local stub', inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { app: { fn: async () => OK } } });
+  for (const id of ids) {
+    await run.scenario({ id, title: id, kind: 'read', covers: ['OP1'] }, async (s) => {
+      s.check('n', await s.call('app', 'one', {}), { type: derived ? 'derived' : 'specified', basis: derived ? 'counted from the seed file' : 'contract', value: { outcome: 'ok', data: { n: 1 } } });
+    });
+  }
+  run.finish(loadInventory(w.inv));
+  cite(w, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/${out}/results.json))`);
+}
+const planItems = (r, kind) => r.summary.items.filter((i) => i.topic === 'plan' && (!kind || i.kind === kind));
+
+test('close --plan: a plan delivered on its own needs no run directory; the pinned version, its check and what the plan holds are reconciled', () => {
+  const lines = [];
+  const closeP = (p) => closePlan({ receipt: p.receipt, log: (l) => lines.push(l) });
+  const good = closeP(pinned(oneOp(), 'independent'));
+  assert.deepEqual([good.exitCode, good.summary.mode, good.summary.completeness, good.summary.ids.length], [0, 'plan', 'verified-complete', 5]);
+  assert.deepEqual(planItems(good).map((i) => i.kind), ['verified', 'judgment', 'verified', 'judgment']);
+  assert.match(lines[0], /^Plan plan\.md \(list, 5 ID\(s\)\): verified/);
+  assert.match(planItems(good, 'judgment')[0].detail, /a list plan: its IDs were given by hand/);
+  assert.deepEqual(planItems(good, 'judgment')[1].ids, ['W-05 (NEEDS-DECISION)']);
+  // No check on record is a gap; a check by the author and a revision after the check are for the delivery to state.
+  const unchecked = closeP(pinned(oneOp()));
+  assert.deepEqual([unchecked.exitCode, planItems(unchecked, 'gap').map((i) => i.detail)], [1, ['no check of the plan is on record: pin it again with the check options after the check']]);
+  const self = closeP(pinned(oneOp(), 'self'));
+  assert.deepEqual([self.exitCode, planItems(self, 'judgment').some((i) => /checked by its author: the delivery says that no independent check was done/.test(i.detail))], [0, true]);
+  const revised = closeP(pinned(oneOp(), 'revised'));
+  assert.deepEqual([revised.exitCode, planItems(revised, 'judgment').some((i) => /revised after the check: the delivery says whether the checker confirmed the repairs/.test(i.detail))], [0, true]);
+  // The plan changed after the pin: the check is of another version.
+  const moved = pinned(oneOp(), 'independent');
+  fs.appendFileSync(moved.plan, '| W-06 | added later | SUCCESS |\n');
+  const m = closeP(moved);
+  assert.deepEqual([m.exitCode, m.summary.completeness], [1, 'unverifiable']);
+  assert.match(planItems(m, 'gap')[0].detail, /the plan plan\.md changed since the pin: pinned [0-9a-f]{12}, now [0-9a-f]{12}; the receipt and its check do not cover this version/);
+  // Command line.
+  const ok = pinned(oneOp(), 'independent');
+  const cli = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'close', '--plan', ok.receipt], { encoding: 'utf8' });
+  assert.deepEqual([cli.status, cli.stdout.startsWith('Plan plan.md (list, 5 ID(s)): verified')], [0, true]);
+  assert.throws(() => parseCloseArgs(['--plan', ok.receipt, '--preview']), /--plan closes a plan on its own/);
+  assert.throws(() => closePlan({ receipt: path.join(path.dirname(ok.receipt), 'none.json'), log: () => {} }), /does not exist/);
+});
+
+test('close: a run that executes a plan accounts for every selected ID once, by a record or by a stated reason; a held ID that ran and a changed plan are named', async () => {
+  const w = oneOp(), p = pinned(w, 'independent');
+  const plan = (over = {}) => ({ plan: { receipt: slashes(path.relative(w.run, p.receipt)), selected: PLAN_IDS, ...over } });
+  runFile(w, plan());
+  await runIds(w, 'interface', ['W-01', 'W-02', 'W-03', 'R-01']);
+  // Two selected IDs have neither a record nor a reason. A read outside the plan is no part of this.
+  const lost = close(w);
+  assert.deepEqual([lost.exitCode, topics(lost), planItems(lost, 'gap').map((i) => [i.detail, i.ids])], [1, ['plan'], [['selected, with no record and no stated reason for not running', ['W-04', 'W-05']]]]);
+  // Each has a stated reason: the selection is the records and the reasons, with no ID in both.
+  runFile(w, plan({ notRun: [{ id: 'W-04', reason: 'the export bucket was not granted' }, { id: 'W-05', reason: 'held: NEEDS-DECISION' }] }));
+  const whole = close(w);
+  assert.deepEqual([whole.exitCode, planItems(whole, 'gap').length, whole.summary.completeness], [0, 0, 'verified-with-unfinished']);
+  assert.ok(planItems(whole, 'verified').some((i) => i.detail === '5 selected ID(s): 3 with a record, 2 with a stated reason for not running'));
+  assert.deepEqual(whole.summary.unfinished.filter((u) => u.startsWith('W-0')), ['W-04: not run -- the export bucket was not granted', 'W-05: not run -- held: NEEDS-DECISION']);
+  assert.deepEqual([whole.summary.plan.kind, whole.summary.plan.ids, whole.summary.plan.selected, whole.summary.plan.withRecord, whole.summary.plan.withReason], ['list', 5, 5, 3, 2]);
+  assert.match(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8'), /^- Plan \(list [0-9a-f]{12}\): 5 of 5 ID\(s\) selected; 3 with a record, 2 with a stated reason for not running$/m);
+  // An ID with a record and a reason is counted twice; an unknown ID and a reason for an unselected ID are named.
+  runFile(w, plan({ selected: ['W-01', 'W-02', 'W-03', 'W-99'], notRun: [{ id: 'W-01', reason: 'skipped' }, { id: 'W-04', reason: 'not granted' }] }));
+  assert.deepEqual(planItems(close(w), 'gap').map((i) => [i.detail.split(':')[0].split(',')[0], i.ids]), [['selected', ['W-99']], ['selected', ['W-99']], ['counted twice', ['W-01']], ['plan.notRun names an ID that is not selected', ['W-04']]]);
+  // A held ID ran.
+  runFile(w, plan({ notRun: [{ id: 'W-04', reason: 'not granted' }] }));
+  await runIds(w, 'held', ['W-05']);
+  const held = close(w);
+  assert.deepEqual(planItems(held, 'gap').map((i) => [i.detail, i.ids]), [['ran although the plan holds it', ['W-05 (NEEDS-DECISION)']]]);
+  // The plan was edited after the pin.
+  fs.appendFileSync(p.plan, 'edited during the run\n');
+  assert.ok(planItems(close(w), 'gap').some((i) => /do not cover this version/.test(i.detail)));
+  // The run file's plan entry has a shape.
+  const bad = oneOp();
+  runFile(bad, { plan: { receipt: 'x.json', selected: [], notRun: [{ id: 'W-01' }] } });
+  assert.deepEqual(gaps(close(bad)).filter((i) => i.topic === 'request').map((i) => i.detail.replace('run.json: ', '').split(' ')[0]), ['plan.selected', 'each']);
+});
+
+test('close: passes are counted by the kind of expectation behind them, and a derived expectation is for the report to explain', async () => {
+  const w = oneOp();
+  runFile(w);
+  await runIds(w, 'interface', ['A', 'B']);
+  const plain = close(w);
+  assert.deepEqual([plain.summary.passedBySource, plain.summary.items.filter((i) => i.kind === 'judgment').length], [{ specified: 2 }, 0]);
+  await runIds(w, 'derived', ['C'], { derived: true });
+  const d = close(w);
+  assert.deepEqual([d.exitCode, d.summary.passedBySource], [0, { specified: 2, derived: 1 }]);
+  assert.match(d.summary.items.find((i) => i.kind === 'judgment' && i.topic === 'verdicts').detail, /1 scenario\(s\) passed on a derived expectation: the report names what each value was derived from/);
+  assert.match(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8'), /^- Passed, by expectation source: specified 2, derived 1$/m);
 });

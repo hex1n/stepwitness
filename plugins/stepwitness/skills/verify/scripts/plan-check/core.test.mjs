@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { holds, seeded } from '../testing/random.mjs';
 import { coverageMarkdown, lintPlan, parsePlan, planCoverage, resolvePlan, stepRefs } from './core.mjs';
+import { PLAN_RECEIPT, checkPlanReceipt, pinPlan } from './pin.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const V1 = 'Execution handoff: execution-anchors/v1\n\n';
@@ -477,4 +479,116 @@ test('invariant: text that names a route but does not start with it is reported 
     if (steps.length) return `"${ref}" took steps ${J(steps)}`;
     return J(rules) !== J(['reference-unparsed']) && `"${ref}" lint ${J(rules)}`;
   });
+});
+
+// ---------- pin: the receipt of a plan version ----------
+
+const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const LIST = `# Approved writes
+
+| ID | Write | Expected result |
+|---|---|---|
+| W-01 | create one order | SUCCESS, one row |
+| W-02 | create a duplicate | DUPLICATE, no row |
+| W-03 | cancel the order | NEEDS-DECISION: the contract does not say |
+`;
+/** A directory with a plan file in it. */
+function planDir(text, name = 'plan.md') {
+  const dir = tmp(), plan = path.join(dir, name);
+  fs.writeFileSync(plan, text);
+  return { dir, plan, receipt: path.join(dir, 'plan.receipt.json'), resolved: path.join(dir, 'plan.resolved.json') };
+}
+
+test('pin: a tree plan gets its resolve output and a receipt that pins both; a held node holds what lies under it, and lint errors stop the pin', () => {
+  const p = planDir(V1 + `### SC-G group BLOCKED\n\n- **Capabilities**: entry only\n\n${full('SC-G-1').replace('###', '####')}\n${full('SC-2')}`);
+  const r = pinPlan({ plan: p.plan, out: p.receipt, resolved: p.resolved });
+  assert.deepEqual([r.format, r.kind, r.plan.path, r.plan.sha256, r.resolved.path, r.check], [PLAN_RECEIPT, 'tree', 'plan.md', sha(p.plan), 'plan.resolved.json', null]);
+  assert.deepEqual(r.ids, [{ id: 'SC-G-1', held: ['BLOCKED'] }, { id: 'SC-2', held: [] }]);
+  assert.equal(JSON.parse(fs.readFileSync(p.resolved, 'utf8')).plan.sha256, r.plan.sha256);
+  assert.deepEqual(checkPlanReceipt(p.receipt).problems, []);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, resolved: p.resolved, ids: ['SC-2'] }), /--ids is for a list plan/);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt }), /needs --resolved FILE/);
+  const broken = planDir(V1 + full('SC-1').replace('- **Expected Results**: one order with item A\n', ''));
+  assert.throws(() => pinPlan({ plan: broken.plan, out: broken.receipt, resolved: broken.resolved }), /lint has \d+ error\(s\); repair them before the pin/);
+});
+
+test('pin: a list plan names its IDs, each of which stands in the plan; a tree with its declaration removed is not a list', () => {
+  const p = planDir(LIST);
+  const r = pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01', 'W-02', 'W-03'] });
+  assert.deepEqual([r.kind, r.resolved, r.ids], ['list', undefined, [{ id: 'W-01', held: [] }, { id: 'W-02', held: [] }, { id: 'W-03', held: ['NEEDS-DECISION'] }]]);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01', 'W-0'] }), /ID W-0 does not stand in the plan/);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt }), /a list plan needs --ids/);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01'], resolved: p.resolved }), /--resolved is for a plan with a scenario tree/);
+  const stripped = planDir(full('SC-1'));
+  assert.throws(() => pinPlan({ plan: stripped.plan, out: stripped.receipt, ids: ['SC-1'] }), /has scenario blocks \(SC-1\) and no execution-anchors\/v1 declaration/);
+});
+
+test('pin: the check names the version it read; that version is the one pinned before or the current one, and a later change of the plan shows', () => {
+  const p = planDir(LIST), record = path.join(p.dir, 'check.md');
+  fs.writeFileSync(record, 'Checked by a fresh context. One finding: W-02 expects the wrong code.\n');
+  const first = pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01', 'W-02', 'W-03'] });
+  const other = 'f'.repeat(64);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01'], check: { checked: other, record, independent: true } }), /is neither the plan as it is now .* nor the version pinned before/);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01'], check: { checked: 'abc', record, independent: true } }), /--checked is the SHA-256/);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01'], check: { checked: first.plan.sha256, record: path.join(p.dir, 'none.md'), independent: true } }), /--check-record is the file/);
+  assert.throws(() => pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01'], check: { checked: first.plan.sha256, record } }), /say --independent or --self-check/);
+  // The plan is repaired after the check, and pinned again with the version the checker read.
+  fs.writeFileSync(p.plan, LIST.replace('DUPLICATE, no row', 'ALREADY_EXISTS, no row'));
+  const final = pinPlan({ plan: p.plan, out: p.receipt, ids: ['W-01', 'W-02', 'W-03'], check: { checked: first.plan.sha256, record, independent: true, by: 'fresh-context subagent' } });
+  assert.deepEqual([final.check.checked, final.check.independent, final.check.by, final.check.record.path, final.plan.sha256 === first.plan.sha256], [first.plan.sha256, true, 'fresh-context subagent', 'check.md', false]);
+  assert.deepEqual(checkPlanReceipt(p.receipt).problems, []);
+  // With no earlier pin, only the current version can be the checked one.
+  const fresh = planDir(LIST), rec2 = path.join(fresh.dir, 'check.md');
+  fs.writeFileSync(rec2, 'self check\n');
+  assert.throws(() => pinPlan({ plan: fresh.plan, out: fresh.receipt, ids: ['W-01'], check: { checked: other, record: rec2, independent: false } }), /pin the plan before the check/);
+  assert.equal(pinPlan({ plan: fresh.plan, out: fresh.receipt, ids: ['W-01'], check: { checked: sha(fresh.plan), record: rec2, independent: false } }).check.independent, false);
+  // The plan, the check record or an older file under the same name: each is another version than the pinned one.
+  fs.appendFileSync(p.plan, '| W-04 | added after the check | SUCCESS |\n');
+  assert.deepEqual(checkPlanReceipt(p.receipt).problems.map((x) => x.code), ['plan-changed']);
+  fs.writeFileSync(p.plan, LIST);
+  assert.match(checkPlanReceipt(p.receipt).problems[0].detail, /the plan plan\.md changed since the pin: pinned [0-9a-f]{12}, now [0-9a-f]{12}/);
+  fs.appendFileSync(record, 'edited later\n');
+  assert.deepEqual(checkPlanReceipt(p.receipt).problems.map((x) => x.code), ['plan-changed', 'record-changed']);
+  fs.rmSync(p.plan);
+  assert.deepEqual(checkPlanReceipt(p.receipt).problems.map((x) => x.code), ['plan-missing', 'record-changed']);
+  assert.deepEqual(checkPlanReceipt(path.join(p.dir, 'check.md')).problems.map((x) => x.code), ['receipt-unreadable']);
+});
+
+test('pin: a plan that changes another pins the version of its base; the IDs in force are its own and the rest of the base, and a changed base shows', () => {
+  const base = planDir(LIST);
+  pinPlan({ plan: base.plan, out: base.receipt, ids: ['W-01', 'W-02', 'W-03'] });
+  const delta = path.join(base.dir, 'plan-t4.md'), deltaReceipt = path.join(base.dir, 'plan-t4.receipt.json');
+  fs.writeFileSync(delta, '# On the test environment\n\nEverything of plan.md stays in force. Differences:\n\n| ID | Change |\n|---|---|\n| W-03 | cancel: decided, expect CANCELLED |\n| W-05 | new: export |\n');
+  const r = pinPlan({ plan: delta, out: deltaReceipt, ids: ['W-03', 'W-05'], base: base.receipt });
+  assert.deepEqual([r.base.path, r.base.plan.sha256], ['plan.receipt.json', sha(base.plan)]);
+  const c = checkPlanReceipt(deltaReceipt);
+  assert.deepEqual([c.problems, c.chain, c.ids.map((i) => `${i.id}@${i.from}${i.held.length ? '!' : ''}`)], [[], ['plan-t4.md', 'plan.md'], ['W-03@plan-t4.md', 'W-05@plan-t4.md', 'W-01@plan.md', 'W-02@plan.md']]);
+  // A plan that restates nothing needs no IDs of its own.
+  const same = path.join(base.dir, 'plan-same.md');
+  fs.writeFileSync(same, '# Same checks, another target\n');
+  assert.deepEqual(pinPlan({ plan: same, out: path.join(base.dir, 'same.receipt.json'), base: base.receipt }).ids, []);
+  assert.equal(checkPlanReceipt(path.join(base.dir, 'same.receipt.json')).ids.length, 3);
+  // The base plan changes after the pin.
+  fs.appendFileSync(base.plan, '\nOne more line.\n');
+  assert.deepEqual(checkPlanReceipt(deltaReceipt).problems.map((x) => x.code), ['base:plan-changed']);
+  assert.throws(() => pinPlan({ plan: delta, out: deltaReceipt, ids: ['W-05'], base: base.receipt }), /the base receipt cannot be used: the plan plan\.md changed since the pin/);
+  // The base receipt is written again: it is no longer the one that was pinned.
+  pinPlan({ plan: base.plan, out: base.receipt, ids: ['W-01'] });
+  assert.deepEqual(checkPlanReceipt(deltaReceipt).problems.map((x) => x.code), ['base-changed']);
+  fs.rmSync(base.receipt);
+  assert.deepEqual(checkPlanReceipt(deltaReceipt).problems.map((x) => x.code), ['base-missing']);
+});
+
+test('cli: pin writes the receipt and says what the checker needs; the check options go together', () => {
+  const p = planDir(LIST), record = path.join(p.dir, 'check.md');
+  fs.writeFileSync(record, 'nothing found\n');
+  const cli = (...args) => spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'pin', p.plan, '--out', p.receipt, ...args], { encoding: 'utf8' });
+  const first = cli('--ids', 'W-01,W-02, W-03');
+  assert.deepEqual([first.status, /^list plan [0-9a-f]{12}: 3 ID\(s\), 1 held -> /.test(first.stdout), first.stdout.includes(`give the checker the plan and this hash: ${sha(p.plan)}`)], [0, true, true]);
+  const ids = path.join(p.dir, 'ids.txt');
+  fs.writeFileSync(ids, 'W-01\nW-02\n');
+  const done = cli('--ids-file', ids, '--checked', sha(p.plan), '--check-record', record, '--self-check');
+  assert.deepEqual([done.status, /check on record: version [0-9a-f]{12} was checked; by the author, not independent/.test(done.stdout)], [0, true]);
+  assert.deepEqual([cli('--ids', 'W-01', '--independent').status, cli('--ids', 'W-01', '--ids-file', ids).status, cli().status], [2, 2, 2]);
+  assert.match(cli('--ids', 'W-01', '--independent', '--self-check', '--checked', sha(p.plan), '--check-record', record).stderr, /--independent or --self-check, not both/);
 });

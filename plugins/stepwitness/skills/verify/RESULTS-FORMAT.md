@@ -172,6 +172,7 @@ executor writes it at the first step and adds to it as facts change.
 | `scope.inventory` | The inventory, as a path relative to the run directory. Without one, `scope.noInventory` gives the reason. |
 | `scope.exclusions` | `[{ "what", "reason" }]`: what the run leaves out and why. `layer:page` or `layer:interface` names a whole layer. |
 | `targets` | Each environment and entry the run used, and whether it is shared. A local process that reaches a shared store is a shared target. The runner's `--target` is the `environment` of one of them. |
+| `plan` | Only when the run executes a formal plan: `{ "receipt", "selected", "notRun" }`. `receipt` is the path of the plan receipt, relative to the run directory. `selected` lists the IDs selected before execution. `notRun` is `[{ "id", "reason" }]`: each selected ID that did not run and has no record of the runner. |
 
 ## Close (`verify-delivery/1`)
 
@@ -179,6 +180,7 @@ executor writes it at the first step and adds to it as facts change.
 node scripts/results/cli.mjs close --run DIR --preview
 node scripts/results/cli.mjs close --run DIR --final --report FILE
 node scripts/results/cli.mjs close --run DIR --check [--request FILE]
+node scripts/results/cli.mjs close --plan RECEIPT.json
 ```
 
 The three modes reconcile the run directory in the same way:
@@ -196,6 +198,9 @@ and exits 1. `--outside` accepts a directory the user named that is not
 `.stepwitness/runs/{id}`. The summary then holds `outside: true`, and the close
 lists the option for the report to state.
 
+`--plan` closes a plan that is delivered on its own. It needs no run directory and
+writes nothing. It reconciles the `plan` topic below, without the selection.
+
 Exit codes: 0 when there is no gap, 1 when there is one, 2 for usage or input
 errors. A failed scenario is a finding and does not change the exit code.
 
@@ -209,9 +214,14 @@ Each reconciled item is one of four kinds:
 | `n-a` | A check that does not apply, with the reason. |
 
 `unfinished` lists the work that the request called for and the run did not
-complete. It holds scenarios that are `blocked`, `unverified` or `skipped`,
-inventory items not reached, and the exclusions of the run file. `completeness` is
-`verified-complete`, `verified-with-unfinished`, or `unverifiable` when any gap
+complete or did not verify:
+
+- scenarios that are `blocked`, `unverified` or `skipped`
+- inventory items not reached
+- the exclusions of the run file
+- the `notRun` IDs of its plan
+
+`completeness` is `verified-complete`, `verified-with-unfinished`, or `unverifiable` when any gap
 exists. A run whose scenarios all failed can be `verified-complete`. A run with
 nothing judged cannot.
 
@@ -219,7 +229,8 @@ nothing judged cannot.
 |---|---|
 | `request` | The run file is present and usable, the directory is the run's, and the run answers the caller's request when one is given. |
 | `layers` | Each layer the request names has scenarios behind it, or an exclusion with a reason. |
-| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. |
+| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. `passedBySource` counts the passes per source. A pass on a `derived` expectation is listed for the report to state: what the value was derived from, and that it does not come from the response under test. |
+| `plan` | The plan, its `resolve` output, its base and its check record are the pinned versions. A check is on record. A check by the author, a revision after the check, a list plan and each held ID are listed for the delivery to state. With `plan` in the run file: each selected ID is an ID of the plan and has a record or a reason in `notRun`, not both. A held ID did not run. |
 | `evidence` | Each results file has a receipt, and an interface results file is judged again from its evidence. |
 | `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. |
 | `scope` | The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory". `perOperation` gives reach and the cases judged out of the cases that cover it. |
@@ -231,6 +242,7 @@ nothing judged cannot.
 | `delivery` | In `--check`: the directory is sealed and unchanged. |
 
 It reconciles interface results. It does not judge whether an expectation or a
-query trace is right. It does not reconcile page captures, plans or written data.
-The report states those as the other files require. For a harness recipe, it
+query trace is right. It does not reconcile page captures or written data. The
+report states those as the other files require. For a plan, it checks the versions
+and the selection. It does not judge what the plan says. For a harness recipe, it
 checks that a record backs the line. It does not judge what the recipe says.

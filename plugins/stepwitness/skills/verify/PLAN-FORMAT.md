@@ -6,6 +6,11 @@ earlier steps. `plan-check` parses a plan by these rules: `lint` checks it, and
 the executor never receives, and some layouts fail without any message. Each such
 rule below says so.
 
+A plan without a scenario tree is a list plan. It holds a table or a list of
+checks, each with an ID. A list plan does not declare the format, and `lint` and
+`resolve` skip it. A plan that holds scenario blocks declares the format. `pin` refuses scenario
+blocks without the declaration.
+
 ## Effective scenario facts
 
 Declare `Execution handoff: execution-anchors/v1` in the overview. You may localize
