@@ -12,6 +12,7 @@ import { runCheck } from '../capture-check/core.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { pinPlan } from '../plan-check/pin.mjs';
 import { parseCloseArgs } from './cli.mjs';
+import { PROPERTIES, createScope, effectsProblems, effectsText, openBoundary, readLedger, writeFacts } from './boundary.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'results-'));
@@ -823,4 +824,441 @@ test('close: a capture verdict edited by hand, a hand-written capture record and
   const q = close(gated);
   assert.ok(pageItems(q, 'judgment').some((i) => /^requests of the target: 1 reached the backend, 1 stopped by the write gate/.test(i.detail)));
   assert.deepEqual(q.summary.entries.map((x) => x.files), [['capcheck/results.json']]);
+});
+
+// ---------- the write boundary ----------
+
+const HOLD = Object.fromEntries(PROPERTIES.map((p) => [p, { holds: true, basis: [`${p}: read in OrderService`] }]));
+const CREATE = (over = {}) => ({ id: 'E-create', target: 'test', entry: 'app', operation: 'create', trace: { verdict: 'writes', basis: ['OrderService.create inserts one row'] },
+  effects: [{ landing: 'table orders', shared: true }], properties: HOLD, need: 'one order to read back and delete', records: 'creates', limits: { maxAttempts: 2, creates: 1 },
+  cleanup: ['delete the order, then read it back'], ...over });
+const GET = { id: 'E-get', target: 'test', entry: 'app', operation: 'get', trace: { verdict: 'read-only', basis: ['OrderService.get only selects'] } };
+const DELETE = CREATE({ id: 'E-delete', operation: 'delete', records: 'own', need: 'remove the order this run created', limits: { maxAttempts: 2 }, cleanup: [] });
+const call = (operation, over = {}) => ({ target: 'test', entry: 'app', operation, input: {}, scenario: 'W-01', ...over });
+const idGuard = { 'app delete': (input) => ({ ok: true, ids: [input.id] }) };
+
+/** A run directory on a shared target with the given effect facts, the texts of a request and its reply, and a checked plan. */
+function writeRun(operations = [GET, CREATE(), DELETE], { shared = true, rule, check = 'independent' } = {}) {
+  const w = workspace([{ id: 'OP1', kind: 'operation', name: 'create', call: 'create' }]);
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared }] });
+  w.effects = (ops, r = rule) => write(w.run, 'effects.json', { format: 'effects/1', ...(r && { rule: r }), operations: ops });
+  w.effects(operations);
+  w.request = path.join(w.run, 'request-A1.md');
+  w.reply = path.join(w.run, 'reply-A1.md');
+  fs.writeFileSync(w.request, 'May the run create one order on test and delete it?\n');
+  fs.writeFileSync(w.reply, 'Yes.\n');
+  w.plan = pinned(w, check);
+  w.approve = (ops = ['E-create', 'E-delete'], extra = {}) => createScope({ runDir: w.run, operations: ops, basis: 'approval', request: w.request, reply: w.reply, plan: w.plan.receipt, ...extra });
+  w.open = (o) => openBoundary(w.run, o);
+  w.ledger = () => readLedger(w.run).records;
+  return w;
+}
+const code = (d) => (d.ok ? 'ok' : d.code);
+
+test('boundary: a read-only run has none; a call goes out only when its operation is traced, a traced read needs no scope and leaves no ledger', () => {
+  const bare = workspace();
+  runFile(bare);
+  assert.equal(openBoundary(bare.run), null);
+  const w = writeRun([GET, CREATE(), CREATE({ id: 'E-sync', operation: 'sync', trace: { verdict: 'unknown', basis: ['the job is outside the code at hand'] }, records: 'none', limits: { maxAttempts: 1 }, cleanup: [] })]);
+  const b = w.open();
+  assert.deepEqual(b.admit(call('get')), { ok: true, read: true, operation: 'E-get' });
+  assert.equal(fs.existsSync(path.join(w.run, 'ledger.jsonl')), false);
+  // An operation that nobody traced, one on another environment, a write and an unfinished trace: none is sent.
+  assert.deepEqual(['list', 'create', 'sync'].map((op) => code(b.admit(call(op)))), ['no-trace', 'no-scope', 'no-scope']);
+  assert.equal(code(b.admit(call('get', { target: 'prod' }))), 'no-trace');
+  assert.match(b.admit(call('list')).reason, /not in effects\.json: trace it before the call/);
+  // Facts that cannot be read stop everything, the reads too.
+  fs.writeFileSync(path.join(w.run, 'effects.json'), '{ "format": "effects/1", "operations": [{ "id": "E-get" }] }');
+  assert.equal(code(b.admit(call('get'))), 'facts');
+});
+
+test('boundary: effects.json states each write in full; what is missing is named', () => {
+  const bad = (over) => effectsProblems({ format: 'effects/1', operations: [CREATE(over)] });
+  assert.deepEqual(effectsProblems({ format: 'effects/1', operations: [GET, CREATE(), DELETE] }), []);
+  assert.match(bad({ effects: [] })[0], /lists each place it lands/);
+  assert.match(bad({ effects: [{ landing: 'table orders' }] })[0], /shared true or false/);
+  assert.match(bad({ need: '' })[0], /why the run needs the call/);
+  assert.match(bad({ limits: { creates: 1 } })[0], /cap on send attempts/);
+  assert.match(bad({ limits: { maxAttempts: 2 } })[0], /how many records the run needs to create/);
+  assert.match(bad({ cleanup: [] })[0], /removed and read back/);
+  assert.match(bad({ records: 'any' })[0], /records must be/);
+  assert.match(bad({ properties: { own: { holds: true } } })[0], /holds with no basis/);
+  assert.match(bad({ trace: { verdict: 'writes', basis: [] } })[0], /where the trace was read/);
+  assert.match(bad({ limits: { maxAttempts: 2, creates: 1, rejectionsAreLimit: true } })[0], /needs limits\.expectedRejections/);
+  assert.match(effectsProblems({ format: 'effects/1', operations: [GET, GET] }).join('|'), /used twice.*listed twice/);
+  assert.match(effectsProblems({ format: 'effects/1', rule: { source: 'AGENTS.md' }, operations: [GET] })[0], /states where/);
+});
+
+test('boundary: an approval needs the request, the reply and, on something shared, a checked plan; the version is written once and its hash goes on the ledger', () => {
+  const w = writeRun();
+  assert.throws(() => createScope({ runDir: w.run, operations: ['E-create'], basis: 'approval', reply: w.reply, plan: w.plan.receipt }), /needs the request as a file/);
+  fs.writeFileSync(w.reply, '  \n');
+  assert.throws(() => w.approve(), /needs the reply as a file/);
+  fs.writeFileSync(w.reply, 'Yes.\n');
+  assert.throws(() => w.approve(['E-create'], { plan: undefined }), /needs the formal plan and its check/);
+  assert.throws(() => w.approve(['E-get']), /traced read-only: it needs no scope/);
+  assert.throws(() => w.approve(['E-none']), /lists no operation E-none/);
+  const unchecked = writeRun(undefined, { check: null });
+  assert.throws(() => unchecked.approve(), /has no check on record/);
+  const a1 = w.approve();
+  assert.deepEqual([a1.version, a1.scope.basis.kind, a1.scope.operations.map((o) => [o.id, o.shared, o.limits.maxAttempts]), a1.scope.plan.independent],
+    ['A1', 'approval', [['E-create', true, 2], ['E-delete', true, 2]], true]);
+  assert.deepEqual(w.ledger().map((r) => [r.seq, r.type, r.version, r.operations]), [[1, 'scope', 'A1', ['E-create', 'E-delete']]]);
+  assert.equal(w.approve(['E-create']).version, 'A2');
+  // A version edited after it was fixed stops every write of the run.
+  fs.writeFileSync(a1.file, fs.readFileSync(a1.file, 'utf8').replace('"maxAttempts": 2', '"maxAttempts": 9'));
+  const d = w.open().admit(call('create'));
+  assert.deepEqual([d.code, /scope A1: it changed after it was fixed/.test(d.reason)], ['scope-changed', true]);
+  // A version put there by hand is not one.
+  const forged = writeRun();
+  fs.mkdirSync(path.join(forged.run, 'scope'));
+  fs.writeFileSync(path.join(forged.run, 'scope', 'A1.json'), JSON.stringify({ ...a1.scope, run: RUN }));
+  assert.match(forged.open().admit(call('create')).reason, /the ledger holds no record of it/);
+});
+
+test('boundary: the project rule is a basis only with its source in the project and all four properties held; a local basis covers nothing shared', () => {
+  const rule = { source: 'AGENTS.md', quote: 'This project adopts the four-property rule for its test environment.' };
+  const w = writeRun();
+  // Four properties filled in as held do not adopt the rule.
+  assert.throws(() => createScope({ runDir: w.run, operations: ['E-create'], basis: 'rule' }), /declares no rule: the project has not adopted/);
+  w.effects([GET, CREATE(), DELETE], rule);
+  assert.throws(() => createScope({ runDir: w.run, operations: ['E-create'], basis: 'rule' }), /source AGENTS\.md does not exist in the project/);
+  fs.writeFileSync(path.join(w.ws, '..', 'AGENTS.md'), '# Rules\n\nSomething else.\n');
+  assert.throws(() => createScope({ runDir: w.run, operations: ['E-create'], basis: 'rule' }), /does not hold the quoted sentence/);
+  fs.writeFileSync(path.join(w.ws, '..', 'AGENTS.md'), '# Rules\n\nThis project adopts the four-property\nrule for its test environment.\n');
+  w.effects([GET, CREATE({ properties: { ...HOLD, recoverable: { holds: null } } }), DELETE], rule);
+  assert.throws(() => createScope({ runDir: w.run, operations: ['E-create', 'E-delete'], basis: 'rule' }), /E-create: a property fails, is not confirmed or has no basis; put the operation into an authorization request/);
+  w.effects([GET, CREATE(), DELETE], rule);
+  const a1 = createScope({ runDir: w.run, operations: ['E-create'], basis: 'rule' });
+  assert.deepEqual([a1.scope.basis, a1.scope.plan], [{ kind: 'rule', ...rule }, null]);
+  assert.equal(code(w.open().admit(call('create'))), 'ok');
+  // The declaration is withdrawn from the project: the version no longer sends.
+  fs.writeFileSync(path.join(w.ws, '..', 'AGENTS.md'), '# Rules\n');
+  assert.equal(code(w.open().admit(call('create'))), 'basis');
+  assert.throws(() => createScope({ runDir: w.run, operations: ['E-create'], basis: 'local' }), /land on something shared: a local basis does not cover them/);
+  // A local process that writes a shared store is held as shared.
+  const local = writeRun([CREATE({ effects: [{ landing: 'local table', shared: false }, { landing: 'shared cache', shared: true }] })], { shared: false });
+  assert.throws(() => createScope({ runDir: local.run, operations: ['E-create'], basis: 'local' }), /land on something shared/);
+  const own = writeRun([CREATE({ effects: [{ landing: 'local table', shared: false }] })], { shared: false });
+  assert.equal(createScope({ runDir: own.run, operations: ['E-create'], basis: 'local' }).scope.operations[0].shared, false);
+  assert.equal(code(own.open().admit(call('create'))), 'ok');
+});
+
+test('boundary: the attempt is on the ledger before the call and holds its quota; retries count, and an outcome that is not known stops the next attempt until the state is read back', () => {
+  const w = writeRun();
+  w.approve();
+  const b = w.open();
+  assert.deepEqual(b.admit(call('create', { dry: true })), { ok: true, operation: 'E-create', scope: 'A1' });
+  assert.equal(w.ledger().length, 1);
+  const first = b.admit(call('create', { input: { name: 'run-1' } }));
+  assert.deepEqual([first.ok, first.callId, first.scope], [true, 'C-1', 'A1']);
+  assert.deepEqual(w.ledger().slice(-1).map((r) => [r.type, r.callId, r.scope, r.operation, r.scenario, /^[0-9a-f]{64}$/.test(r.input)]), [['attempt', 'C-1', 'A1', 'E-create', 'W-01', true]]);
+  // The call is out and nothing came back: a crash here leaves exactly this.
+  assert.deepEqual([code(b.admit(call('create'))), /C-1: it is not known whether the earlier attempt took effect/.test(b.admit(call('create')).reason)], ['unsettled', true]);
+  b.settle('C-1', { outcome: 'unknown', detail: 'adapter timed out after 60000 ms' });
+  assert.equal(code(b.admit(call('create'))), 'unsettled');
+  assert.throws(() => b.record('read-back', { callId: 'C-1', found: 0 }), /evidence names where the read is kept/);
+  b.record('read-back', { callId: 'C-1', found: 0, evidence: 'interface/evidence/W-01.json' });
+  const second = b.admit(call('create'));
+  assert.equal(second.callId, 'C-2');
+  b.settle('C-2', { outcome: 'answered' });
+  // The quota is not returned: two attempts went out under a cap of two.
+  assert.deepEqual([code(b.admit(call('create'))), /2 of 2 send attempt\(s\) are used/.test(b.admit(call('create')).reason)], ['attempts', true]);
+  // An attempt that the caller never sent does not count.
+  const other = writeRun();
+  other.approve();
+  const o = other.open(), c1 = o.admit(call('delete', { ids: [] , dry: true }));
+  assert.equal(c1.code, 'no-guard');
+  const n1 = o.admit(call('create'));
+  o.settle(n1.callId, { outcome: 'not-sent', detail: 'adapter did not start' });
+  const n2 = o.admit(call('create'));
+  o.settle(n2.callId, { outcome: 'answered' });
+  assert.equal(code(o.admit(call('create', { dry: true }))), 'ok');
+  assert.throws(() => o.settle('C-9', { outcome: 'answered' }), /no attempt C-9 is on the ledger/);
+  assert.throws(() => o.settle('C-1', { outcome: 'sent' }), /outcome must be one of/);
+});
+
+test('boundary: what was fixed is what is sent; a changed limit, landing, shared flag, reply, plan or guard needs a new version', () => {
+  const w = writeRun();
+  const guards = path.join(w.ws, 'harness', 'guards.mjs');
+  fs.mkdirSync(path.dirname(guards), { recursive: true });
+  fs.writeFileSync(guards, 'export default {};\n');
+  w.approve(['E-create', 'E-delete'], { guards });
+  const b = w.open({ guardsFile: guards });
+  const refused = (re, how = b) => { const d = how.admit(call('create', { dry: true })); assert.equal(d.ok, false, re); assert.match(d.reason, re); return d.code; };
+  assert.equal(code(b.admit(call('create', { dry: true }))), 'ok');
+  // The number was approved as 2: a table edited to 5 afterwards does not stretch the approval.
+  w.effects([GET, CREATE({ limits: { maxAttempts: 5, creates: 1 } }), DELETE]);
+  assert.equal(refused(/E-create is no longer what scope A1 fixed \(its limits\): fix a new version/), 'facts-changed');
+  w.effects([GET, CREATE({ effects: [{ landing: 'table orders', shared: true }, { landing: 'shared cache', shared: true }] }), DELETE]);
+  refused(/where it lands/);
+  w.effects([GET, CREATE({ records: 'none' }), DELETE]);
+  refused(/which records it may touch/);
+  w.effects([GET, CREATE(), DELETE]);
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared: false }] });
+  refused(/whether the target is shared/);
+  runFile(w, { targets: [{ environment: 'staging', entry: 'rpc', shared: true }] });
+  refused(/names target test; run\.json does not/);
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared: true }] });
+  fs.writeFileSync(w.reply, 'Yes, and anything else you need.\n');
+  assert.equal(refused(/scope A1: the reply it cites is gone or changed/), 'basis');
+  fs.writeFileSync(w.reply, 'Yes.\n');
+  fs.appendFileSync(w.plan.plan, '| W-06 | drop the table | gone |\n');
+  refused(/its plan no longer matches the receipt/);
+  fs.writeFileSync(w.plan.plan, PLAN_TEXT);
+  refused(/it was fixed with the guards .*guards\.mjs; this run loads none/, w.open());
+  fs.writeFileSync(guards, 'export default { "app create": () => true };\n');
+  refused(/the guards changed after it was fixed/);
+  // A new version on a new basis covers the changed facts, and the attempts made before still count.
+  fs.writeFileSync(guards, 'export default {};\n');
+  const c1 = b.admit(call('create'));
+  b.settle(c1.callId, { outcome: 'answered', rejected: true });
+  w.effects([GET, CREATE({ limits: { maxAttempts: 2, creates: 1, expectedRejections: 1, rejectionsAreLimit: true } }), DELETE]);
+  refused(/its limits/);
+  assert.equal(w.approve(['E-create']).version, 'A2');
+  assert.equal(refused(/1 business rejection\(s\) reached the limit the scope states/, w.open()), 'rejections');
+});
+
+test('boundary: a call may touch only records that this run created and still holds, or that the scope names; on something shared the project guard reads them from the input', () => {
+  const w = writeRun([GET, CREATE({ limits: { maxAttempts: 3, creates: 1 } }), DELETE, CREATE({ id: 'E-pin', operation: 'pin', records: { fixed: ['F-1'] }, limits: { maxAttempts: 2 }, cleanup: [] })]);
+  w.approve(['E-create', 'E-delete', 'E-pin']);
+  // No guard: the tool cannot tell which record the input names, so the shared change stays blocked.
+  assert.deepEqual([w.open().admit(call('delete', { ids: ['N-1'] })).code, /with no check of the input before sending, the write stays blocked/.test(w.open().admit(call('delete', { ids: ['N-1'] })).reason)], ['no-guard', true]);
+  const b = w.open({ guards: { ...idGuard, 'app pin': (input) => ({ ok: true, ids: [input.id] }), 'app create': (input) => (input.name?.startsWith('run-') ? true : 'the name does not carry the run marker') } });
+  assert.match(b.admit(call('create', { input: { name: 'order' } })).reason, /the project's guard refused the input: the name does not carry the run marker/);
+  assert.match(b.admit(call('delete', { input: { id: 'X-9' } })).reason, /X-9: not a record that this run created and registered/);
+  const made = b.admit(call('create', { input: { name: 'run-1' } }));
+  b.settle(made.callId, { outcome: 'answered' });
+  // The caller's own claim does not replace what the guard read from the input.
+  assert.equal(b.admit(call('delete', { input: { id: 'X-9' }, ids: ['N-1'] })).code, 'records');
+  b.register(made.callId, 'N-1');
+  assert.deepEqual([code(b.admit(call('create', { input: { name: 'run-2' } }))), /1 of 1 needed record\(s\) are created/.test(b.admit(call('create', { input: { name: 'run-2' } })).reason)], ['creates', true]);
+  const gone = b.admit(call('delete', { input: { id: 'N-1' } }));
+  assert.deepEqual([gone.ok, w.ledger().slice(-1)[0].ids], [true, ['N-1']]);
+  b.settle(gone.callId, { outcome: 'answered' });
+  b.record('cleaned', { id: 'N-1', callId: gone.callId });
+  // A removed record is still this run's: its absence may be read back through an operation that changes state.
+  assert.equal(code(b.admit(call('delete', { input: { id: 'N-1' }, dry: true }))), 'ok');
+  assert.deepEqual([b.admit(call('pin', { input: { id: 'F-2' } })).code, code(b.admit(call('pin', { input: { id: 'F-1' }, dry: true })))], ['records', 'ok']);
+  // A guard that throws, answers later or answers anything but true does not pass.
+  for (const g of [() => { throw new Error('boom'); }, async () => true, () => undefined, () => ({ ok: false, reason: 'no' })]) {
+    assert.equal(w.open({ guards: { 'app pin': g } }).admit(call('pin', { input: { id: 'F-1' } })).code, 'guard');
+  }
+  assert.throws(() => b.register('C-7', 'N-2'), /no attempt C-7/);
+  assert.throws(() => b.record('cleaned', { id: 'N-9' }), /no created record N-9/);
+  assert.throws(() => b.record('note', {}), /record type must be one of/);
+});
+
+test('boundary: an effect found after a call stays uncovered for that call; the version fixed afterwards covers only the calls after it', () => {
+  const w = writeRun([GET, CREATE({ records: 'none', limits: { maxAttempts: 3 }, cleanup: [] })]);
+  w.approve(['E-create']);
+  const b = w.open(), c1 = b.admit(call('create'));
+  b.settle(c1.callId, { outcome: 'answered' });
+  assert.throws(() => b.record('discovery', { operation: 'E-none', effect: { landing: 'shared cache', shared: true } }), /lists no operation E-none/);
+  assert.throws(() => b.record('discovery', { operation: 'E-create', effect: { landing: 'shared cache' } }), /with shared true or false/);
+  b.record('discovery', { operation: 'E-create', callId: c1.callId, effect: { landing: 'shared cache', shared: true }, note: 'the job also refreshes the cache' });
+  // Recorded, and the table not yet changed: the affected call stops all the same.
+  assert.deepEqual([code(b.admit(call('create'))), /an effect of E-create was found after scope A1 was fixed \(ledger record 4\)/.test(b.admit(call('create')).reason)], ['discovery', true]);
+  assert.match(writeFacts(w.run, []).items.filter((i) => i.kind === 'gap').map((i) => i.detail).join('|'), /the effect "shared cache" found for E-create is not in effects\.json/);
+  w.effects([GET, CREATE({ records: 'none', limits: { maxAttempts: 3 }, cleanup: [], effects: [{ landing: 'table orders', shared: true }, { landing: 'shared cache', shared: true }] })]);
+  assert.equal(code(b.admit(call('create'))), 'facts-changed');
+  assert.equal(w.approve(['E-create']).version, 'A2');
+  const c2 = b.admit(call('create'));
+  assert.deepEqual([c2.callId, c2.scope], ['C-2', 'A2']);
+  b.settle(c2.callId, { outcome: 'answered' });
+  const facts = writeFacts(w.run, []);
+  assert.deepEqual(facts.items.filter((i) => i.kind === 'gap'), []);
+  const kept = facts.items.filter((i) => i.kind === 'judgment').map((i) => i.detail);
+  assert.equal(kept.length, 1);
+  assert.match(kept[0], /^C-1 went out before the effect "shared cache" \(shared\) of E-create was known: no basis covered that effect for those call\(s\), and a later version covers only the calls after it/);
+  assert.deepEqual(facts.items.filter((i) => i.kind === 'verified').map((i) => i.detail).filter((d) => d.startsWith('scope')), ['scope A1 (approval, plan ../../../../plans/feat/plan.receipt.json) covered 1 attempt(s): E-create', 'scope A2 (approval, plan ../../../../plans/feat/plan.receipt.json) covered 1 attempt(s): E-create']);
+  // Found before any call of the operation: nothing went out uncovered, and the report says what was stopped.
+  const early = writeRun([GET, CREATE({ records: 'none', limits: { maxAttempts: 1 }, cleanup: [] })]);
+  early.approve(['E-create']);
+  early.open().record('discovery', { operation: 'E-create', effect: { landing: 'table orders', shared: true } });
+  assert.match(writeFacts(early.run, []).items.filter((i) => i.kind === 'judgment')[0].detail, /was found during the run, before a call that it affects/);
+});
+
+/** One runner pass of a create, read back, delete and read back journey through the boundary; `step` can cut it short. */
+async function journey(w, { until = 'end', guards = idGuard, deleteReply = { outcome: 'ok', data: {}, raw: 'deleted' }, out = 'interface' } = {}) {
+  const store = new Map();
+  const app = { fn: async ({ operation, input }) => {
+    if (operation === 'create') { store.set('N-1', input.name); return { outcome: 'ok', data: { id: 'N-1' }, raw: 'created' }; }
+    if (operation === 'get') return store.has(input.id) ? { outcome: 'ok', data: { id: input.id }, raw: 'found' } : { outcome: 'error', code: 'NOT_FOUND', message: 'no such order', raw: 'not found' };
+    if (operation === 'delete') { if (deleteReply.outcome === 'ok') store.delete(input.id); return deleteReply; }
+    throw new Error(`no operation ${operation}`);
+  } };
+  const boundary = openBoundary(w.run, { guards });
+  const run = openRun({ outDir: path.join(w.run, out), log: () => {}, runId: RUN, target: 'test', allowWrites: true, boundary, adapters: { app },
+    inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }] });
+  const entry = await run.scenario({ id: 'W-01', title: 'create, read back, delete', kind: 'write', covers: ['OP1'] }, async (s) => {
+    const made = await s.call('app', 'create', { name: 'run-1' });
+    s.boundary.register(made.callId, made.data.id);
+    s.check('created', await s.call('app', 'get', { id: made.data.id }), { type: 'derived', basis: 'the ID the create returned', value: { outcome: 'ok', data: { id: 'N-1' } } });
+    if (until === 'created') return;
+    const gone = await s.call('app', 'delete', { id: made.data.id });
+    s.boundary.record('cleaned', { id: made.data.id, callId: gone.callId });
+    if (until === 'cleaned') return;
+    const after = await s.call('app', 'get', { id: made.data.id });
+    s.boundary.record('read-back', { id: made.data.id, found: after.outcome === 'error' ? 0 : 1, evidence: `${out}/evidence/W-01.json` });
+    s.check('gone', after, { type: 'specified', basis: 'contract: a deleted order is not found', value: { outcome: 'error', code: 'NOT_FOUND', message: 'no such order' } });
+  });
+  run.finish(loadInventory(w.inv));
+  cite(w, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/${out}/results.json))`);
+  return { entry, boundary, store };
+}
+const writeItems = (r, kind) => r.summary.items.filter((i) => i.topic === 'writes' && (!kind || i.kind === kind)).map((i) => `${i.detail}${i.ids ? ` -- ${i.ids.join('; ')}` : ''}`);
+
+test('close: a write that went out with no effect facts is a gap; through the boundary the run closes once each call has its version and what it made is removed, read back and swept', async () => {
+  // No effects.json: the scenario wrote, and nothing on record covered the call.
+  const bare = workspace([{ id: 'OP1', kind: 'operation', name: 'create', call: 'create' }]);
+  runFile(bare, { targets: [{ environment: 'test', entry: 'rpc', shared: true }] });
+  const plain = openRun({ outDir: path.join(bare.run, 'interface'), log: () => {}, runId: RUN, target: 'test', allowWrites: true, adapters: { app: { fn: async () => ({ outcome: 'ok', data: { id: 'N-1' }, raw: 'created' }) } },
+    inputs: [{ role: 'inventory', path: bare.inv }, { role: 'cases', path: bare.cases }] });
+  await plain.scenario({ id: 'W-01', title: 'create', kind: 'write', covers: ['OP1'] }, async (s) => { s.check('made', await s.call('app', 'create', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { id: 'N-1' } } }); });
+  plain.finish(loadInventory(bare.inv));
+  cite(bare, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/interface/results.json))`);
+  assert.deepEqual(writeItems(close(bare), 'gap'), ['a write scenario reached the system, and the run directory holds no effects.json: no trace, scope or ledger stands behind the call -- W-01 (interface/results.json)']);
+  // A read-only run gets no item of the topic at all.
+  const reads = workspace();
+  runFile(reads);
+  await attempt(reads, 'interface', { one: OK, two: OK });
+  assert.deepEqual(writeItems(close(reads)), []);
+
+  const w = writeRun();
+  w.approve();
+  const { entry, boundary } = await journey(w);
+  assert.deepEqual([entry.status, entry.called.map((c) => c.operation)], ['passed', ['create', 'get', 'delete']]);
+  assert.deepEqual(w.ledger().map((r) => r.type), ['scope', 'attempt', 'result', 'created', 'attempt', 'result', 'cleaned', 'read-back']);
+  // Cleaned and read back, and no query by the marker yet: a record the ledger does not know would go unseen.
+  assert.deepEqual(writeItems(close(w), 'gap'), ['no query by the run marker is on the ledger after the last cleanup: a record the ledger does not know would go unseen']);
+  boundary.record('sweep', { marker: 'run-', found: 0, evidence: 'interface/evidence/W-01.json' });
+  const r = close(w);
+  assert.deepEqual([writeItems(r, 'gap'), r.summary.completeness], [[], 'verified-complete']);
+  assert.deepEqual(writeItems(r, 'verified'), ['effects.json traces 3 operation(s): 1 read-only, 2 state-changing',
+    'scope A1 (approval, plan ../../../../plans/feat/plan.receipt.json) covered 2 attempt(s): E-create, E-delete',
+    '2 attempt(s) and 1 created record(s), within what each scope version fixed',
+    '1 created record(s): 1 removed and read back, 0 kept; the query by the marker run- finds 0']);
+  assert.deepEqual(r.summary.writes.operations.map((o) => [o.id, o.attempts, o.maxAttempts, o.actualCreates, o.requiredCreates, o.actualRejections]), [['E-create', 1, 2, 1, 1, 0], ['E-delete', 1, 2, 0, 0, 0]]);
+  assert.match(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8'), /- Writes, E-create create via app on test: 1 of at most 2 attempt\(s\); created 1 of 1 needed; business rejections 0\n/);
+  // Delivered: the ledger and the scope take nothing more.
+  close(w, { mode: 'final', report: report(w, '# Report\n\nOne order created, read back and removed.\n') });
+  assert.throws(() => boundary.record('sweep', { marker: 'run-', found: 0, evidence: 'x' }), /delivered and sealed/);
+  assert.throws(() => w.approve(), /delivered and sealed/);
+  assert.equal(close(w, { mode: 'check' }).exitCode, 0);
+});
+
+test('close: what a run created and did not remove is named; the ledger says cleaned and the marker still finds a record is residue; kept needs a reason and, on something shared, an approval', async () => {
+  const left = writeRun();
+  left.approve();
+  const l = await journey(left, { until: 'created' });
+  // A read that found nothing before any cleanup shows no removal.
+  l.boundary.record('read-back', { id: 'N-1', found: 0, evidence: 'interface/evidence/W-01.json' });
+  assert.deepEqual(writeItems(close(left), 'gap'), ['created, and not shown removed: a record needs its cleanup and a read-back that finds nothing, or a kept record with the reason -- N-1 (C-1)',
+    'no query by the run marker is on the ledger after the last cleanup: a record the ledger does not know would go unseen']);
+  // The cleanup comes after that read: the earlier read does not stand for the one that is owed.
+  l.boundary.record('cleaned', { id: 'N-1' });
+  assert.match(writeItems(close(left), 'gap')[0], /N-1 \(C-1, cleaned, not read back\)/);
+  const half = writeRun();
+  half.approve();
+  const h = await journey(half, { until: 'cleaned' });
+  assert.match(writeItems(close(half), 'gap')[0], /N-1 \(C-1, cleaned, not read back\)/);
+  // The read after the cleanup still finds the record: it is not removed.
+  h.boundary.record('read-back', { id: 'N-1', found: 1, evidence: 'interface/evidence/W-01.json' });
+  assert.match(writeItems(close(half), 'gap')[0], /N-1 \(C-1, cleaned, not read back\)/);
+  h.boundary.record('read-back', { id: 'N-1', found: 0, evidence: 'interface/evidence/W-01.json' });
+  h.boundary.record('sweep', { marker: 'run-', found: 1, evidence: 'sweep.json' });
+  assert.deepEqual(writeItems(close(half), 'gap'), ['residue: the query by the marker run- still finds 1 record(s), and 0 are kept on record -- sweep.json']);
+  // Kept as a failure scene.
+  const kept = writeRun();
+  kept.approve();
+  const k = await journey(kept, { until: 'created' });
+  assert.throws(() => k.boundary.record('kept', { id: 'N-1' }), /reason says why the record stays/);
+  k.boundary.record('kept', { id: 'N-1', reason: 'the failure scene of W-01' });
+  k.boundary.record('sweep', { marker: 'run-', found: 1, evidence: 'sweep.json' });
+  assert.deepEqual(writeItems(close(kept), 'gap'), ['kept on something shared with no approval named -- N-1']);
+  k.boundary.record('kept', { id: 'N-1', reason: 'the failure scene of W-01', approval: 'reply-A1.md: keep the failed order until Friday' });
+  const r = close(kept);
+  assert.deepEqual([writeItems(r, 'gap'), writeItems(r, 'judgment')], [[], ['created and kept; the report lists each with its reason -- N-1: the failure scene of W-01']]);
+  // Two records from a call that needed one.
+  const two = writeRun();
+  two.approve();
+  const t = await journey(two);
+  t.boundary.register('C-1', 'N-2');
+  assert.match(writeItems(close(two), 'gap').join('|'), /more was created than the scope version states as needed -- E-create: 2 record\(s\) created, 1 needed/);
+});
+
+test('close: a call that is not in the facts or did not pass the send point is a gap; an outcome that is not known stays unfinished until it is read back', async () => {
+  const w = writeRun([CREATE(), DELETE]);
+  w.approve();
+  const { boundary } = await journey(w, { until: 'created' });
+  // `get` went out: the boundary refused it, so the scenario was blocked before the read.
+  const first = close(w);
+  assert.equal(first.summary.counts.blocked, 1);
+  assert.match(first.summary.unfinished.join('|'), /W-01: blocked -- app get: not sent: get via app on test is not in effects\.json/);
+  // A second pass that did not go through the boundary: its write is on no ledger.
+  const loose = openRun({ outDir: path.join(w.run, 'interface-2'), log: () => {}, runId: RUN, target: 'test', allowWrites: true, adapters: { app: { fn: async () => ({ outcome: 'ok', data: {}, raw: 'done' }) } },
+    inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }] });
+  await loose.scenario({ id: 'W-02', title: 'delete by hand', kind: 'write', covers: ['OP1'] }, async (s) => { await s.call('app', 'delete', { id: 'X-9' }); await s.call('app', 'purge', {}); });
+  loose.finish(loadInventory(w.inv));
+  const gapsNow = writeItems(close(w), 'gap');
+  assert.ok(gapsNow.includes('called, and not traced in effects.json -- purge via app on test (W-02)'), gapsNow.join('\n'));
+  assert.ok(gapsNow.includes('a state-changing call reached the system with no attempt on the ledger: it did not pass the send point -- E-delete delete (W-02)'), gapsNow.join('\n'));
+  // A timeout: the attempt stays, the outcome is not known, and nothing is sent again until the state is read.
+  const lost = writeRun();
+  lost.approve();
+  const b = lost.open(), c = b.admit(call('create'));
+  b.settle(c.callId, { outcome: 'unknown', detail: 'adapter timed out after 60000 ms' });
+  const before = close(lost);
+  assert.deepEqual([writeItems(before, 'gap'), before.summary.unfinished.filter((u) => u.startsWith('C-1'))],
+    [['it is not known whether an attempt took effect, and no read-back is on the ledger; read the actual state before any retry -- C-1 (E-create)'], ['C-1 create: outcome not known']]);
+  b.record('read-back', { callId: 'C-1', found: 0, evidence: 'readback.json' });
+  const after = close(lost);
+  assert.deepEqual([writeItems(after, 'gap'), writeItems(after, 'judgment')], [[], ['an attempt returned with no known outcome and was read back afterwards; the report states what the read found -- C-1: 0 found (readback.json)']]);
+  // A version removed from the run directory: its attempts stand on nothing.
+  fs.rmSync(path.join(lost.run, 'scope', 'A1.json'));
+  assert.match(writeItems(close(lost), 'gap').join('|'), /an attempt names a scope version that does not exist, was fixed after it, or does not cover its operation -- C-1 \(E-create, scope A1\)/);
+  // A ledger edited by hand.
+  const cut = writeRun();
+  cut.approve();
+  const cb = cut.open(), cc = cb.admit(call('create'));
+  cb.settle(cc.callId, { outcome: 'answered' });
+  const file = path.join(cut.run, 'ledger.jsonl'), lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, [lines[0], lines[1], lines[3]].join('\n') + '\n');
+  assert.match(writeItems(close(cut), 'gap').join('|'), /ledger\.jsonl: record 2 carries seq 3; a record was removed, added by hand or reordered/);
+  assert.equal(cb.admit(call('create')).code, 'ledger');
+});
+
+test('close: a call that went out as a traced read before its effect was found is kept as that, and is no bypass', async () => {
+  const w = writeRun([GET, CREATE({ id: 'E-touch', operation: 'touch', trace: { verdict: 'read-only', basis: ['OrderService.touch only selects'] } })]);
+  const b = w.open();
+  const run = openRun({ outDir: path.join(w.run, 'interface'), log: () => {}, runId: RUN, target: 'test', boundary: b, adapters: { app: { fn: async () => OK } }, inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }] });
+  await run.scenario({ id: 'R-01', title: 'touch', kind: 'read', covers: ['OP1'] }, async (s) => { s.check('n', await s.call('app', 'touch', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } }); });
+  run.finish(loadInventory(w.inv));
+  cite(w, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/interface/results.json))`);
+  assert.deepEqual(writeItems(close(w), 'gap'), []);
+  // The read turns out to write a status column.
+  b.record('discovery', { operation: 'E-touch', effect: { landing: 'orders.last_seen', shared: true }, note: 'the list query writes the column on read' });
+  w.effects([GET, CREATE({ id: 'E-touch', operation: 'touch', records: 'none', limits: { maxAttempts: 1 }, cleanup: [], effects: [{ landing: 'orders.last_seen', shared: true }] })]);
+  const r = close(w);
+  assert.deepEqual(writeItems(r, 'gap'), []);
+  assert.match(writeItems(r, 'judgment')[0], /^touch was called in R-01 while it was traced as a read; the effect "orders\.last_seen" \(shared\) was found afterwards: no basis covered that effect for those call\(s\)/);
+});
+
+test('effects: the table and the request are generated from the facts, with caps and estimates told apart', () => {
+  const w = writeRun([GET, CREATE({ limits: { maxAttempts: 2, creates: 1, expectedRejections: 3 }, properties: { ...HOLD, own: { holds: false, basis: ['the list shows it to every user'] } } }), DELETE]);
+  const text = effectsText(w.run).join('\n');
+  assert.match(text, /3 operation\(s\) traced: 1 read-only, 2 state-changing\./);
+  // No line of the table opens a scenario block when it is put into a plan.
+  assert.doesNotMatch(text, /^#+ E-/m);
+  assert.match(text, /\n\*\*E-create: create\*\*\n/);
+  assert.match(text, /The project declares no adoption of the four-property rule\./);
+  assert.match(text, /\| E-create \| test, app \| create \| table orders \(shared\) \| fails \| holds \| holds \| holds \|/);
+  assert.match(text, /- Limit, a cap: at most 2 send attempt\(s\), retries included; 1 record\(s\) to create\n- Business rejections expected: 3, an estimate, not a cap/);
+  assert.match(text, /## Authorization request\n\nRun feat\/20261214-0100 asks to send[^\n]*\n\n- E-create create via app on test: lands on table orders \(shared\); at most 2 attempt\(s\), 1 record\(s\) created; 3 business rejection\(s\) expected, an estimate; cleanup: [^\n]*; properties that do not hold or are not judged: own \(fails\)\n/);
+  assert.match(text, /\nRead-only operation\(s\) of the run, listed for information: E-get get via app on test\.\n/);
+  const local = writeRun([CREATE({ effects: [{ landing: 'local table', shared: false }] })], { shared: false });
+  assert.doesNotMatch(effectsText(local.run).join('\n'), /## Authorization request/);
+  fs.writeFileSync(path.join(local.run, 'effects.json'), '{}');
+  assert.throws(() => effectsText(local.run), /effects\.json: format is undefined/);
 });

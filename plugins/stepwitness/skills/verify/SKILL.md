@@ -70,7 +70,7 @@ Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`
 
 | Situation | Files, in order |
 |---|---|
-| **Page**: the request reaches a user interface, and it does not name the interface layer | [PAGE.md](PAGE.md), [CAPTURE-CHECK.md](CAPTURE-CHECK.md), [DELIVER.md](DELIVER.md); [RESULTS-FORMAT.md](RESULTS-FORMAT.md) to count against an inventory or merge results files |
+| **Page**: the request reaches a user interface, and it does not name the interface layer | [PAGE.md](PAGE.md), [CAPTURE-CHECK.md](CAPTURE-CHECK.md), [DELIVER.md](DELIVER.md); [RESULTS-FORMAT.md](RESULTS-FORMAT.md) to count against an inventory, to merge results files, or when the run writes |
 | **Interface**: the request names the interface layer, or no page is in scope | [INTERFACE.md](INTERFACE.md), [INTERFACE-CHECK.md](INTERFACE-CHECK.md), [RESULTS-FORMAT.md](RESULTS-FORMAT.md), [DELIVER.md](DELIVER.md) |
 | **Page and backend**: a page run where the request, the project's instructions or the expectation source asks to compare the page's operations with a reference, or to check persisted effects at the interface layer | the page row, then [INTERFACE.md](INTERFACE.md) and [INTERFACE-CHECK.md](INTERFACE-CHECK.md) for those operations |
 | **Formal plan**: `plan` mode; a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
@@ -89,8 +89,8 @@ occurs, decide again.
 |---|---|
 | You choose or change the environment or the entry. | Check the Harness row and the Local build row. Find the shared stores that the target reaches. For an operation that reaches a shared store, a local process counts as a shared environment. |
 | On a shared environment, you meet a query that you have not traced. | Trace it to the data layer before the next step. The file of the layer states how. Check its landings against the protected objects. |
-| You find an operation that writes. | Judge it by the four properties. Decide whether to ask. |
-| The user answers an authorization request. | Note the approved scope. Follow the Formal plan row for each approved write. |
+| You find an operation that writes. | Add it to `effects.json`. Judge it by the four properties. Decide whether to ask. |
+| The user answers an authorization request. | Save the request and the reply as files in the run directory. Follow the Formal plan row for each approved write. Then fix a scope version, as "The write boundary" says. |
 | You start to execute an existing plan. | Follow the Plan execution row. |
 | Your context was compacted, or the run was interrupted. | Read `run.json`, the files it names and the newest files of the run directory. Run `node scripts/results/cli.mjs close --run RUN_DIR --preview`. It writes only `delivery/`. Read again the files of the rows that match. The results files and their evidence hold the calls on record. Do not run again a case that has a `passed` or `failed` verdict on record, unless its script or expectation changed. The diagnostic retry in "Failures" is the other exception. Run the cases that remain, in the same run directory. Give the runner a new `--out` directory inside it. |
 | You are about to deliver. | Follow [DELIVER.md](DELIVER.md): `results close --preview`, the report, then `results close --final --report FILE`. |
@@ -172,6 +172,79 @@ disposable fixture is not a grant. Past runs changed other people's records and
 wrote a file into a production store. The table exists to catch those effects
 before they happen.
 
+### The write boundary
+
+A run that writes keeps three things in its run directory. RESULTS-FORMAT.md,
+"Write boundary", gives their formats and the commands. A read-only run has none
+of them.
+
+| File | Holds |
+|---|---|
+| `effects.json` | Each operation that the run calls: its target, its entry and the verdict of its trace. A state-changing operation also has its landings, its four properties, its need, its limits and its cleanup. |
+| `scope/A1.json`, `scope/A2.json` | The versions of the scope that the run may send. `results scope` writes each version once. Nothing rewrites a version. |
+| `ledger.jsonl` | Each send attempt with its result, each created record, each read-back and each cleanup. |
+
+Do these steps before the first state-changing call:
+
+1. Write `effects.json` from your traces. Give a trace that you cannot finish the
+   verdict `unknown`. It counts as a write.
+2. Run `node scripts/results/cli.mjs effects --run RUN_DIR`. It prints the
+   four-property table and the draft of the authorization request. Do not copy
+   the table by hand. Put the request to the user in the user's language. Keep
+   each ID, each landing and each number as the draft states it.
+3. State each number as a cap or as an estimate. `maxAttempts` is a cap. It
+   counts every send attempt, and a retry is an attempt.
+4. Find the basis of each state-changing operation:
+   - `local`: the target is not shared, and no landing is shared.
+   - `rule`: the project adopts the four-property rule, and all four hold.
+     `effects.json` names the project file and the sentence of that declaration.
+   - `approval`: every other case. Save the request and the user's reply as
+     files in the run directory.
+5. For an approval on a shared landing, write the formal plan and get it checked.
+   You can draft the plan while you wait for the answer.
+6. Run `results scope` with the basis. It fixes one version.
+
+Send every state-changing call through the send point:
+
+- The interface runner does this when you give it `--boundary RUN_DIR`.
+- Another driver runs `results admit` before each call. It sends the call only on
+  exit code 0.
+
+The send point compares the call with the newest version: the target, the
+operation, the records and the attempts. It records the attempt before the call
+goes out. It does not send a call that has no trace or no version. The scenario
+of that call is `blocked`.
+
+Some calls change or delete existing records on something shared. The project
+gives a guard function for each such operation. The guard reads the record IDs
+from the input. The guards lie in the project's harness, as `harness/guards.mjs`.
+If the harness has no guard for the operation, write one before the plan check.
+A guard sees only the input. It cannot read the system. An ID can belong to a
+record of someone else. Then the script reads that record before the call. The
+call may touch a record that this run created and
+registered. It may also touch a record that the version names. It may touch no
+other record. If the project has no guard, the write stays `blocked`. Finish the
+work that does not depend on it. Name the missing control in the report.
+
+The plan check reads the guards and the driver's validation functions. If you add
+or change a guard after the check, get the plan checked again. One author built
+the write gate after the check, and the checker never read it.
+
+A version fixes the target, each shared flag, each landing, each limit and the
+record rule. When one of them changes, the send point refuses the call. Fix a new
+version on a basis that covers the change. The earlier attempts still count
+against the cap.
+
+When a call returns no business result, its outcome is unknown. A timeout does
+not show that nothing happened. Do not send the call again. Read the actual state
+back and record the read with `results ledger`. The attempt keeps its place in
+the cap.
+
+When you find an effect that `effects.json` lacks, record it with
+`results ledger --run RUN_DIR discovery`. Then add it to `effects.json` and fix a new
+version. `results close` keeps each earlier call in the report as not covered for
+that effect.
+
 ### Data this run writes
 
 - Name each created record with the run marker. Register its ID before any write
@@ -186,6 +259,9 @@ before they happen.
 - Delete own data after use and read the deletion back. Do this on a local
   environment as on a shared one. To keep a failure scene on a shared environment,
   include it in the authorization request.
+- Put each created record and its cleanup on the ledger. Add the read-back after
+  the cleanup, and one query by the run marker. `results close` reports a created
+  record with no such trail as a gap.
 
 ## Workspace
 
@@ -211,6 +287,7 @@ workspace in `.scratch/.stepwitness/` to satisfy both rules.
 | `runs/{feature}/{yyyymmdd-hhmm}/` | One run: the report, captures, logs, screenshots. If the directory exists, add `-2`, `-3`. Never change a delivered run. |
 | `runs/{feature}/{yyyymmdd-hhmm}/run.json` | The request, its layers, the path of the inventory, and each environment and entry used. Write it at the first step. |
 | `runs/{feature}/{yyyymmdd-hhmm}/delivery/` | Written by `results close`. Do not edit it. |
+| `runs/{feature}/{yyyymmdd-hhmm}/effects.json`, `scope/`, `ledger.jsonl` | Only in a run that writes: the effect facts, the scope versions and the ledger. "The write boundary" states their use. Do not edit a scope version or the ledger. |
 | `runs/{feature}/{yyyymmdd-hhmm}/{yyyymmdd}-{feature}-e2e-test-report.md` | The run's report. |
 
 A run that stopped before the delivery of its report is still one run. Finish it

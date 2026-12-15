@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { openBoundary } from '../results/boundary.mjs';
 import { PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
 import { printRecheck } from './recheck.mjs';
 import { mergeFiles } from '../results/results.mjs';
@@ -11,6 +12,7 @@ import { mergeFiles } from '../results/results.mjs';
 const USAGE = `usage:
   node cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
                    [--allow-writes] [--update-baseline] [--target LABEL] [--run-id ID]
+                   [--boundary RUN_DIR [--guards FILE.mjs]]
   node cli.mjs recheck --results FILE [--run-id ID]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...`;
 
@@ -126,7 +128,7 @@ export function loadCases(file, ctx = {}) {
 
 /**
  * Run validated cases (from loadCases) and write the results. options: { dir, cases, adapters, inventory?, outDir,
- * grep?, allowWrites?, updateBaseline?, target?, log?, runId?, inputs? }. A configuration error during the run means the validation
+ * grep?, allowWrites?, updateBaseline?, target?, log?, runId?, inputs?, boundary?, targets? }. A configuration error during the run means the validation
  * missed something, so it fails as an internal error instead of becoming a verdict.
  */
 export async function runCases(o) {
@@ -135,6 +137,7 @@ export async function runCases(o) {
     grep: o.grep, selection: o.grep ? `--grep ${o.grep.source}` : 'all',
     allowWrites: !!o.allowWrites, updateBaseline: !!o.updateBaseline, baselineDir: path.join(o.dir, 'baselines'),
     ...(o.runId !== undefined && { runId: o.runId, inputs: o.inputs }),
+    ...(o.boundary && { boundary: o.boundary, targets: o.targets }),
   });
   for (const c of o.cases) {
     const e = c.expect;
@@ -162,8 +165,18 @@ async function runTable(opts) {
   const { dir, cases } = loadCases(opts.cases, { adapters, inventory, outDir: opts.out });
   // A named run gets a receipt that pins the files this command read.
   const inputs = [['cases', opts.cases], ['adapters', opts.adapters], ['inventory', opts.inventory]].filter(([, f]) => f).map(([role, f]) => ({ role, path: f }));
+  // With the run directory as --boundary, every call is decided at the send point against effects.json and the scope versions.
+  let boundary, targets;
+  if (opts.boundary) {
+    const guardsFile = opts.guards ? path.resolve(opts.guards) : undefined;
+    const guards = guardsFile ? (await import(pathToFileURL(guardsFile).href)).default : {};
+    if (guards === null || typeof guards !== 'object') throw new Error(`--guards ${opts.guards}: the module's default export must map "<adapter> <operation>" to a function`);
+    boundary = openBoundary(opts.boundary, { guards, guardsFile });
+    if (!boundary) throw new Error(`--boundary ${opts.boundary}: the run directory holds no effects.json`);
+    targets = Object.fromEntries(Object.entries(adapters).filter(([, a]) => a.target).map(([name, a]) => [name, a.target]));
+  } else if (opts.guards) throw new Error('--guards goes with --boundary');
   const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target,
-    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'],
+    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'], boundary, targets,
     ...(opts['run-id'] !== undefined && { runId: opts['run-id'], inputs }) });
   return exitCode;
 }

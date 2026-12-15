@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { recheckCapture } from '../capture-check/core.mjs';
 import { recheckResults } from '../interface-check/recheck.mjs';
 import { checkPlanReceipt } from '../plan-check/pin.mjs';
+import { writeFacts } from './boundary.mjs';
 import { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
 import { checkReceipt, checkRunId, sha256File, toolIdentity } from './receipt.mjs';
 
@@ -445,6 +446,11 @@ function reconcile({ dir, outDir, request, outside }) {
     planFacts = { receipt: run.plan.receipt, kind: p.receipt?.kind ?? null, sha256: p.receipt?.plan.sha256 ?? null, ids: p.ids.length, selected: selected.length, withRecord, withReason, notRun: run.plan.notRun ?? [] };
   }
 
+  // Writes: every state-changing call stood in the effect facts, went out under a fixed scope version, and what it
+  // created is removed and read back. A read-only run has none of these files and gets no item.
+  const writes = writeFacts(dir, runs);
+  items.push(...writes.items);
+
   // Passed on what kind of expectation: a derived value is only as good as the source it was derived from.
   const bySource = {};
   for (const s of judged.filter((x) => x.status === 'passed')) for (const src of s.expectationSources ?? []) bySource[src] = (bySource[src] ?? 0) + 1;
@@ -456,10 +462,11 @@ function reconcile({ dir, outDir, request, outside }) {
     ...['operation', 'control'].flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached${k === 'control' && control.skipped.has(id) ? ` -- ${control.skipped.get(id)}` : ''}`)),
     ...(run?.scope.exclusions ?? []).map((x) => `${x.what}: left out -- ${x.reason}`),
     ...(run?.plan?.notRun ?? []).map((x) => `${x.id}: not run -- ${x.reason}`),
+    ...writes.unfinished,
   ];
   const gaps = items.filter((i) => i.kind === 'gap');
   const completeness = gaps.length ? 'unverifiable' : unfinished.length ? 'verified-with-unfinished' : 'verified-complete';
-  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, counts: countStatuses(records), hidden: hiddenTotals(records) };
+  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, writes: writes.summary, counts: countStatuses(records), hidden: hiddenTotals(records) };
 }
 
 // ---------- plans ----------
@@ -522,6 +529,10 @@ function factsText(r) {
   if (r.planFacts) lines.push(`- Plan (${r.planFacts.kind ?? 'receipt not usable'}${r.planFacts.sha256 ? ` ${r.planFacts.sha256.slice(0, 12)}` : ''}): ${r.planFacts.selected} of ${r.planFacts.ids} ID(s) selected; ${r.planFacts.withRecord} with a record, ${r.planFacts.withReason} with a stated reason for not running`);
   for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
   for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? `reached${o.layers.length ? ` (${o.layers.join(', ')})` : ''}` : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
+  for (const o of r.writes?.operations ?? []) {
+    lines.push(`- Writes, ${o.id} ${o.operation} via ${o.entry} on ${o.target}: ${o.attempts} of at most ${o.maxAttempts} attempt(s)${o.notSent ? `, ${o.notSent} more not sent` : ''}`
+      + `${o.requiredCreates ? `; created ${o.actualCreates} of ${o.requiredCreates} needed` : ''}; business rejections ${o.actualRejections}${o.expectedRejections === null ? '' : ` (${o.expectedRejections} expected, ${o.rejectionsAreLimit ? 'a cap' : 'an estimate'})`}`);
+  }
   for (const h of r.hidden) lines.push(`- Hidden by compare rules: ${h.rule} ${h.path || '$'} -- ${h.count} difference(s) in ${h.scenarios} scenario(s)`);
   const part = (title, list) => { if (list.length) { lines.push('', title); for (const l of list) lines.push(`- ${l}`); } };
   const show = (i) => `${i.topic}: ${i.detail}${i.ids ? ` -- ${i.ids.slice(0, 8).join('; ')}${i.ids.length > 8 ? `; and ${i.ids.length - 8} more` : ''}` : ''}`;
@@ -581,7 +592,7 @@ export function closeRun({ run: input, mode = 'preview', report, request, outsid
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
     completeness: r.completeness, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
-    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
+    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
     items: r.items, unfinished: r.unfinished,
   };
   const text = factsText(r);

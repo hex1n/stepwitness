@@ -39,7 +39,8 @@ process.exitCode = run.finish(inventory).exitCode;
 `grep` (RegExp on scenario ID), `selection` (a label that defaults to the grep),
 `allowWrites`, `updateBaseline`, `baselineDir` (required for `observed`),
 `layer` (default `interface`), `log` (default `console.log`), `runId` and `inputs`
-(see "Receipt and recheck").
+(see "Receipt and recheck"). "Write boundary" gives two more, `boundary` and
+`targets`.
 
 `run.scenario(meta, body)`: `meta` is `{ id, title, kind: 'read'|'write', covers: [itemId],
 remarks?: [text] }`; `remarks` start the record's remarks. IDs are unique within a run.
@@ -66,7 +67,8 @@ is `skipped` and its body never runs. `body(s)` receives:
 - `s.call(adapter, operation, input)` → the observation `{ outcome, code, message, data, ... }`
   for `ok` or `error`. An unusable call (tooling or environment) ends the scenario as
   `blocked`; an unknown adapter name blocks it with category `plan`.
-- `s.check(name, observation, expectation)` → records one check. `expectation` is
+- `s.check(name, observation, expectation)` → records one check. To judge a value
+  that the code built, pass `{ ...observation, data: value }`. `expectation` is
   `{ type: 'specified'|'derived', basis, value, compare }` or `{ type: 'observed', compare }`.
   For `observed`, the baseline is `<baselineDir>/<file name of id>/<file name of name>.json`.
 - `s.compare(name, target, reference, { compare, expectedErrors })` → calls both
@@ -116,10 +118,14 @@ Output, exactly one of:
   environment variables; pass targets and credentials to adapters through the
   environment or files the adapter reads.
 - Integers beyond 2^53 lose precision in JSON parsing; emit such IDs as strings.
+- Send only the one call that the request names. Give each helper call, such as an
+  enumeration, its own case or `s.call`. The evidence then holds it. One adapter
+  made two enumeration calls inside itself, and no evidence showed them.
 
-Adapter config file: `{ "<name>": { "command": [exe, ...args], "cwd"?: dir, "timeoutMs"?: 60000 } }`.
+Adapter config file: `{ "<name>": { "command": [exe, ...args], "cwd"?: dir, "timeoutMs"?: 60000, "target"?: label } }`.
 `cwd` is relative to the config file and defaults to its directory. The command runs
-without a shell.
+without a shell. `target` names the adapter's environment when it is not the run's
+`--target` (see "Write boundary").
 
 From code, an adapter may also be `{ fn: async (request) => output }`: the same
 request and the same output contract, checked the same way, without a process. A
@@ -203,6 +209,8 @@ Expectation sources:
   independent of the response. Such a source is a query on the data store, an
   invariant or a calculation. `basis` names the source and how the value follows
   from it. The check records source `derived`.
+  - A value that an earlier call of the same run read from the system is `derived`
+    too. `basis` then names that call and the invariant that links the two reads.
 - `{ "type": "observed" }`: the baseline `baselines/<file name of id>/<file name of result>.json`
   beside the case table (file names as under `run.scenario`), holding the scenario ID
   and check name it belongs to, when and against which target it was recorded, the
@@ -269,6 +277,7 @@ The inventory is the shared inventory format.
 ```
 node scripts/interface-check/cli.mjs run --cases FILE --adapters FILE --out DIR [--inventory FILE] [--grep REGEX]
                  [--allow-writes] [--update-baseline] [--target LABEL] [--run-id ID]
+                 [--boundary RUN_DIR [--guards FILE.mjs]]
 node scripts/interface-check/cli.mjs recheck --results FILE [--run-id ID]
 node scripts/interface-check/cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
 ```
@@ -291,6 +300,67 @@ one complete object with every default filled in; `runCases` runs only such obje
 So a table that passes the check meets no configuration error while it runs: should
 one appear anyway, the run stops with an internal error to report, never a verdict.
 
+## Write boundary
+
+A run that writes has `effects.json` in its run directory. RESULTS-FORMAT.md,
+"Write boundary", gives that file and the scope versions. Give the runner the run
+directory:
+
+- Command line: `--boundary RUN_DIR`, and `--guards FILE.mjs` for the project's
+  guards.
+- Library: `openRun({ boundary: openBoundary(runDir, { guards, guardsFile }) })`.
+  `scripts/results/boundary.mjs` exports `openBoundary`.
+
+The runner then decides every call at the send point, before the adapter starts:
+
+| The operation in `effects.json` | The runner |
+|---|---|
+| Traced `read-only` | Sends the call. It leaves no ledger record. |
+| Traced `writes` or `unknown`, and a scope version covers it | Records the attempt on the ledger, sends the call and records the result. |
+| Any other, or not listed | Does not send the call. The scenario is `blocked` with category `authorization`. The reason names what is missing. |
+
+The gate is this send point. An adapter stays a transport and holds no gate.
+
+The runner finds an operation by three values: the target, the adapter name and
+the operation name. The target is the run's `--target`. An adapter that reaches
+another environment names it as `target` in the adapter config file.
+
+`--allow-writes` keeps its meaning. Without it, a `write` case is `skipped`,
+because the run did not mean to write. With it and a boundary, a call that the
+boundary refuses makes its scenario `blocked`.
+
+Both sides of a comparison are decided before either is sent. When the boundary
+refuses one side, neither goes out.
+
+The result of an attempt goes on the ledger:
+
+| The call | Recorded outcome |
+|---|---|
+| Returned a business result | `answered`, with `rejected` for a business error. |
+| Timed out, exited with an error, or returned unusable output | `unknown`. The boundary refuses the next attempt of that operation until a read-back is on the ledger. |
+| The adapter never started | `not-sent`. The attempt does not count against the cap. |
+
+A guards module has one default export, an object. Each key is
+`"<adapter> <operation>"`. Each value is a function `(input, { created, ids })`.
+It runs before the call and answers at once:
+
+- `true`, or `{ ok: true, ids: [...] }` with the record IDs that the input names
+- a string, or `{ ok: false, reason }`, to refuse the call
+
+`created` lists the records that this run registered. A function
+that throws or returns a promise refuses the call. When no guard names the
+records, a script names them: `s.call(adapter, operation, input, { ids })`.
+
+Scenario code reaches the ledger through `s.boundary`. It is `null` when the run
+has no boundary.
+
+- `s.boundary.register(observation.callId, id)` registers a created record.
+- `s.boundary.record(type, fields)` adds a `read-back`, `cleaned`, `kept`, `sweep`
+  or `discovery` record.
+
+The observation of an admitted write carries `callId`. The evidence file keeps
+`callId` on that call. It keeps `notSent: true` on a call that was not sent.
+
 ## Results format (`scenario-results/1`)
 
 `results.json` is the shared results format.
@@ -308,7 +378,7 @@ one call's observation, has empty `calls` and keeps the value as `actual`.
 The evidence file is written again after each call. A scenario that dies midway
 therefore leaves the calls that went out. A record in `results.json` lists
 `called`: the operations, as `{ adapter, operation }`, that the scenario called and
-the system answered. `covers` states which inventory items the scenario is meant
+the system answered. An entry also holds `target` when the adapter config names one. `covers` states which inventory items the scenario is meant
 to exercise. `called` states what it reached.
 
 ## Receipt and recheck

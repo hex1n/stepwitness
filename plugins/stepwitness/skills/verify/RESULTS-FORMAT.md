@@ -216,6 +216,134 @@ executor writes it at the first step and adds to it as facts change.
 | `exploration` | Only for a page run that explored: `{ "startedAt", "endedAt", "timeboxMinutes", "record", "endedEarly" }`. `record` is the path of the anomaly list, relative to the run directory. `endedEarly` is optional. It gives the reason when the exploration ended well before its timebox with controls left. |
 | `plan` | Only when the run executes a formal plan: `{ "receipt", "selected", "notRun" }`. `receipt` is the path of the plan receipt, relative to the run directory. `selected` lists the IDs selected before execution. `notRun` is `[{ "id", "reason" }]`: each selected ID that did not run and has no record of the runner. |
 
+## Write boundary
+
+A run that writes keeps its effect facts, its scope versions and its ledger in the
+run directory. A read-only run has none of these files.
+
+```
+node scripts/results/cli.mjs effects --run DIR [--out FILE]
+node scripts/results/cli.mjs scope --run DIR --basis approval|rule|local --operations ID,ID...
+                 [--request FILE --reply FILE] [--plan RECEIPT.json] [--guards FILE.mjs]
+node scripts/results/cli.mjs admit --run DIR --target ENV --entry NAME --operation NAME
+                 [--input FILE] [--ids ID,ID...] [--scenario ID] [--guards FILE.mjs]
+node scripts/results/cli.mjs ledger --run DIR TYPE key=value...
+```
+
+### Effect facts (`effects/1`)
+
+`effects.json` lists each operation that the run calls. The executor writes it
+from the traces, before the first state-changing call.
+
+```
+{ "format": "effects/1",
+  "rule": { "source": "AGENTS.md", "quote": "This project adopts the four-property rule." },
+  "operations": [
+   { "id": "E-01", "target": "test", "entry": "rpc", "operation": "Order.detail",
+     "trace": { "verdict": "read-only", "basis": ["OrderFacadeImpl.detail only selects"] } },
+   { "id": "E-02", "target": "test", "entry": "rpc", "operation": "Order.create",
+     "trace": { "verdict": "writes", "basis": ["OrderFacadeImpl.create inserts one row"] },
+     "effects": [{ "landing": "table orders", "shared": true }],
+     "properties": { "own": { "holds": true, "basis": ["..."] }, "contained": { "holds": true, "basis": ["..."] },
+                     "needed": { "holds": true, "basis": ["..."] }, "recoverable": { "holds": null } },
+     "need": "one order to read back and delete", "records": "creates",
+     "limits": { "maxAttempts": 2, "creates": 1, "expectedRejections": 0, "rejectionsAreLimit": false },
+     "cleanup": ["Order.delete of the created ID, then a read-back"] } ] }
+```
+
+| Field | Rule |
+|---|---|
+| `rule` | Only when the project adopts the four-property rule. `source` is a file of the project, from the project root. `quote` is the sentence of the declaration. The file must hold the sentence. |
+| `id` | Required and unique. Scope versions and ledger records name the operation by it. |
+| `target`, `entry`, `operation` | Required. `target` is the `environment` of a target in the run file. `entry` is the adapter name, or the name the driver gives its entry. It is the name that the send point receives. It need not equal the `entry` text of the target in the run file. The three together are unique. |
+| `trace.verdict` | `read-only`, `writes` or `unknown`. An `unknown` trace counts as a write. |
+| `trace.basis` | Required: where the trace was read, as a list. |
+
+A `read-only` operation has no other field. A state-changing operation also has:
+
+| Field | Rule |
+|---|---|
+| `effects` | Each place where the operation lands, with `shared` true or false. |
+| `properties` | `own`, `contained`, `needed` and `recoverable`, each `{ "holds", "basis" }`. `holds` is true, false or null for "not confirmed". A property that holds needs a basis. A local operation can leave `properties` out. |
+| `need` | Why the run needs the call. |
+| `records` | `creates`: the call creates records. `own`: it changes or deletes records that this run created. `{ "fixed": [ID] }`: it changes the named records. `none`: it touches no record. |
+| `limits.maxAttempts` | The cap on send attempts. A retry is an attempt. |
+| `limits.creates` | With `creates`: how many records the run needs. |
+| `limits.expectedRejections` | The business rejections that the run expects. It is an estimate unless `rejectionsAreLimit` is true. |
+| `cleanup` | How the run removes what the call leaves, and how it reads the removal back. |
+
+`effects` prints the four-property table and the draft of the authorization
+request from this file. The draft lists each operation that needs an approval,
+and the read-only operations for information. `--out` writes both to a file and
+prints only the path.
+
+### Scope versions (`write-scope/1`)
+
+`scope` fixes one version, `scope/A1.json`, then `A2.json`, and so on. A version
+copies the listed operations from `effects.json` as they stand. The tool writes it
+once and puts its hash on the ledger. A version that changed later, or that the
+ledger does not know, stops every write of the run.
+
+| `--basis` | The version needs |
+|---|---|
+| `local` | No listed operation lands on something shared, and its target is not shared. |
+| `rule` | `effects.json` holds `rule`, its source holds the sentence, and all four properties of each listed operation hold with a basis. |
+| `approval` | `--request` and `--reply`: files with the request that was sent and the user's reply. When a listed operation lands on something shared, also `--plan`: the plan receipt, with a check on record. |
+
+`--guards` pins the project's guards module. A run that loads another module, or
+none, then sends no write under that version.
+
+### The send point
+
+`admit` decides one call. The interface runner calls it for every call when it has
+`--boundary`. The command is for a driver that is not this runner. It prints one
+JSON line. Exit code 0 means "send", and 3 means "do not send".
+
+A call traced `read-only` is admitted, and nothing is recorded. A state-changing
+call is admitted when all of these hold:
+
+- The newest version that lists the operation is unchanged. Its basis is
+  unchanged too: the request, the reply, the plan, the rule's source and the
+  guards.
+- `effects.json` and the run file still state what the version fixed: the target,
+  whether it is shared, the landings, the record rule and the limits.
+- No `discovery` record for the operation is newer than the version.
+- No earlier attempt of the operation has an unknown outcome without a read-back.
+- The attempts so far are below `maxAttempts`. An attempt that was never sent
+  does not count.
+- The created records so far are below `limits.creates`.
+- The project's guard for the operation, when there is one, passes the input.
+- With `own`, each record that the call touches is one that this run registered.
+  A cleaned record still counts, so the same operations can read a removal back.
+  With `fixed`, each is one that the version names. On something shared, the
+  guard names the records. Without a guard the call is refused.
+
+The attempt goes on the ledger before the call. A refused call leaves no record.
+
+### Ledger (`write-ledger/1`)
+
+`ledger.jsonl` starts with the header `{"format": "write-ledger/1"}`. Each other
+line is one record, with `seq` from 1 and the time `at`. The tool appends. Do not
+edit the file. A sealed run takes no more records.
+
+| `type` | Written by | Fields |
+|---|---|---|
+| `scope` | `scope` | `version`, `sha256`, `basis`, `operations` |
+| `attempt` | `admit` | `callId`, `scope`, `operation`, `target`, `entry`, `name`, `scenario`, `ids`, `input` (a hash) |
+| `result` | the runner, or `ledger` | `callId`, `outcome`: `answered`, `unknown` or `not-sent`. `rejected: true` marks a business rejection. |
+| `created` | `ledger` | `callId`, `id`: a record that the call created |
+| `read-back` | `ledger` | `callId` or `id`, `found`, `evidence`: a read of the actual state. `found` is the number of records that the read found. `evidence` names where the read is kept. The tool does not open it. |
+| `cleaned` | `ledger` | `id`, and the `callId` of the cleanup |
+| `kept` | `ledger` | `id`, `reason`. On something shared, also `approval`. |
+| `sweep` | `ledger` | `marker`, `found`, `evidence`: one query by the run marker |
+| `discovery` | `ledger` | `operation`, `effect: { "landing", "shared" }`, and `callId` or `note` |
+
+`ledger` takes the fields as `key=value`. A value that parses as JSON is taken as
+JSON. `effect.landing=cache` sets a nested field.
+
+An attempt has one of four states: not sent (refused, or `not-sent`), sent with
+no result on record, `answered`, and `unknown`.
+
 ## Close (`verify-delivery/1`)
 
 ```
@@ -280,6 +408,7 @@ nothing judged cannot.
 | `repeatable checks` | The case tables the run read lie outside the run directory. |
 | `targets` | Each results file ran on a target that the run file names. A target of the run file with no results file is listed for the report to state. |
 | `harness` | Each entry that answered a call has a line of `harness/HARNESS.md` that holds `verified YYYY-MM-DD` and cites a results or evidence file in which that entry answered. An entry here is an adapter that answered on a target. A record of an earlier run counts. `entries` lists the entries. A results file of an earlier tool version names no adapter, and its target alone is matched. |
+| `writes` | Only when the run wrote, or holds `effects.json`. A write scenario that reached the system needs `effects.json`. Each call that reached the system is in it, and each state-changing call has its attempt on the ledger. Each attempt names a scope version that exists, is unchanged and covers its operation. An attempt with an unknown outcome needs a read-back. Each created record is cleaned and read back with nothing found, or kept with a reason and, on something shared, an approval. One query by the run marker follows the last cleanup and finds no more than the kept records. A call that went out before a `discovery` is listed for the report to state, whatever a later version covers. |
 | `workspace` | Git ignores the workspace. The workspace is `.stepwitness` at the root of its repository. A path that Git neither tracks nor ignores, created outside the workspace since the run directory was made, is listed for the report to state. Git lists a new directory as one path, and a file added to an older untracked directory is not seen. |
 | `credentials` | No text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
 | `delivery` | In `--check`: the directory is sealed and unchanged. |

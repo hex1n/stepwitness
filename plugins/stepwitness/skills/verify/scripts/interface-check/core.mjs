@@ -21,7 +21,7 @@ export function loadAdapters(file) {
   const out = {};
   for (const [name, a] of Object.entries(raw)) {
     if (!Array.isArray(a.command) || !a.command.length) throw new Error(`adapter ${name}: "command" must be a non-empty array`);
-    out[name] = { command: a.command, cwd: path.resolve(dir, a.cwd ?? '.'), timeoutMs: a.timeoutMs ?? 60000 };
+    out[name] = { command: a.command, cwd: path.resolve(dir, a.cwd ?? '.'), timeoutMs: a.timeoutMs ?? 60000, ...(typeof a.target === 'string' && a.target && { target: a.target }) };
   }
   return out;
 }
@@ -331,7 +331,7 @@ export function judgeReference(target, reference, { compare = {}, expectedErrors
   const base = { source: 'derived', ...(basis && { basis }), diffs: [], onlyInExpected: [], onlyInActual: [], flags: [] };
   const down = [['target', target], ['reference', reference]].filter(([, o]) => !o.usable);
   if (down.length) {
-    const category = down.some(([, o]) => o.category === 'tooling') ? 'tooling' : 'environment';
+    const category = down.some(([, o]) => o.category === 'authorization') ? 'authorization' : down.some(([, o]) => o.category === 'tooling') ? 'tooling' : 'environment';
     const reason = down.map(([side, o]) => `${side}: ${o.reason}`).join('; ')
       + (down.length === 2 ? '; neither side was observed, so agreement is not established' : '');
     return { ...base, status: 'blocked', category, reason };
@@ -443,10 +443,13 @@ export function checkRemarks(remarks, where) {
 
 /**
  * Open a run. options: { outDir, adapters, target, selection, grep (RegExp), allowWrites, updateBaseline,
- * baselineDir, layer = 'interface', log = console.log, runId, inputs: [{ role, path }] }.
+ * baselineDir, layer = 'interface', log = console.log, runId, inputs: [{ role, path }], boundary, targets }.
  * run.scenario(meta, body) runs one scenario; run.finish(inventory?) writes results.json and returns { results, exitCode }.
  * With a runId the results carry a receipt: the run pins `inputs` when it opens and each evidence file when it is written.
  * Each call is in its evidence file as soon as it returns, so a scenario that dies midway leaves the calls that went out.
+ * With a `boundary` (the write boundary of the run directory), every call is decided before it is sent: a call traced
+ * read-only goes out, a state-changing call goes out under a scope version with its attempt on the ledger, and any other
+ * call is not sent and blocks the scenario. `targets` maps an adapter name to its environment when it is not `target`.
  */
 export function openRun(options) {
   const o = { layer: 'interface', log: console.log, allowWrites: false, updateBaseline: false, ...options };
@@ -487,8 +490,10 @@ export function openRun(options) {
 
     const s = {
       remark: (text) => remarks.push(text),
-      async call(adapterName, operation, input) {
-        const obs = await invoke(adapterFor(adapterName), adapterName, operation, input);
+      /** The write boundary of the run, or null: scenario code registers what it created and records read-backs and cleanup on it. */
+      boundary: o.boundary ?? null,
+      async call(adapterName, operation, input, opts = {}) {
+        const obs = await invoke(adapterFor(adapterName), adapterName, operation, input, opts);
         logCall(obs);
         if (!obs.usable) throw new Blocked(obs.category, `${adapterName} ${operation}: ${obs.reason}`);
         return obs;
@@ -514,10 +519,16 @@ export function openRun(options) {
       async compare(name, target, reference, opts = {}) {
         // Both sides run concurrently; evidence keeps target before reference.
         const ta = adapterFor(target.adapter), ra = adapterFor(reference.adapter);
-        const [t, r] = await Promise.all([
-          invoke(ta, target.adapter, target.operation, target.input),
-          invoke(ra, reference.adapter, reference.operation, reference.input),
-        ]);
+        // Each side is decided on its own. When one side may not be sent, neither goes out: one half of a comparison
+        // judges nothing, and a write would spend an attempt for it.
+        const refusals = [target, reference].map((side) => decide(side.adapter, side.operation, side.input, { ids: side.ids, dry: true }));
+        const stop = refusals.some((d) => d && !d.ok);
+        const [t, r] = stop
+          ? [target, reference].map((side, i) => notSent(side.adapter, side.operation, side.input, refusals[i]?.ok === false ? refusals[i].reason : 'the other side of the comparison may not be sent'))
+          : await Promise.all([
+            invoke(ta, target.adapter, target.operation, target.input, { ids: target.ids }),
+            invoke(ra, reference.adapter, reference.operation, reference.input, { ids: reference.ids }),
+          ]);
         logCall(t);
         logCall(r);
         const v = record(name, judgeReference(t, r, { basis: `reference ${reference.adapter} ${reference.operation}`, ...opts }),
@@ -533,16 +544,34 @@ export function openRun(options) {
       return adapter;
     }
 
-    async function invoke(adapter, adapterName, operation, input) {
+    // The decision of the write boundary on one call; null when the run has no boundary.
+    function decide(adapterName, operation, input, { ids, dry = false } = {}) {
+      if (!o.boundary) return null;
+      return o.boundary.admit({ target: o.targets?.[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, dry });
+    }
+
+    function notSent(adapterName, operation, input, reason) {
+      return { usable: false, category: 'authorization', reason: `not sent: ${reason}`, stdout: '', exitCode: null, durationMs: 0, notSent: true, request: { adapter: adapterName, operation, input } };
+    }
+
+    async function invoke(adapter, adapterName, operation, input, opts = {}) {
+      const pass = decide(adapterName, operation, input, opts);
+      if (pass && !pass.ok) return notSent(adapterName, operation, input, pass.reason);
       const obs = await callAdapter(adapter, { caseId: id, operation, input });
       obs.request = { adapter: adapterName, operation, input };
+      if (pass?.callId) {
+        obs.callId = pass.callId;
+        // A business result settles the attempt. Anything else leaves it unknown: a timeout does not show that nothing happened.
+        const neverStarted = !obs.usable && /^adapter did not start/.test(obs.reason ?? '');
+        o.boundary.settle(pass.callId, obs.usable ? { outcome: 'answered', rejected: obs.outcome === 'error' } : { outcome: neverStarted ? 'not-sent' : 'unknown', detail: obs.reason });
+      }
       return obs;
     }
 
     function logCall(obs) {
       const { adapter, operation, input } = obs.request;
       obs.callIndex = evidence.calls.length;
-      evidence.calls.push({ adapter, operation, input, exitCode: obs.exitCode, durationMs: obs.durationMs, reason: obs.reason, stdout: obs.stdout });
+      evidence.calls.push({ adapter, operation, input, exitCode: obs.exitCode, durationMs: obs.durationMs, reason: obs.reason, stdout: obs.stdout, ...(obs.callId && { callId: obs.callId }), ...(obs.notSent && { notSent: true }) });
       fs.writeFileSync(evidenceFile, JSON.stringify(evidence, null, 1) + '\n');
     }
 
@@ -576,7 +605,7 @@ export function openRun(options) {
     }
     const triggered = evidence.calls.some(reachedSystem);
     // The operations this scenario really called and got a business response from, as distinct from the items it declares in `covers`.
-    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation }])).values()];
+    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation, ...(o.targets?.[c.adapter] && { target: o.targets[c.adapter] }) }])).values()];
     const verdict = thrown === 'skip'
       ? { status: 'skipped', reason: 'write scenario; writes are not allowed in this run' }
       : aggregate(checks, thrown);

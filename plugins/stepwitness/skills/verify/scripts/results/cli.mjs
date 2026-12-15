@@ -6,13 +6,20 @@ import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import { mergeFiles, writeReached } from './results.mjs';
 import { closePlan, closeRun } from './close.mjs';
+import { RECORD_TYPES, createScope, effectsText, openBoundary } from './boundary.mjs';
 
 const USAGE = `usage:
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
                        [--evidence PATH] [--run-id ID]
   node cli.mjs close --run DIR (--preview | --final --report FILE | --check [--request FILE]) [--outside]
-  node cli.mjs close --plan RECEIPT.json`;
+  node cli.mjs close --plan RECEIPT.json
+  node cli.mjs effects --run DIR [--out FILE]
+  node cli.mjs scope --run DIR --basis approval|rule|local --operations ID,ID... [--request FILE --reply FILE]
+                     [--plan RECEIPT.json] [--guards FILE.mjs]
+  node cli.mjs admit --run DIR --target ENV --entry NAME --operation NAME [--input FILE] [--ids ID,ID...]
+                     [--scenario ID] [--guards FILE.mjs]
+  node cli.mjs ledger --run DIR TYPE key=value...     TYPE: ${RECORD_TYPES.join(', ')}`;
 
 /** Parse `merge` arguments: --inventory and --out take a value; the rest are results files. */
 export function parseMergeArgs(argv) {
@@ -55,9 +62,68 @@ function close(argv) {
   return closeRun({ run: o.run, mode: o.mode, report: o.report, request, outside: o.outside }).exitCode;
 }
 
-function main() {
+const list = (text) => (text ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+
+/** The four-property table and the draft of the authorization request, generated from the run's effects.json. */
+function effects(argv) {
+  const opts = parseMergeArgs(argv);
+  if (!opts.run) throw new Error('--run is required: the run directory');
+  const text = effectsText(opts.run).join('\n') + '\n';
+  if (opts.out) { fs.writeFileSync(opts.out, text); console.log(`effects table and request draft written to ${opts.out}`); } else process.stdout.write(text);
+  return 0;
+}
+
+function scope(argv) {
+  const opts = parseMergeArgs(argv);
+  if (!opts.run) throw new Error('--run is required: the run directory');
+  const made = createScope({ runDir: opts.run, operations: list(opts.operations), basis: opts.basis, request: opts.request, reply: opts.reply, plan: opts.plan, guards: opts.guards });
+  console.log(`scope ${made.version} fixed (${made.scope.basis.kind}): ${made.scope.operations.map((o) => `${o.id} at most ${o.limits.maxAttempts} attempt(s)`).join('; ')} -> ${made.file}`);
+  return 0;
+}
+
+async function boundaryOf(opts) {
+  const guardsFile = opts.guards ? path.resolve(opts.guards) : undefined;
+  const guards = guardsFile ? (await import(pathToFileURL(guardsFile).href)).default : {};
+  const b = openBoundary(opts.run, { guards, guardsFile });
+  if (!b) throw new Error(`${opts.run} holds no effects.json: trace the operations before the first call`);
+  return b;
+}
+
+/** Decide one call for a driver that is not this runner: prints the decision as one JSON line; exit 0 to send, 3 not to. */
+async function admit(argv) {
+  const opts = parseMergeArgs(argv);
+  for (const k of ['run', 'target', 'entry', 'operation']) if (!opts[k]) throw new Error(`--${k} is required`);
+  const input = opts.input ? JSON.parse(fs.readFileSync(opts.input, 'utf8')) : null;
+  const d = (await boundaryOf(opts)).admit({ target: opts.target, entry: opts.entry, operation: opts.operation, input, ids: opts.ids ? list(opts.ids) : undefined, scenario: opts.scenario });
+  console.log(JSON.stringify(d));
+  return d.ok ? 0 : 3;
+}
+
+/** Append one ledger record. Fields are key=value; a value that parses as JSON is taken as such, and a.b=value nests. */
+async function ledger(argv) {
+  const opts = parseMergeArgs(argv), [type, ...pairs] = opts._;
+  if (!opts.run) throw new Error('--run is required: the run directory');
+  const fields = {};
+  for (const p of pairs) {
+    const i = p.indexOf('=');
+    if (i < 1) throw new Error(`${p}: write a field as key=value`);
+    let value = p.slice(i + 1);
+    try { value = JSON.parse(value); } catch { /* a plain string */ }
+    const keys = p.slice(0, i).split('.');
+    keys.slice(0, -1).reduce((o, k) => (o[k] ??= {}), fields)[keys[keys.length - 1]] = value;
+  }
+  const rec = (await boundaryOf(opts)).record(type, fields);
+  console.log(`ledger record ${rec.seq}: ${type}`);
+  return 0;
+}
+
+async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
+    if (cmd === 'effects') { process.exitCode = effects(rest); return; }
+    if (cmd === 'scope') { process.exitCode = scope(rest); return; }
+    if (cmd === 'admit') { process.exitCode = await admit(rest); return; }
+    if (cmd === 'ledger') { process.exitCode = await ledger(rest); return; }
     if (cmd === 'reached') {
       const opts = parseMergeArgs(rest);
       if (opts._.length) throw new Error(`reached takes no positional arguments: ${opts._.join(' ')}`);

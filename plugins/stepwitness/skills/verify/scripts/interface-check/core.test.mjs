@@ -10,6 +10,7 @@ import { holds, seeded } from '../testing/random.mjs';
 import { PATH_MAX, callAdapter, countStatuses, coverage, diff, fileName, judgeObserved, judgeReference, judgeValue, loadInventory, openRun } from './core.mjs';
 import { recheckResults } from './recheck.mjs';
 import { sha256File } from '../results/receipt.mjs';
+import { createScope, openBoundary, readLedger } from '../results/boundary.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
@@ -977,4 +978,118 @@ test('recheck: a called list edited apart from the evidence is named; a record o
   delete r.scenarios[1].called;
   writeJson(file, r);
   assert.deepEqual(found(file, { runId: RUN_A }), [['called-mismatch', 'R1']]);
+});
+
+// ---------- the send point and the write boundary ----------
+
+/** A run directory with effect facts for `read` (read-only), `save` (creates, at most 2 attempts) and `sync` via the adapters app and ref. */
+function boundaryRun({ scoped = ['E-save'], shared = false } = {}) {
+  const dir = path.join(tmp(), '.stepwitness', 'runs', 'feat', 'r1');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ format: 'verify-run/1', id: 'feat/r1', targets: [{ environment: 'local', entry: 'adapter', shared }, { environment: 'reference', entry: 'adapter', shared: false }] }));
+  const write = (id, entry, target) => ({ id, target, entry, operation: 'save', trace: { verdict: 'writes', basis: ['Service.save inserts a row'] }, effects: [{ landing: 'local table', shared: false }],
+    need: 'one record to compare', records: 'none', limits: { maxAttempts: 2 }, cleanup: [] });
+  fs.writeFileSync(path.join(dir, 'effects.json'), JSON.stringify({ format: 'effects/1', operations: [
+    { id: 'E-read', target: 'local', entry: 'app', operation: 'read', trace: { verdict: 'read-only', basis: ['Service.read only selects'] } },
+    write('E-save', 'app', 'local'), write('E-ref-save', 'ref', 'reference')] }));
+  if (scoped.length) createScope({ runDir: dir, operations: scoped, basis: 'local' });
+  return dir;
+}
+/** In-process adapters that count what reached them. */
+function counting(reply = () => ({ outcome: 'ok', data: { n: 1 }, raw: 'n=1' })) {
+  const seen = [];
+  const fn = (name) => async (request) => { seen.push(`${name} ${request.operation}`); return reply(name, request); };
+  return { seen, adapters: { app: { fn: fn('app') }, ref: { fn: fn('ref') } } };
+}
+const ledgerOf = (dir) => readLedger(dir).records.map((r) => [r.type, r.callId ?? r.version, r.outcome ?? r.operation ?? null]);
+
+test('run: with a boundary a traced read goes out, and a call that is not traced or has no scope is not sent; the scenario is blocked and the evidence says that nothing went out', async () => {
+  const dir = boundaryRun({ scoped: [] }), out = path.join(dir, 'interface'), c = counting();
+  const run = openRun({ outDir: out, adapters: c.adapters, target: 'local', allowWrites: true, log: quiet, runId: 'feat/r1', boundary: openBoundary(dir) });
+  const read = await run.scenario({ id: 'R-1', title: 'read', kind: 'read', covers: [] }, async (s) => { s.check('n', await s.call('app', 'read', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } }); });
+  const untraced = await run.scenario({ id: 'R-2', title: 'list', kind: 'read', covers: [] }, async (s) => { await s.call('app', 'list', {}); });
+  const write = await run.scenario({ id: 'W-1', title: 'save', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', { name: 'a' }); });
+  run.finish();
+  assert.deepEqual(c.seen, ['app read']);
+  assert.deepEqual([read.status, untraced.status, untraced.category, write.status, write.category, write.triggered, write.called], ['passed', 'blocked', 'authorization', 'blocked', 'authorization', false, []]);
+  assert.match(untraced.reason, /^app list: not sent: list via app on local is not in effects\.json: trace it before the call$/);
+  assert.match(write.reason, /^app save: not sent: no version of the scope covers E-save/);
+  const kept = JSON.parse(fs.readFileSync(path.join(out, 'evidence', `${fileName('W-1')}.json`), 'utf8')).calls[0];
+  assert.deepEqual([kept.notSent, kept.exitCode, kept.stdout], [true, null, '']);
+  assert.equal(fs.existsSync(path.join(dir, 'ledger.jsonl')), false);
+  // Judged again from the evidence, the blocked verdicts stand.
+  assert.deepEqual(recheckResults(path.join(out, 'results.json'), { runId: 'feat/r1' }).problems, []);
+  // Without --allow-writes the write scenario was not meant to run: skipped, as before, and nothing is asked of the boundary.
+  const dry = openRun({ outDir: path.join(dir, 'interface-2'), adapters: c.adapters, target: 'local', log: quiet, boundary: openBoundary(dir) });
+  assert.equal((await dry.scenario({ id: 'W-1', title: 'save', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', {}); })).status, 'skipped');
+});
+
+test('run: a write under a scope version carries its attempt in the evidence and its result on the ledger; a rejection, a timeout and an adapter that never started are told apart', async () => {
+  const replies = [{ outcome: 'ok', data: { n: 1 }, raw: 'n=1' }, { outcome: 'error', code: 'DUPLICATE', message: 'exists', raw: 'dup' }];
+  const dir = boundaryRun(), out = path.join(dir, 'interface'), c = counting(() => replies.shift());
+  const run = openRun({ outDir: out, adapters: c.adapters, target: 'local', allowWrites: true, log: quiet, runId: 'feat/r1', boundary: openBoundary(dir) });
+  const entry = await run.scenario({ id: 'W-1', title: 'save twice', kind: 'write', covers: [] }, async (s) => {
+    const first = await s.call('app', 'save', { name: 'a' });
+    assert.equal(first.callId, 'C-1');
+    assert.equal(s.boundary.dir, dir);
+    s.check('duplicate', await s.call('app', 'save', { name: 'a' }), { type: 'specified', basis: 'contract', value: { outcome: 'error', code: 'DUPLICATE', message: 'exists' } });
+    // The cap is two attempts: the third is not sent.
+    await s.call('app', 'save', { name: 'b' });
+  });
+  run.finish();
+  assert.deepEqual(c.seen, ['app save', 'app save']);
+  assert.deepEqual([entry.status, entry.category, /2 of 2 send attempt\(s\) are used/.test(entry.reason), entry.triggered], ['blocked', 'authorization', true, true]);
+  assert.deepEqual(ledgerOf(dir), [['scope', 'A1', null], ['attempt', 'C-1', 'E-save'], ['result', 'C-1', 'answered'], ['attempt', 'C-2', 'E-save'], ['result', 'C-2', 'answered']]);
+  assert.equal(readLedger(dir).records[4].rejected, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'evidence', `${fileName('W-1')}.json`), 'utf8')).calls.map((k) => [k.callId ?? null, k.notSent ?? false]), [['C-1', false], ['C-2', false], [null, true]]);
+
+  // A timeout does not show that nothing happened: the outcome stays unknown, and the next attempt is refused.
+  const lost = boundaryRun(), slow = { command: [process.execPath, '-e', 'setTimeout(()=>{}, 60000)'], cwd: process.cwd(), timeoutMs: 300 };
+  const run2 = openRun({ outDir: path.join(lost, 'interface'), adapters: { app: slow }, target: 'local', allowWrites: true, log: quiet, boundary: openBoundary(lost) });
+  const timed = await run2.scenario({ id: 'W-1', title: 'save', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', {}); });
+  const again = await run2.scenario({ id: 'W-2', title: 'save again', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', {}); });
+  assert.deepEqual([timed.category, again.category, /C-1: it is not known whether the earlier attempt took effect/.test(again.reason)], ['tooling', 'authorization', true]);
+  assert.deepEqual(ledgerOf(lost).slice(1), [['attempt', 'C-1', 'E-save'], ['result', 'C-1', 'unknown']]);
+  // An adapter that never started sent nothing: the attempt does not count.
+  const absent = boundaryRun();
+  const run3 = openRun({ outDir: path.join(absent, 'interface'), adapters: { app: { command: [path.join(absent, 'no-such-program')], cwd: absent, timeoutMs: 5000 } }, target: 'local', allowWrites: true, log: quiet, boundary: openBoundary(absent) });
+  await run3.scenario({ id: 'W-1', title: 'save', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', {}); });
+  assert.deepEqual(ledgerOf(absent).slice(1), [['attempt', 'C-1', 'E-save'], ['result', 'C-1', 'not-sent']]);
+  assert.equal(openBoundary(absent).admit({ target: 'local', entry: 'app', operation: 'save', dry: true }).ok, true);
+});
+
+test('compare: each side is decided on its own target; when one side may not be sent, neither goes out', async () => {
+  const dir = boundaryRun({ scoped: ['E-save'] }), c = counting();
+  const opts = { adapters: c.adapters, target: 'local', targets: { ref: 'reference' }, allowWrites: true, log: quiet };
+  const run = openRun({ ...opts, outDir: path.join(dir, 'interface'), boundary: openBoundary(dir) });
+  const half = await run.scenario({ id: 'W-1', title: 'save on both', kind: 'write', covers: [] }, async (s) => { await s.compare('same', { adapter: 'app', operation: 'save', input: {} }, { adapter: 'ref', operation: 'save', input: {} }); });
+  assert.deepEqual([c.seen, half.status, half.category], [[], 'blocked', 'authorization']);
+  assert.match(half.reason, /target: not sent: the other side of the comparison may not be sent; reference: not sent: no version of the scope covers E-ref-save/);
+  assert.deepEqual(ledgerOf(dir), [['scope', 'A1', null]]);
+  createScope({ runDir: dir, operations: ['E-ref-save'], basis: 'local' });
+  const both = await run.scenario({ id: 'W-2', title: 'save on both', kind: 'write', covers: [] }, async (s) => { await s.compare('same', { adapter: 'app', operation: 'save', input: {} }, { adapter: 'ref', operation: 'save', input: {} }); });
+  assert.deepEqual([c.seen.sort(), both.status, both.called], [['app save', 'ref save'], 'passed', [{ adapter: 'app', operation: 'save' }, { adapter: 'ref', operation: 'save', target: 'reference' }]]);
+  assert.deepEqual(ledgerOf(dir).filter((r) => r[0] === 'attempt').map((r) => r[2]).sort(), ['E-ref-save', 'E-save']);
+});
+
+test('cli: --boundary sends a case table through the send point with the project guards, and --guards alone is refused', async () => {
+  const dir = boundaryRun({ scoped: [] }), root = path.dirname(dir);
+  const adapter = path.join(root, 'adapter.mjs'), guards = path.join(root, 'guards.mjs'), cases = path.join(root, 'cases.json'), adapters = path.join(root, 'adapters.json');
+  fs.writeFileSync(adapter, `import fs from 'node:fs';\nconst req = JSON.parse(fs.readFileSync(0, 'utf8'));\nfs.appendFileSync(${JSON.stringify(path.join(root, 'seen.log'))}, req.operation + '\\n');\nprocess.stdout.write(JSON.stringify({ outcome: 'ok', data: { n: 1 }, raw: 'n=1' }));\n`);
+  fs.writeFileSync(guards, `export default { 'app save': (input) => (input.name === 'run-1' ? true : 'the name is not this run\\'s') };\n`);
+  fs.writeFileSync(adapters, JSON.stringify({ app: { command: [process.execPath, adapter], timeoutMs: 120000, target: 'local' } }));
+  const one = (id, kind, operation, input) => ({ id, title: id, kind, covers: [], target: { adapter: 'app', operation, input }, expect: { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } } });
+  fs.writeFileSync(cases, JSON.stringify({ cases: [one('R-1', 'read', 'read', {}), one('W-1', 'write', 'save', { name: 'run-1' }), one('W-2', 'write', 'save', { name: 'other' })] }));
+  createScope({ runDir: dir, operations: ['E-save'], basis: 'local', guards });
+  const cli = (...args) => spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', cases, '--adapters', adapters, '--target', 'local', '--allow-writes', ...args], { encoding: 'utf8' });
+  assert.match(cli('--out', path.join(dir, 'x'), '--guards', guards).stderr, /--guards goes with --boundary/);
+  assert.match(cli('--out', path.join(dir, 'x'), '--boundary', root).stderr, /the run directory holds no effects\.json/);
+  // The version was fixed with the guards: a run that loads none does not send the write.
+  const bare = cli('--out', path.join(dir, 'interface-0'), '--boundary', dir, '--grep', 'W-1');
+  assert.match(bare.stdout, /BLOCKED    W-1 .*it was fixed with the guards .*; this run loads none/);
+  const r = cli('--out', path.join(dir, 'interface'), '--boundary', dir, '--guards', guards, '--run-id', 'feat/r1');
+  assert.match(r.stdout, /PASSED     R-1/);
+  assert.match(r.stdout, /PASSED     W-1/);
+  assert.match(r.stdout, /BLOCKED    W-2 .*the project's guard refused the input: the name is not this run's/);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'seen.log'), 'utf8').trim().split('\n'), ['read', 'save']);
 });
