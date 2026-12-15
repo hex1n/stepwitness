@@ -171,7 +171,7 @@ executor writes it at the first step and adds to it as facts change.
 | `scope.layers` | `page`, `interface` or both: each layer the request names. |
 | `scope.inventory` | The inventory, as a path relative to the run directory. Without one, `scope.noInventory` gives the reason. |
 | `scope.exclusions` | `[{ "what", "reason" }]`: what the run leaves out and why. `layer:page` or `layer:interface` names a whole layer. |
-| `targets` | Each environment and entry the run used, and whether it is shared. A local process that reaches a shared store is a shared target. |
+| `targets` | Each environment and entry the run used, and whether it is shared. A local process that reaches a shared store is a shared target. The runner's `--target` is the `environment` of one of them. |
 
 ## Close (`verify-delivery/1`)
 
@@ -193,7 +193,8 @@ The three modes reconcile the run directory in the same way:
 "layers"? }`. The check then also names a run that answers another request or
 dropped a layer. When the run directory does not exist, it prints `no delivery`
 and exits 1. `--outside` accepts a directory the user named that is not
-`.stepwitness/runs/{id}`.
+`.stepwitness/runs/{id}`. The summary then holds `outside: true`, and the close
+lists the option for the report to state.
 
 Exit codes: 0 when there is no gap, 1 when there is one, 2 for usage or input
 errors. A failed scenario is a finding and does not change the exit code.
@@ -223,9 +224,13 @@ nothing judged cannot.
 | `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. |
 | `scope` | The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory". `perOperation` gives reach and the cases judged out of the cases that cover it. |
 | `repeatable checks` | The case tables the run read lie outside the run directory. |
-| `workspace`, `credentials` | Git ignores the workspace. No text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
+| `targets` | Each results file ran on a target that the run file names. A target of the run file with no results file is listed for the report to state. |
+| `harness` | Each entry that answered a call has a line of `harness/HARNESS.md` that holds `verified YYYY-MM-DD` and cites a results or evidence file in which that entry answered. An entry here is an adapter that answered on a target. A record of an earlier run counts. `entries` lists the entries. A results file of an earlier tool version names no adapter, and its target alone is matched. |
+| `workspace` | Git ignores the workspace. The workspace is `.stepwitness` at the root of its repository. A path that Git neither tracks nor ignores, created outside the workspace since the run directory was made, is listed for the report to state. Git lists a new directory as one path, and a file added to an older untracked directory is not seen. |
+| `credentials` | No text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
 | `delivery` | In `--check`: the directory is sealed and unchanged. |
 
 It reconciles interface results. It does not judge whether an expectation or a
-query trace is right. It does not reconcile page captures, plans, written data or
-harness recipes. The report states those as the other files require.
+query trace is right. It does not reconcile page captures, plans or written data.
+The report states those as the other files require. For a harness recipe, it
+checks that a record backs the line. It does not judge what the recipe says.

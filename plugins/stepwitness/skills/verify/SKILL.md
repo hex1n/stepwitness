@@ -109,6 +109,12 @@ directory holds what happened. `results close --preview` lists what is missing.
 - Before delivery, also scan every record that you or your own scripts wrote in the
   run directory. A script you run directly has no closing scan. One such record
   kept the tokens of a login response.
+- Reach the system only through an entry that the project's files, its harness or
+  the user name. You can find another entry by probing the host. Examples are a
+  process list, a data file and a server log. If you find one, say in the report
+  how you found it. On a shared environment, ask the user before you use it. One
+  run read the command line of the environment's process and located its data
+  files. Its report did not say so.
 - Judge a read by its effects. A read that changes state is a state-changing
   operation. List queries on real pages have written status columns on read.
 - When the user asks whether an action writes, report the observed effect. Equal
@@ -186,6 +192,16 @@ before they happen.
 Keep every artifact local and outside the project's Git, under `.stepwitness/` at
 the repository root. The project does not track verification output.
 
+Another rule can put task files elsewhere, such as in `.scratch/`. Verification
+output is an exception to that rule:
+
+- Do not nest the workspace in another directory.
+- Do not put files of the run beside the workspace.
+
+The next session looks for the harness and the scenarios in `.stepwitness/` at
+the root. `results close` reports a nested workspace as a gap. One run put its
+workspace in `.scratch/.stepwitness/` to satisfy both rules.
+
 | Path | Use |
 |---|---|
 | `.stepwitness/.gitignore` | Write `*` when you create the workspace. |
@@ -242,6 +258,9 @@ needed. Otherwise:
   `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude`. Append
   the file's path to it, from the repository root, with a leading `/`. The report
   names that line.
+
+Pass `--outside` to `results close` only for a run directory at such a path. The
+close records the option. Quote in the report where the user named the path.
 
 After you write, check each file with `git -C <dir> check-ignore -q <file>`. If
 Git still does not ignore a file, name it in the report and the reply as a

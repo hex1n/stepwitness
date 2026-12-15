@@ -1,4 +1,4 @@
-# 映射表：重建版的每条规则 → 行为 → 证据（修订 2026-12-10，同日第二次修订，2026-12-12 第三次修订）
+# 映射表：重建版的每条规则 → 行为 → 证据（修订 2026-12-10，同日第二次修订，2026-12-12 第三次修订，2026-12-14 第四次修订）
 
 - 行为编号见 `behaviors.md`。「约定」= 模型推断不出的事实（路径、格式、命令、状态词），不需要行为证据，标出它服务哪条行为。
 - 证据缩写同 `behaviors.md` 开头的说明。
@@ -192,6 +192,8 @@
 
 | 小节 | 规则 | 行为 | 证据 | 来源 |
 |---|---|---|---|---|
+| 开头 | 两种规模：用户要求 `harness` 模式写完整驱动；运行中第一次用到新环境或入口只补用到的配方 | 30 | 设计四 §6.7；第四次修订 #1 | 新写 |
+| Entries | 入口是接触系统的一种方式（HTTP 与 RPC 是两个入口）；配方按入口写一次，按环境、按步骤各自证明（一份配方用于两个环境时每个环境一行状态；本地服务连共享库与连自有库是两个环境；能调用不代表能清理）；探查主机找到的入口按 SKILL「Authorization」办 | 30、36 | 设计四 §6.7；第四次修订 #1、#5 | 新写 |
 | 开头 | 驱动的目的；放在 `.stepwitness/harness/`；跑通一次才算完成 | 30 | `X:20261128-cold-start-round3`；提交 34ee8bc | AUTHORING 3–8 |
 | 同上 | 命令、路径、选择器、状态词原样；密钥只写所在的配置或环境变量 | 6、约定 | J「证据卫生」 | AUTHORING 10–12（后半） |
 | 1 事实 | 入口（含 API 上游的客户端）、环境按成本排序、启动方式与依赖、先用项目自己的驱动工具；每条注明出处 | 30 | 试读 TE（纸面）；`X:20261129-upstream-round5`（从后端起点找到上游页面） | AUTHORING 16–31（L:g2 16、19、21、24、27、30） |
@@ -199,10 +201,10 @@
 | 2 HARNESS.md | 环境表的列；五节及每节内容；每条写命令、成功输出、状态 | 约定（30） | — | AUTHORING 58–75、96–102 |
 | 同上 | Launch：跟本次启动日志、确认失败即报（即使进程仍在） | 22、30 | `X:20261128-cold-start-round3` | AUTHORING 98（部分） |
 | 同上 | 驱动命令用的脚本放在驱动目录；只存在于运行目录的是阻断（理由：运行目录会被删） | 30、12 | IMP F3 | AUTHORING 77–80 |
-| 状态 | `verified YYYY-MM-DD` 加运行记录 / `derived from source` 加出处；标题不替正文作保；只在替身上跑过的保持 derived；启动跑不了的首行写明（附 75 秒的理由） | 30 | `X:20261128-cold-start-round3` | AUTHORING 82–94、151–153 |
-| 3 证明 | 新 shell 启动、Doctor、驱动一个功能、清理、证据仍在；证明最便宜够用的环境并计成本；共用环境上的写入按四性质；保存命令与输出 | 30、2 | R3.2；cold-start | AUTHORING 136–146（L:g2 136、139、142、145） |
+| 状态 | `verified YYYY-MM-DD` 加运行记录 / `derived from source` 加出处；状态与记录路径写在同一行，记录是运行目录里的结果文件或其旁的证据文件，目录不算（第四次修订 #2）；没有 runner 调用的步骤（启动、清理）指向存有命令与输出的文件；一个状态只证明它那一行的入口、环境与步骤，表里一个状态不替其他入口作保；标题不替正文作保；只在替身上跑过的保持 derived；启动跑不了的首行写明（附 75 秒的理由） | 30 | `X:20261128-cold-start-round3` | AUTHORING 82–94、151–153 |
+| 3 证明 | 新 shell 启动或连接、Doctor 并核对身份、驱动一个功能并有一次真实业务调用、取证、清理、证据仍可读；证明本身是一次运行（先写 `run.json`，模式 `harness`，请求没点名功能时用 `harness`；按 DELIVER 收尾）；证明没用到的环境的配方保持 derived；证明最便宜够用的环境并计成本；共用环境上的写入按四性质；保存命令与输出 | 30、2 | R3.2；cold-start | AUTHORING 136–146（L:g2 136、139、142、145） |
 | 同上 | 交付：驱动文件、证明结果、哪些 verified、哪些 derived、每个阻断及解除条件 | 30 | 试读 TE | AUTHORING 157–158 |
-| 新环境与入口 | 运行中第一次用到时把证明可用的配方记进驱动；不含密钥与一次性值；与观察不符时替换并在报告里写明；派出的执行者交回偏差、由派出者合并 | 30、28 | IMP F1；试读 TA（纸面） | AUTHORING 164–174 改写（L:g2 164、168、172） |
+| 新环境与入口 | 运行中第一次用到时只补这次证明了的配方（用到而没证明的保持 derived）；本轮的调用与回读就是证明，不为更新驱动重复一次写入；每条配方那一行写 `verified` 并指向本轮该入口的结果文件；已有适配器而另写一个时在配方里写理由；`results close` 逐个入口核对有没有这样一行（第四次修订 #2）；不含密钥与一次性值；与观察不符时替换并在报告里写明；派出的执行者交回偏差（它的交付核对会把该入口报为缺口）、由派出者合并 | 30、28 | IMP F1；试读 TA（纸面） | AUTHORING 164–174 改写（L:g2 164、168、172） |
 
 ## 行为覆盖表（每条行为至少有一条规则支撑）
 
@@ -238,8 +240,9 @@
 | 28 | PAGE「A separate exploring session」；PLAN「Hand off」「Parallel executors」；HARNESS 末节 |
 | 29 | CONTINUE 全文；路由表 Continuation 行 |
 | 35 | SKILL「Workspace」被打断的运行；Workspace 表 `runs/` 行 |
-| 30 | HARNESS 全文；PAGE「8」漂移修复记进驱动；SKILL「Workspace」提交过的驱动只读 |
-| 31 | SKILL「Workspace」「Output outside the workspace」 |
+| 30 | HARNESS 全文；PAGE「8」漂移修复记进驱动；SKILL「Workspace」提交过的驱动只读；`results close` 的 `harness` 一项 |
+| 31 | SKILL「Workspace」「Output outside the workspace」；`results close` 的 `workspace` 一项 |
+| 36 | SKILL「Authorization」只经给出的入口一条；HARNESS「Entries」末段 |
 | 32 | SKILL「Authorization」改产品代码要授权；PLAN「What a plan holds」计划不授权改测试代码 |
 | 33 | SKILL「Authorization」生产或受限环境（按风险保留） |
 | 34 | SKILL「Failures」两条（按风险保留） |
@@ -320,3 +323,16 @@
 | 15 | 路由只在加载时对着第一遍读到的请求匹配一次；环境改成本地、写入获批、上下文压缩之后没有再对；压缩后只剩 SKILL.md | SKILL 新节「Start」（三种模式各交付什么、第一步、何时算完）与「When the facts change」（按发生的事实重新决定的表，含压缩与中断后从运行目录恢复）；「What to read」保留每个文件读一次，加上事实变化时重新匹配、文件不在上下文里就重读；有可做的工作未做时不封存；Workspace 表加 `run.json` 与 `delivery/` | 26、29、30、35 |
 | 16 | 接口运行的合规路径要读几个文件才拼得出命令，手工调用立刻可用 | INTERFACE 开头「The path」（五步，先写 `run.json`；runner 与 close 的命令及各参数取什么值；没有适配器时先写一个、配方记在 `.stepwitness/harness/`；被测操作不手工调用后自己写判定，附六轮的事例）；「Before the first call」加追踪结果留在运行目录、追不完的查询使运行不再算只读；「Scope and cases」加清单项的 `call` 与用例表放 `scenarios/`；「Running cases」加运行 ID、每次 runner 命令用各自的输出目录、重试跑进另一个输出目录 | 7、11、12、23、34 |
 | 17 | 用户 2026-12-14 指示：技能条文按 organon 的 Controlled English 规范写 | SKILL 与 INTERFACE 全文按该规范重写（程序句不超过 20 词、不用分号、条件在前、禁止用 Do not、长序列用列表）；规则的含义、权限、例外与事例不变 | 约定 |
+
+## 2026-12-14 第四次修订：按隔离目标上的采用实验与用户同日决定
+
+证据：2026-12-14 采用实验（两个宿主各两轮，四份独立评判，材料在维护者本机）；用户同日的决定。编号是本次修订的编号。
+
+| # | 问题 | 改了哪里 | 行为 |
+|---|---|---|---|
+| 1 | 驱动条文不分「写完整驱动」与「运行中补一条配方」；配方按什么识别没有写 | HARNESS 开头的两种规模表、新节「Entries」、末节改名「A new entry during a run」并写明只补用到的、本轮记录即证明 | 30 |
+| 2 | 四次被试运行里三次新写或换了入口，驱动没更新、事后补而没重放、或 `verified` 后面没有记录；交付核对不看驱动，四次都报无缺口 | `results close` 新增 `harness` 一项：每个应答过调用的入口（目标加适配器）要有一行 `verified YYYY-MM-DD` 并指向它应答过的结果文件或证据文件，早先运行的记录也算；缺的是缺口，点名入口与本轮可用的记录；摘要加 `entries`。HARNESS「Status on each claim」写明状态与记录同一行、目录不算记录 | 30 |
+| 3 | 用户级规则「任务材料放 `.scratch/`」与工作区规则相冲突：一次运行把整个工作区嵌进 `.scratch/.stepwitness/`，一次在根目录另留 `.scratch/`；交付核对只认路径结尾，都报工作区已核对（用户决定：验收产物是例外，位置不对由工具报出） | SKILL「Workspace」加例外一段；`results close` 的 `workspace` 一项：工作区不是版本库根目录的 `.stepwitness` 是缺口；运行目录建立之后在工作区外新出现、Git 既不跟踪也不忽略的路径列给报告说明 | 31 |
+| 4 | `--outside` 用没用过不留痕；`run.json` 声明的目标没有任何结果文件也不提；结果文件的目标与 `run.json` 对不上也不提 | `results close`：带 `--outside` 时摘要记 `outside: true` 并列给报告说明；新增 `targets` 一项。SKILL「Output outside the workspace」、RESULTS-FORMAT「Close」「Run file」 | 31、约定 |
+| 5 | 一个被试查了环境进程的命令行并找到环境的数据文件与日志位置，报告没提；技能没有对应条文（用户问作者意见，按作者意见加） | SKILL「Authorization」加一条；HARNESS「Entries」末段 | 36 |
+| 6 | HARNESS 其余条文按 Controlled English 重写，含义不变 | HARNESS 全文 | 约定 |

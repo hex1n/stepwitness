@@ -274,6 +274,12 @@ async function attempt(w, out, outputs, covers = (op) => [op === 'one' ? 'OP1' :
     });
   }
   run.finish(loadInventory(w.inv));
+  if (!w.bareHarness) cite(w, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/${out}/results.json))`);
+}
+/** Append a line to the workspace's harness file. */
+function cite(w, line) {
+  fs.mkdirSync(path.join(w.ws, 'harness'), { recursive: true });
+  fs.appendFileSync(path.join(w.ws, 'harness', 'HARNESS.md'), `${line}\n`);
 }
 const close = (w, o = {}) => closeRun({ run: w.run, log: () => {}, ...o });
 const gaps = (r) => r.summary.items.filter((i) => i.kind === 'gap');
@@ -419,4 +425,129 @@ test('close --check with the caller\'s request: another run, another text or a d
   assert.deepEqual([gone.status, gone.stdout.trim().startsWith('no delivery:')], [1, true]);
   assert.throws(() => parseCloseArgs(['--run', w.run]), /exactly one of/);
   assert.throws(() => parseCloseArgs(['--run', w.run, '--preview', '--request', req]), /--request goes with --check/);
+});
+
+// ---------- close: harness recipes, targets and the place of the workspace ----------
+
+/** One runner pass of one read through the named adapter, into `out` of the run `id` of workspace `w`. Returns the results file. */
+async function pass(w, { id = RUN, out = 'interface', adapter = 'app', target = 'local stub', reply = OK } = {}) {
+  const outDir = path.join(w.ws, 'runs', ...id.split('/'), out);
+  const run = openRun({ outDir, log: () => {}, runId: id, target, inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { [adapter]: { fn: async () => reply } } });
+  await run.scenario({ id: 'ONE', title: 'one', kind: 'read', covers: ['OP1', 'OP2'] }, async (s) => {
+    s.check('n', await s.call(adapter, 'one', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } });
+  });
+  run.finish(loadInventory(w.inv));
+  return path.join(outDir, 'results.json');
+}
+const items = (r, topic, kind) => r.summary.items.filter((i) => i.topic === topic && (!kind || i.kind === kind));
+const oneOp = () => workspace([{ id: 'OP1', kind: 'operation', name: 'one', call: 'one' }]);
+
+test('close: an entry that answered needs a harness line that cites a record of it; a status with no record, a missing record and a missing file are named', async () => {
+  const w = oneOp();
+  runFile(w);
+  await pass(w);
+  // No harness file at all.
+  const none = close(w);
+  assert.deepEqual([none.exitCode, topics(none)], [1, ['harness']]);
+  assert.match(items(none, 'harness')[0].detail, /harness\/HARNESS\.md is missing; the run used 1 entry/);
+  assert.deepEqual(items(none, 'harness')[0].ids, ['local stub via adapter app: interface/results.json can support it']);
+  assert.deepEqual(none.summary.entries, [{ target: 'local stub', adapter: 'app', files: ['interface/results.json'] }]);
+  // The harness still says the entry never ran, and another line says verified with nothing behind it.
+  cite(w, '| local stub | rpc | not run |');
+  cite(w, 'Doctor: the health call answers. verified 2026-12-01');
+  const stale = close(w);
+  assert.match(items(stale, 'harness', 'gap')[0].detail, /an entry answered in this run, and no line of harness\/HARNESS\.md that holds verified YYYY-MM-DD cites/);
+  assert.doesNotMatch(items(stale, 'harness', 'gap')[0].detail, /cite no file/);
+  // A line that cites the record and does not say verified is no claim.
+  cite(w, `Drive: see [results](../runs/${RUN}/interface/results.json); the recipe below was not run again`);
+  assert.equal(items(close(w), 'harness', 'gap').length, 1);
+  // A verified claim whose record is gone proves nothing, and its line is named.
+  cite(w, `Drive: verified 2026-12-02 ([results](../runs/${RUN}/gone/results.json))`);
+  const dead = close(w);
+  assert.match(items(dead, 'harness', 'gap')[0].detail, /line\(s\) 4 cite no file of a run that exists/);
+  // A directory is no record.
+  cite(w, `Drive: verified 2026-12-03 ([evidence](../runs/${RUN}/interface/evidence))`);
+  assert.equal(items(close(w), 'harness', 'gap').length, 1);
+  // The results file of the call, or an evidence file kept beside it, is one.
+  const evidence = fs.readdirSync(path.join(w.run, 'interface', 'evidence'))[0];
+  cite(w, `Drive: one call through the app adapter. verified 2026-12-14 (\`runs/${RUN}/interface/evidence/${evidence}\`)`);
+  const proven = close(w);
+  assert.deepEqual([proven.exitCode, items(proven, 'harness').map((i) => i.kind)], [0, ['verified']]);
+  assert.match(items(proven, 'harness')[0].detail, /local stub via adapter app: harness\/HARNESS\.md line 6 cites a record in which it answered/);
+});
+
+test('close: a recipe proven for one entry does not cover another entry of the same environment, and an earlier run can prove the entry used now', async () => {
+  const w = oneOp();
+  const earlier = 'feat/20261210-0900';
+  await pass(w, { id: earlier, adapter: 'http' });
+  cite(w, `Drive over HTTP. verified 2026-12-10 ([results](../runs/${earlier}/interface/results.json))`);
+  runFile(w);
+  await pass(w, { adapter: 'rpc' });
+  const other = close(w);
+  assert.deepEqual([topics(other), items(other, 'harness')[0].ids], [['harness'], ['local stub via adapter rpc: interface/results.json can support it']]);
+  // The same adapter on the same target, proven by the earlier run, needs no new line.
+  await pass(w, { out: 'again', adapter: 'http' });
+  const both = close(w);
+  assert.deepEqual(items(both, 'harness').map((i) => [i.kind, /adapter (\w+)/.exec(i.kind === 'gap' ? i.ids[0] : i.detail)[1]]), [['verified', 'http'], ['gap', 'rpc']]);
+  // The same adapter on another target is another entry.
+  const far = oneOp();
+  await pass(far, { id: earlier, adapter: 'http', target: 'test' });
+  cite(far, `Drive over HTTP on test. verified 2026-12-10 ([results](../runs/${earlier}/interface/results.json))`);
+  runFile(far);
+  await pass(far, { adapter: 'http' });
+  assert.deepEqual(topics(close(far)), ['harness']);
+  // An entry whose every call was refused before it reached the system was not used.
+  const idle = oneOp();
+  runFile(idle);
+  await pass(idle, { reply: { outcome: 'unavailable', reason: 'connection refused' } });
+  assert.equal(items(close(idle), 'harness').length, 0);
+});
+
+test('close: each target of the run file has results behind it or is for the report to state, and a results file names a target of the run file', async () => {
+  const w = oneOp();
+  runFile(w, { targets: [{ environment: 'local stub', entry: 'rpc', shared: false }, { environment: 'local copy', entry: 'http, own script', shared: false }] });
+  await attempt(w, 'interface', { one: OK });
+  const r = close(w);
+  assert.deepEqual([r.exitCode, items(r, 'targets').map((i) => i.kind)], [0, ['judgment']]);
+  assert.match(items(r, 'targets')[0].detail, /run\.json names local copy via http, own script; no results file ran on it/);
+  await pass(w, { out: 'elsewhere', target: 'test' });
+  cite(w, `Drive on test. verified 2026-12-14 ([results](../runs/${RUN}/elsewhere/results.json))`);
+  const unnamed = close(w);
+  assert.deepEqual([topics(unnamed), items(unnamed, 'targets', 'gap')[0].ids], [['targets'], ['test']]);
+});
+
+test('close: the workspace is .stepwitness at the root of the repository; a nested one is a gap, --outside is on record, and what appeared beside it is listed', async () => {
+  const repo = fs.realpathSync(tmp());
+  const git = (...args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+  if (git('init', '-q').status !== 0) return;
+  fs.writeFileSync(path.join(repo, 'before.txt'), 'here before the run');
+  const build = (base) => {
+    const ws = path.join(base, '.stepwitness'), run = path.join(ws, 'runs', ...RUN.split('/')), scen = path.join(ws, 'scenarios', 'feat');
+    fs.mkdirSync(run, { recursive: true });
+    fs.mkdirSync(scen, { recursive: true });
+    fs.writeFileSync(path.join(ws, '.gitignore'), '*\n');
+    return { ws, run, scen, inv: write(scen, 'inventory.json', { items: [{ id: 'OP1', kind: 'operation', name: 'one', call: 'one' }] }), cases: write(scen, 'cases.json', { cases: [] }) };
+  };
+  // Nested under a task folder: the next session does not find it.
+  const nested = build(path.join(repo, '.scratch'));
+  runFile(nested);
+  await attempt(nested, 'interface', { one: OK });
+  const n = close(nested);
+  assert.deepEqual([n.exitCode, topics(n), n.summary.outside], [1, ['workspace'], false]);
+  assert.match(items(n, 'workspace', 'gap')[0].detail, /the workspace is \.scratch\/\.stepwitness; it belongs at the root of the repository as \.stepwitness/);
+  const o = close(nested, { outside: true });
+  assert.deepEqual([o.exitCode, o.summary.outside, items(o, 'workspace', 'gap').length], [0, true, 0]);
+  assert.match(items(o, 'workspace', 'judgment')[0].detail, /closed with --outside; the run lies in \.scratch\/\.stepwitness, which is not \.stepwitness at the root of the repository: the report quotes where the user named this path/);
+  assert.match(fs.readFileSync(path.join(nested.run, 'delivery', 'facts.md'), 'utf8'), /^- workspace: closed with --outside/m);
+  fs.rmSync(path.join(repo, '.scratch'), { recursive: true });
+  // At the root: no gap. A directory that appeared since the run started is for the report to state; a file from before is not.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const root = build(repo);
+  runFile(root);
+  await attempt(root, 'interface', { one: OK });
+  assert.deepEqual([topics(close(root)), items(close(root), 'workspace', 'judgment').length], [[], 0]);
+  fs.mkdirSync(path.join(repo, 'notes'));
+  fs.writeFileSync(path.join(repo, 'notes', 'draft.md'), 'written during the run');
+  const s = close(root);
+  assert.deepEqual([s.exitCode, items(s, 'workspace', 'judgment').map((i) => i.ids)], [0, [['notes/']]]);
 });

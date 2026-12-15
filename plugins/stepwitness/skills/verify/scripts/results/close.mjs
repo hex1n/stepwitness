@@ -119,6 +119,93 @@ function ignoreState(workspace) {
   return { ok: true, detail: '.stepwitness/.gitignore holds *, and Git would add nothing from the workspace' };
 }
 
+const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+
+/** Where the workspace lies in its repository: null outside Git, else { top, nested } with `nested` the workspace's path from the top when it is not `.stepwitness` at the top. */
+function placeOf(workspace) {
+  const r = git(path.dirname(workspace), 'rev-parse', '--show-toplevel');
+  if (r.status !== 0 || !r.stdout.trim()) return null;
+  let top = path.resolve(r.stdout.trim());
+  try { top = fs.realpathSync(top); } catch { /* keep the path Git gave */ }
+  const rel = posix(path.relative(top, workspace));
+  return { top, nested: fold(rel) === '.stepwitness' ? null : rel };
+}
+
+/** Paths outside the workspace that Git neither tracks nor ignores and that were created since `since` (ms). Git lists an untracked directory as one path. */
+function strays(top, workspace, since) {
+  // Without optional locks, so that the status does not rewrite the project's index.
+  const r = git(top, '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=normal');
+  if (r.status !== 0) return [];
+  return r.stdout.split('\0').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3)).filter((rel) => {
+    const abs = path.resolve(top, rel);
+    if (inside(workspace, abs) || inside(abs, workspace)) return false;
+    try { return fs.statSync(abs).birthtimeMs >= since; } catch { return false; }
+  });
+}
+
+// ---------- harness recipes ----------
+
+const HARNESS_FILE = path.join('harness', 'HARNESS.md');
+const VERIFIED = /\bverified\s+\d{4}-\d{2}-\d{2}\b/;
+
+/** The entries that answered a call in this run: one per target and adapter of each results file. A file of an earlier tool version names no adapter. */
+function usedEntries(runs) {
+  const byKey = new Map();
+  for (const r of runs) {
+    const reached = (r.results.scenarios ?? []).filter((s) => s.triggered);
+    if (!reached.length) continue;
+    const target = r.results.run?.target ?? null;
+    const adapters = [...new Set(reached.flatMap((s) => (s.called ?? []).map((c) => c.adapter)))];
+    for (const adapter of adapters.length ? adapters : [null]) {
+      const key = JSON.stringify([target, adapter]);
+      const e = byKey.get(key) ?? { target, adapter, files: [] };
+      e.files.push(r.rel);
+      byKey.set(key, e);
+    }
+  }
+  return [...byKey.values()];
+}
+
+/** A cited path as a file path: without its anchor, and decoded where it is a valid link. */
+const plain = (c) => { const p = c.split('#')[0]; try { return decodeURI(p); } catch { return p; } };
+
+/** The results file a cited record belongs to: the record itself, or the results file of the output directory that holds it. */
+function resultsOfRecord(file, stop) {
+  const read = (f) => { try { const x = JSON.parse(fs.readFileSync(f, 'utf8')); return x?.format === FORMAT && !x.run?.merged ? x : null; } catch { return null; } };
+  if (/results\.json$/i.test(path.basename(file))) return read(file);
+  for (let d = path.dirname(file); inside(stop, d) && d !== stop; d = path.dirname(d)) {
+    const own = fs.readdirSync(d).filter((n) => /results\.json$/i.test(n)).map((n) => read(path.join(d, n))).filter(Boolean);
+    if (own.length) return own[0];
+  }
+  return null;
+}
+
+/**
+ * The claims of a harness file that a record of a run backs: each line that holds `verified YYYY-MM-DD` and cites a file
+ * under runs/ that exists. A claim proves the entries that answered in the results file its record belongs to.
+ * Returns { proven: [{ target, adapter | null, line }], dead: [numbers of the lines that cite no existing file] }.
+ */
+function harnessClaims(file, workspace) {
+  const proven = [], dead = [];
+  const runsDir = path.join(workspace, 'runs');
+  fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((text, i) => {
+    if (!VERIFIED.test(text)) return;
+    const cited = [...text.matchAll(/\]\(([^)\s]+)\)|`([^`\s]+)`/g)].map((m) => m[1] ?? m[2]).filter((c) => /(^|[\\/])runs[\\/]/.test(c));
+    if (!cited.length) return;
+    const found = cited.flatMap((c) => [path.dirname(file), workspace, path.dirname(workspace)].map((base) => path.resolve(base, plain(c)))).filter((f) => inside(runsDir, f) && fs.existsSync(f) && fs.statSync(f).isFile());
+    if (!found.length) { dead.push(i + 1); return; }
+    for (const f of new Set(found)) {
+      const results = resultsOfRecord(f, runsDir);
+      if (!results) continue;
+      const reached = (results.scenarios ?? []).filter((s) => s.triggered);
+      const adapters = [...new Set(reached.flatMap((s) => (s.called ?? []).map((c) => c.adapter)))];
+      if (reached.length) for (const adapter of adapters.length ? adapters : [null]) proven.push({ target: results.run?.target ?? null, adapter, line: i + 1 });
+    }
+  });
+  return { proven, dead };
+}
+
 /**
  * One record per scenario ID out of all the attempts the results files hold: the first attempt that reached the
  * system, or the first attempt when none did. A later attempt is a diagnosis: it is listed and never replaces a verdict.
@@ -156,11 +243,13 @@ function reconcile({ dir, outDir, request, outside }) {
   const { run, problems: runBad } = loadRun(dir);
   for (const p of runBad) add('gap', 'request', p);
   const workspace = workspaceOf(dir);
+  const place = workspace ? placeOf(workspace) : null;
   if (run && !outside) {
     const tail = path.join('.stepwitness', 'runs', ...run.id.split('/'));
-    const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
     if (!fold(dir).endsWith(fold(path.sep + tail))) add('gap', 'request', `the directory is not .stepwitness/runs/${run.id} of a workspace; pass --outside only for a path the user named`);
   }
+  if (outside) add('judgment', 'workspace', `closed with --outside${place?.nested ? `; the run lies in ${place.nested}, which is not .stepwitness at the root of the repository` : ''}: the report quotes where the user named this path`);
+  else if (place?.nested) add('gap', 'workspace', `the workspace is ${place.nested}; it belongs at the root of the repository as .stepwitness, where the next session looks for the harness and the scenarios`);
 
   const files = walk(dir, (f) => f === outDir);
   const runs = loadResults(dir, files, run?.id);
@@ -232,7 +321,36 @@ function reconcile({ dir, outDir, request, outside }) {
     else if (cases.length) add('verified', 'repeatable checks', `the case table(s) are kept outside the run directory, as required: ${cases.map((f) => posix(path.relative(workspace, f))).join(', ')}`);
     const ig = ignoreState(workspace);
     add(ig.ok ? 'verified' : 'gap', 'workspace', ig.detail);
+    // The run starts when its directory is made.
+    const began = fs.statSync(dir).birthtimeMs;
+    const stray = place && began > 0 ? strays(place.top, workspace, began) : [];
+    if (stray.length) add('judgment', 'workspace', 'created in the repository since the run directory was made, outside the workspace, and not ignored by Git; the report states which of them the run made', stray);
   } else add('n-a', 'workspace', 'the run directory is outside a .stepwitness workspace; its ignore rules are not checked here');
+
+  // Each target the run file names has results behind it, and each results file ran on a target the run file names.
+  const named = (run?.targets ?? []).map((t) => t.environment);
+  const ranOn = [...new Set(runs.map((r) => r.results.run?.target).filter(isText))];
+  if (run && ranOn.length) {
+    for (const t of run.targets.filter((t) => !ranOn.includes(t.environment))) add('judgment', 'targets', `run.json names ${t.environment} via ${t.entry}; no results file ran on it: the report states what was done there and on what evidence`);
+    const unnamed = ranOn.filter((t) => !named.includes(t));
+    if (unnamed.length) add('gap', 'targets', 'a results file ran on a target that run.json does not name; give the runner the environment of the target as --target', unnamed);
+  }
+
+  // Each entry that answered a call has a recipe in the project's harness that a record backs.
+  const used = usedEntries(runs);
+  if (workspace && used.length) {
+    const file = path.join(workspace, HARNESS_FILE);
+    const claims = fs.existsSync(file) ? harnessClaims(file, workspace) : null;
+    const label = (e) => `${e.target ?? 'a target the results do not name'}${e.adapter ? ` via adapter ${e.adapter}` : ''}`;
+    const support = (e) => `${label(e)}: ${e.files.join(', ')} can support it`;
+    if (!claims) add('gap', 'harness', `${posix(HARNESS_FILE)} is missing; the run used ${used.length} entr${used.length === 1 ? 'y' : 'ies'} that the next session has no recipe for`, used.map(support));
+    else {
+      const backs = (e) => claims.proven.find((c) => c.target === e.target && (c.adapter === e.adapter || c.adapter === null || e.adapter === null));
+      const lacking = used.filter((e) => !backs(e));
+      for (const e of used.filter(backs)) add('verified', 'harness', `${label(e)}: ${posix(HARNESS_FILE)} line ${backs(e).line} cites a record in which it answered`);
+      if (lacking.length) add('gap', 'harness', `an entry answered in this run, and no line of ${posix(HARNESS_FILE)} that holds verified YYYY-MM-DD cites a results or evidence file in which it answered${claims.dead.length ? `; line(s) ${claims.dead.join(', ')} cite no file of a run that exists` : ''}`, lacking.map(support));
+    }
+  }
   const secrets = scanSecrets(dir, files);
   if (secrets.hits.length) add('gap', 'credentials', 'text that looks like a credential is in the run directory', secrets.hits.slice(0, 20));
   else add('verified', 'credentials', `${secrets.scanned} text file(s) scanned, no credential pattern found; this covers the files, not what a session printed`);
@@ -245,7 +363,7 @@ function reconcile({ dir, outDir, request, outside }) {
   ];
   const gaps = items.filter((i) => i.kind === 'gap');
   const completeness = gaps.length ? 'unverifiable' : unfinished.length ? 'verified-with-unfinished' : 'verified-complete';
-  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, counts: countStatuses(records), hidden: hiddenTotals(records) };
+  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, counts: countStatuses(records), hidden: hiddenTotals(records) };
 }
 
 function factsText(r) {
@@ -320,9 +438,9 @@ export function closeRun({ run: input, mode = 'preview', report, request, outsid
   const summary = {
     format: DELIVERY_FORMAT, mode, generatedAt: new Date().toISOString(), tool: toolIdentity('results close', fileURLToPath(import.meta.url)),
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
-    completeness: r.completeness,
+    completeness: r.completeness, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
-    counts: r.counts, coverage: r.cov, perOperation: r.perOperation, retried: r.retried, hidden: r.hidden,
+    counts: r.counts, coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
     items: r.items, unfinished: r.unfinished,
   };
   const text = factsText(r);
