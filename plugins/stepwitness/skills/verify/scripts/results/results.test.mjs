@@ -1476,3 +1476,36 @@ test('close: a call that names its own target counts on that target, for the tar
   assert.deepEqual(items(r, 'harness', 'verified').map((i) => i.detail.split(':')[0]).sort(), ['db via adapter store', 'svc via adapter app']);
   assert.deepEqual(r.summary.entries.map((e) => [e.target, e.adapter]).sort(), [['db', 'store'], ['svc', 'app']]);
 });
+
+// ---------- passes that judged little or nothing ----------
+
+test('close: a pass that compared nothing or agreed on empty data is listed apart and counted as vacuous, worked out from the evidence', async () => {
+  const w = workspace();
+  runFile(w);
+  const run = openRun({ outDir: path.join(w.run, 'interface'), log: () => {}, runId: RUN, target: 'local stub',
+    inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }],
+    adapters: { app: { fn: async ({ operation }) => (operation === 'one' ? { outcome: 'ok', data: { amount: 90 }, raw: '' } : { outcome: 'ok', data: { items: [] }, raw: '' }) } } });
+  await run.scenario({ id: 'ONE', title: 'one', kind: 'read', covers: ['OP1'] }, async (s) => {
+    s.check('amount', await s.call('app', 'one', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { amount: 100 } }, compare: { paths: ['amuont'] } });
+  });
+  await run.scenario({ id: 'TWO', title: 'two', kind: 'read', covers: ['OP2'] }, async (s) => {
+    await s.compare('same', { adapter: 'app', operation: 'two', input: {} }, { adapter: 'app', operation: 'two', input: {} });
+  });
+  run.finish(loadInventory(w.inv));
+  cite(w, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/interface/results.json))`);
+  const { summary, exitCode } = close(w);
+  // Both pass, nothing is a gap, and the delivery says that neither pass shows anything.
+  assert.deepEqual([exitCode, summary.counts.passed, summary.passedBySource], [0, 2, { vacuous: 2 }]);
+  const item = summary.items.find((i) => i.topic === 'surface');
+  assert.equal(item.kind, 'judgment');
+  assert.deepEqual(item.ids, ['ONE / amount: empty-surface, rule-matches-nothing, unjudged-expectation -- paths:amuont -- unjudged amount', 'TWO / same: empty-both']);
+  // The marks come from the evidence, not from what the results file says: removing them there changes nothing.
+  const file = path.join(w.run, 'interface', 'results.json'), res = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const s of res.scenarios) { s.flags = []; for (const c of s.checks) { delete c.flags; delete c.unjudged; delete c.unmatchedRules; } }
+  fs.writeFileSync(file, JSON.stringify(res, null, 1) + '\n');
+  assert.deepEqual(close(w).summary.items.find((i) => i.topic === 'surface').ids.length, 2);
+  // The scan reads the same from any directory above the run, and writes nothing.
+  const { scanSurface } = await import('../interface-check/recheck.mjs');
+  const scan = scanSurface(w.ws);
+  assert.deepEqual([scan.files.length, scan.vacuous.map((v) => `${v.id}/${v.check}`)], [1, ['ONE/amount', 'TWO/same']]);
+});

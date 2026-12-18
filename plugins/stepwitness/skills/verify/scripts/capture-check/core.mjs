@@ -195,6 +195,12 @@ const describeRule = (r) => [
   r.pattern && `pattern /${r.patternText}/`, r.minimum !== undefined && `>= ${r.minimum}`, r.maximum !== undefined && `<= ${r.maximum}`,
 ].filter(Boolean).join(', ') || 'no constraint';
 
+// The JSON types: a rule whose type lists all of them (`number` covers `integer`) accepts any present value.
+const JSON_TYPES = ['string', 'number', 'boolean', 'null', 'array', 'object'];
+/** Whether a field rule accepts every value and its absence: it is not required and constrains no type, value or range. */
+export const acceptsAnything = (r) => !r.required && !r.enum && !r.pattern && r.minimum === undefined && r.maximum === undefined
+  && (!r.type || JSON_TYPES.every((t) => r.type.includes(t)));
+
 /** First rule a present value breaks: { kind, expected } or null. Null is exempt from value rules when the type lists it. */
 export function checkValue(value, rule) {
   if (rule.type && !rule.type.some((t) => matchesType(value, t))) return { kind: 'type', expected: rule.type.join('|') };
@@ -311,7 +317,7 @@ export function analyzeOperation(name, requests, op, reference = !!op?.reference
     rules: fields.map((rule, i) => {
       const st = perRule[i];
       return {
-        field: rule.path, rule: describeRule(rule), source: rule.source ?? null, basis: rule.basis ?? null,
+        field: rule.path, rule: describeRule(rule), source: rule.source ?? null, basis: rule.basis ?? null, ...(acceptsAnything(rule) && { acceptsAnything: true }),
         applied: st.applied, violations: st.violations, mismatches: [...st.groups.values()].sort((a, b) => b.count - a.count),
         coverage: {
           state: st.nonEmpty ? 'non-empty' : st.emptyOnly ? 'empty-only' : 'never',
@@ -356,7 +362,9 @@ export function judgeOperation(a) {
     const reason = gap
       ? `${gap}${r.violations ? `; ${r.violations} mismatch(es) not judged as failures` : ''}`
       : r.violations ? `${FAILED_REASON[r.source]}: ${mismatchText(r.mismatches[0])}${r.mismatches.length > 1 ? ` (+${r.mismatches.length - 1} more kind(s))` : ''}` : undefined;
-    checks.push({ name: `params.${r.field}: ${r.rule}`, status, source: r.source, ...(r.basis && { basis: r.basis }), ...(reason && { reason }), diffs, onlyInExpected: [], onlyInActual: [] });
+    // A rule that accepts every value cannot fail: its pass is marked, as an interface check that compared nothing is.
+    const flags = status === 'passed' && r.acceptsAnything ? ['no-constraint'] : [];
+    checks.push({ name: `params.${r.field}: ${r.rule}`, status, source: r.source, ...(r.basis && { basis: r.basis }), ...(reason && { reason }), diffs, onlyInExpected: [], onlyInActual: [], ...(flags.length && { flags }) });
   }
   if (a.op.closed) {
     const gap = noSource(a.op);
@@ -477,7 +485,7 @@ export function toResults(analyses, { startedAt, target = null, inventory, layer
       ...(v.reason && { reason: v.reason }),
       expectationSources: [...new Set(v.checks.map((c) => c.source).filter(Boolean))],
       covers: [opItem(a.name)], triggered: a.reached > 0, durationMs: a.spanMs, evidence: `evidence/${files.get(id)}.json`,
-      flags: a.errors.length ? ['error-responses'] : [], remarks: remarksOf(a), checks: v.checks,
+      flags: [...(a.errors.length ? ['error-responses'] : []), ...(v.checks.some((c) => c.flags?.includes('no-constraint')) ? ['no-constraint'] : [])], remarks: remarksOf(a), checks: v.checks,
     };
   });
   const declared = judged.map((a) => opItem(a.name)).sort();
@@ -639,11 +647,11 @@ export function recheckCapture(resultsFile, { runId } = {}) {
   const results = JSON.parse(fs.readFileSync(resultsFile, 'utf8'));
   if (results.format !== FORMAT) throw new Error(`${resultsFile}: format is ${results.format}, expected ${FORMAT}`);
   const problems = checkReceipt(results, resultsFile, { runId });
-  if (problems.some((p) => p.code === 'no-receipt' || p.code === 'receipt-format' || p.code.startsWith('input-'))) return { problems };
+  if (problems.some((p) => p.code === 'no-receipt' || p.code === 'receipt-format' || p.code.startsWith('input-'))) return { problems, vacuous: [] };
   const dir = path.dirname(path.resolve(resultsFile));
   const of = (role) => results.receipt.inputs.filter((i) => i.role === role).map((i) => path.resolve(dir, i.path));
   const [rulesFile] = of('rules'), [inventoryFile] = of('inventory');
-  if (!rulesFile || !of('capture').length) return { problems: [...problems, { code: 'receipt-format', detail: 'the receipt pins no capture or no rules' }] };
+  if (!rulesFile || !of('capture').length) return { problems: [...problems, { code: 'receipt-format', detail: 'the receipt pins no capture or no rules' }], vacuous: [] };
   const cap = loadCapture(of('capture')), ruleSet = loadRules(rulesFile);
   const again = toResults(analyze(cap.requests, ruleSet), { startedAt: results.run?.startedAt, target: results.run?.target ?? null, inventory: inventoryFile ? loadInventory(inventoryFile) : undefined, layer: results.scenarios?.[0]?.layer ?? 'page' });
   const now = new Map(again.scenarios.map((x) => [x.id, x]));
@@ -654,5 +662,7 @@ export function recheckCapture(resultsFile, { runId } = {}) {
     else if (x.status !== y.status || !!x.triggered !== !!y.triggered) problems.push({ code: 'verdict-mismatch', id, detail: `the file says ${x.status}${x.triggered ? '' : ', not reached'}; the capture and the rules give ${y.status}${y.triggered ? '' : ', not reached'}` });
   }
   for (const id of now.keys()) if (!then.has(id)) problems.push({ code: 'record-missing', id, detail: 'the capture and the rules give this record; the file lacks it' });
-  return { problems };
+  // The passes that judged nothing, from the pinned capture and rules: a results file cannot hide them.
+  const vacuous = again.scenarios.filter((x) => then.has(x.id)).flatMap((x) => (x.checks ?? []).filter((c) => c.flags?.includes('no-constraint')).map((c) => ({ id: x.id, check: c.name, flags: ['no-constraint'] })));
+  return { problems, vacuous };
 }

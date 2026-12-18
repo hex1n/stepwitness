@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyze, analyzeOperation, checkRulesFile, isJudged, judgeOperation, loadCapture, sideCounts, sideLines, nameCheck, neverCalled, parseCapture, parsePath, renderSummary, recheckCapture, runCheck, select, toResults, CAPTURE_FORMAT, RULES_FORMAT } from './core.mjs';
+import { analyze, analyzeOperation, checkRulesFile, isJudged, judgeOperation, acceptsAnything, loadCapture, sideCounts, sideLines, nameCheck, neverCalled, parseCapture, parsePath, renderSummary, recheckCapture, runCheck, select, toResults, CAPTURE_FORMAT, RULES_FORMAT } from './core.mjs';
 import { mergeFiles, FORMAT } from '../results/results.mjs';
 import { holds, seeded } from '../testing/random.mjs';
 
@@ -493,4 +493,34 @@ test('cli: check takes --run-id, and recheck exits 0 for a file that agrees with
   const bad = cli('recheck', c.file);
   assert.deepEqual([bad.status, bad.stdout.includes('verdict-mismatch CAP/list:'), bad.stdout.trim().endsWith('1 problem(s)')], [1, true, true]);
   assert.deepEqual([cli('recheck').status, cli('recheck', c.file, '--other', 'x').status], [2, 2]);
+});
+
+test('a rule that accepts anything passes with a mark, and a rule that constrains anything carries none', () => {
+  const rs = rules({ 'Item.list': { fields: { page: {}, x: { type: ['string', 'number', 'boolean', 'null', 'array', 'object'] }, size: { type: 'integer' } } } });
+  const { v } = one('Item.list', [req('Item.list', { page: 'abc', x: 1, size: 10 })], rs);
+  assert.equal(v.status, 'passed');
+  assert.deepEqual(checkOf(v, 'page').flags, ['no-constraint']);
+  assert.deepEqual(checkOf(v, 'x').flags, ['no-constraint']);
+  assert.equal('flags' in checkOf(v, 'size'), false);
+  // required alone is a constraint: an absent key fails it.
+  assert.equal(acceptsAnything({ required: true }), false);
+});
+
+test('invariant: a rule that accepts anything never reports a mismatch, and any other rule has a value it rejects', async () => {
+  const R = seeded(31);
+  const values = [0, 1.5, -2, 'a', '12', '1.5', '', true, false, null, [], [1], {}, { a: 1 }];
+  const ALL = ['string', 'integer', 'number', 'boolean', 'null', 'array', 'object', 'integer-string', 'number-string'];
+  await holds(800, () => {
+    const r = {
+      ...(R.chance(0.7) && { type: ALL.filter(() => R.chance(0.6)) }), ...(R.chance(0.15) && { enum: [R.pick(values)] }),
+      ...(R.chance(0.15) && { pattern: /^a/u, patternText: '^a' }), ...(R.chance(0.15) && { minimum: 0 }), ...(R.chance(0.15) && { maximum: 1 }),
+    };
+    if (r.type && !r.type.length) delete r.type;
+    const sel = rules({ Op: { fields: { f: { ...(r.type && { type: r.type }), ...(r.enum && { enum: r.enum }), ...(r.pattern && { pattern: r.patternText }), ...(r.minimum !== undefined && { minimum: r.minimum }), ...(r.maximum !== undefined && { maximum: r.maximum }) } } } });
+    const checked = sel.ops.get('Op').fields[0];
+    const rejected = values.filter((x) => one('Op', [req('Op', { f: x })], sel).v.status === 'failed');
+    if (acceptsAnything(checked)) return rejected.length > 0 && `rule ${J(r)} is marked as accepting anything, yet rejects ${J(rejected)}`;
+    return rejected.length === 0
+      && `rule ${J(r)} is not marked, yet rejects nothing in ${J(values)}`;
+  });
 });

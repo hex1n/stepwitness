@@ -138,10 +138,10 @@ Scenario record:
 | `called` | Interface records: the operations, as `{ adapter, operation }`, that the scenario called and the system answered. Absent in records of other layers and of earlier versions. |
 | `durationMs` | Wall time; for capture-check, the time between the operation's first and last request. |
 | `evidence` | Path of its evidence file, relative to the results file. |
-| `flags` | `both-failed` when a comparison passed on equal business errors; `error-responses` when a captured operation got error responses; `hidden-differences` when a comparison rule skipped keys whose sides differed. |
+| `flags` | `both-failed` when a comparison passed on equal business errors; `error-responses` when a captured operation got error responses; `hidden-differences` when a comparison rule skipped keys whose sides differed; `empty-surface`, `rule-matches-nothing`, `unjudged-expectation` and `empty-both` when a passed comparison judged little or nothing (interface-check, "Judged surface"); `no-constraint` when a passed capture rule accepts any value. Flags never change a status. |
 | `coverageOnly` | `true` on a record that only carries coverage, such as the `reached` record; status counts leave it out. |
 | `remarks` | Free-text remarks. |
-| `checks` | `[{ name, status, source, basis?, reason?, diffs, onlyInExpected, onlyInActual, hidden? }]`; `hidden` as in interface-check's comparison rules. |
+| `checks` | `[{ name, status, source, basis?, reason?, diffs, onlyInExpected, onlyInActual, hidden?, flags?, unjudged?, unmatchedRules? }]`; `hidden` as in interface-check's comparison rules, the last three as in its "Judged surface". |
 
 A merged file's `run` holds only `merged` (the input paths), `runs` (their `run`
 objects) and `hidden` when nonempty, and the file adds `countsByLayer`. Each
@@ -405,7 +405,8 @@ nothing judged cannot.
 |---|---|
 | `request` | The run file is present and usable, the directory is the run's, and the run answers the caller's request when one is given. |
 | `layers` | Each layer the request names has scenarios behind it, or an exclusion with a reason. |
-| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. `passedBySource` counts the passes per source. A pass on a `derived` expectation is listed for the report to state: what the value was derived from, and that it does not come from the response under test. |
+| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. `passedBySource` counts the passes per source; a pass whose every check could not fail (`empty-surface`, `empty-both`, `no-constraint`) counts as `vacuous` instead of under its sources. A pass on a `derived` expectation is listed for the report to state: what the value was derived from, and that it does not come from the response under test. |
+| `surface` | Only when a counted pass has a check flagged as judging little or nothing. Each check is listed with its flags, the rules that matched nothing and the paths no rule compared, for the report to state; the flags come from the second judgment of the evidence. |
 | `plan` | The plan, its `resolve` output, its base and its check record are the pinned versions. A check is on record. A check by the author, a revision after the check, a list plan and each held ID are listed for the delivery to state. With `plan` in the run file: each selected ID is an ID of the plan and has a record or a reason in `notRun`, not both. A held ID did not run. |
 | `evidence` | Each results file has a receipt. An interface-check file is judged again from its evidence. A capture-check file is judged again from its capture and rules. A file of another tool is held to its receipt. |
 | `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. |

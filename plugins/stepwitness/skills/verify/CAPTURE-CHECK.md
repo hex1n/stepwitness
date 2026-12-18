@@ -119,6 +119,10 @@ only such requests carry and no rule names gets no record. Each record has:
 6. Error responses never change the status. They add flag `error-responses` and a
    remark per code and message. The summary lists each with the parameters it was
    sent with, because a person must decide whether the input was valid.
+   A passed rule check whose rule accepts any value (not required, no `enum`,
+   `pattern`, `minimum` or `maximum`, and no `type` or one naming every JSON type)
+   gets flag `no-constraint`, and so does its operation: such a rule cannot fail.
+   `recheck` returns these checks as `vacuous`.
 7. `run.declaredCovers` holds `op:<op>` for every judged operation; `run.reference`
    names the reference operations and the operations with reference requests, so
    a name both sides sent appears in both. With `--inventory` the shared coverage

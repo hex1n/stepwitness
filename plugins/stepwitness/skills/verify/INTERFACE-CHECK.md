@@ -268,6 +268,49 @@ Diff kinds: `value` (different value or type), `missing` (only expected has the 
 `extra` (only actual has it), `length` (array lengths differ), `unmatched` (unordered
 element without a partner). Unknown rule names are an error.
 
+## Judged surface
+
+A check that passes because its rules compared nothing reads the same as a check that
+compared everything. The tool counts what each comparison could have caught.
+
+- `surface` is the number of places where one change to the actual value would give a
+  difference: each scalar, array length and type compared, and each key whose presence
+  is compared. Surface 0 means no single change to the response can fail the check. A
+  positive count says something was compared; with `unordered` and `commonKeysOnly`
+  together, a change can move an element to another partner, so it is a strong sign,
+  not a proof.
+- `unjudged` lists the expected paths that no rule compares: outside `paths` or `keys`,
+  under `ignore`, or one-sided under `commonKeysOnly`.
+- `unmatchedRules` lists the rules that name nothing in either value, such as a
+  misspelled `paths` entry: `paths:amuont`, `unordered:items`, `keys:page.size`.
+
+A passed check gets flags from these counts. Flags never change a status, so an earlier
+sealed run judges the same when checked again.
+
+| Flag | When |
+|---|---|
+| `empty-surface` | Surface 0: the comparison could not fail on any single change. |
+| `rule-matches-nothing` | A rule names no path of either value. |
+| `unjudged-expectation` | A stated (`specified` or `derived`) value holds a path that no rule compares. A value that no rule reads is no expectation. |
+| `empty-both` | A reference check whose two sides both returned empty data (`null`, `{}`, `[]`, `""`). Two empty answers agree on nothing. |
+
+The scenario record carries the flags of its checks; a check entry in `results.json`
+carries `flags`, and `unjudged` or `unmatchedRules` only with their flag. The evidence
+file keeps the whole verdict, `surface` included. `recheck` and `results close` judge the
+flags again from the evidence, so editing them out of `results.json` hides nothing.
+
+To list such passes in finished runs, without running anything:
+
+```
+node scripts/interface-check/cli.mjs surface --dir DIR
+```
+
+It reads every interface-check `results.json` under `DIR` (merged files aside), judges
+each passed check again from its evidence, and prints one line per flagged check:
+`file: id / check: flags (surface N) -- reasons`. It writes nothing. It exits 0 when it
+finds none, 1 when it lists any, 2 for usage errors. Each line needs a decision: a rule
+to fix, an expectation to complete, or a reason the check may stay as it is.
+
 ## Inventory
 
 The inventory is the shared inventory format.
@@ -279,6 +322,7 @@ node scripts/interface-check/cli.mjs run --cases FILE --adapters FILE --out DIR 
                  [--allow-writes] [--update-baseline] [--target LABEL] [--run-id ID]
                  [--boundary RUN_DIR [--guards FILE.mjs]]
 node scripts/interface-check/cli.mjs recheck --results FILE [--run-id ID]
+node scripts/interface-check/cli.mjs surface --dir DIR
 node scripts/interface-check/cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
 ```
 
@@ -415,4 +459,5 @@ codes are those of the evidence receipt. Verdict codes:
 The summary counts the checks judged on a value derived in scenario code. They are
 judged again from the kept value. No single call supports them.
 `recheckResults(resultsFile, { runId })` (exported from `recheck.mjs`) returns
-`{ problems, summary }`.
+`{ problems, summary, vacuous }`; `vacuous` lists each passed check whose second
+judgment carries a flag of "Judged surface", with its flags and surface.

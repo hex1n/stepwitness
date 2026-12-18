@@ -1,15 +1,17 @@
 // Recheck an interface-check results file: its receipt against the disk, and every verdict against the evidence the run kept.
 import fs from 'node:fs';
 import path from 'node:path';
-import { aggregate, compareResults, judgeReference, judgeValue, observationOfCall, reachedSystem, resultOf } from './core.mjs';
+import { aggregate, compareResults, judgeReference, judgeValue, observationOfCall, reachedSystem, resultOf, vacuityFlags } from './core.mjs';
 import { FORMAT, countStatuses, coverage, loadInventory } from '../results/results.mjs';
 import { checkReceipt } from '../results/receipt.mjs';
 
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 
 /**
- * Judge one evidence check again from what the evidence holds. Returns the status the evidence supports, or null
- * when the evidence lacks what a second judgment needs (a file an earlier version wrote, or a hand-made one).
+ * Judge one evidence check again from what the evidence holds. Returns the verdict the evidence supports ({ status,
+ * flags, surface, unjudged?, unmatchedRules? }), or null when the evidence lacks what a second judgment needs (a file
+ * an earlier version wrote, or a hand-made one). The marks of a pass that judged little are worked out here, from the
+ * evidence, by the current comparison: a results file cannot hide them, and a file of an earlier version gets them too.
  */
 function rejudge(check, calls) {
   const at = (i) => (Number.isInteger(i) && calls[i] ? observationOfCall(calls[i]) : null);
@@ -17,7 +19,7 @@ function rejudge(check, calls) {
   if (check.kind === 'reference') {
     const [t, r] = [at(check.calls?.[0]), at(check.calls?.[1])];
     if (!t || !r) return null;
-    return judgeReference(t, r, { compare, expectedErrors: check.expectedErrors ?? [], basis: check.basis }).status;
+    return judgeReference(t, r, { compare, expectedErrors: check.expectedErrors ?? [], basis: check.basis });
   }
   if (check.kind !== 'value' && check.kind !== 'observed') return null;
   // A check judges one call's observation, or a value the scenario code derived; the derived value is kept as `actual`.
@@ -25,17 +27,23 @@ function rejudge(check, calls) {
   if (!obs) return null;
   if (check.kind === 'value') {
     if (!('expected' in check)) return null;
-    return judgeValue(obs, { source: check.source, basis: check.basis ?? 'recheck', value: check.expected, compare }).status;
+    return judgeValue(obs, { source: check.source, basis: check.basis ?? 'recheck', value: check.expected, compare });
   }
-  if (!obs.usable) return 'blocked';
+  if (!obs.usable) return { status: 'blocked', flags: [] };
   // An observed check compared a baseline only when the evidence kept the baseline's result.
-  if (!('expected' in check)) return check.status === 'blocked' ? 'blocked' : 'unverified';
-  return compareResults(check.expected, resultOf(obs), compare).diffs.length ? 'failed' : 'passed';
+  if (!('expected' in check)) return { status: check.status === 'blocked' ? 'blocked' : 'unverified', flags: [] };
+  const r = compareResults(check.expected, resultOf(obs), compare);
+  return { ...r, status: r.diffs.length ? 'failed' : 'passed', flags: vacuityFlags(r, { expected: check.expected, actual: resultOf(obs), kind: 'observed' }) };
 }
+
+/** The marks of a pass that judged little or nothing; `both-failed` is a mark of its own and is not one of them. */
+const VACUOUS = new Set(['empty-surface', 'rule-matches-nothing', 'unjudged-expectation', 'empty-both']);
 
 /**
  * Recheck a results file written by interface-check. options: { runId? } the run the file is claimed for.
- * Returns { problems: [{ code, id?, check?, path?, detail }], summary: { records, checks, rejudged, derived } }.
+ * Returns { problems: [{ code, id?, check?, path?, detail }], summary: { records, checks, rejudged, derived },
+ * vacuous: [{ id, check, flags, surface, unjudged?, unmatchedRules? }] } -- `vacuous` lists the passed checks that
+ * judged little or nothing, as the evidence shows them; they are not problems and change no status.
  * Receipt codes come from checkReceipt. Verdict codes: evidence-unreadable, evidence-id-mismatch, check-not-rejudged,
  * check-status-mismatch (the evidence supports another status), record-check-mismatch (the record and its evidence
  * disagree on a check), record-status-mismatch, no-observation (a verdict with no call behind it),
@@ -48,6 +56,7 @@ export function recheckResults(resultsFile, { runId } = {}) {
   const dir = path.dirname(path.resolve(resultsFile));
   const problems = checkReceipt(results, resultsFile, { runId });
   const summary = { records: 0, checks: 0, rejudged: 0, derived: 0 };
+  const vacuous = [];
   const scenarios = results.scenarios ?? [];
 
   for (const s of scenarios) {
@@ -70,8 +79,12 @@ export function recheckResults(resultsFile, { runId } = {}) {
     for (const c of checks) {
       summary.checks++;
       if (c.kind !== 'reference' && !c.calls?.length && c.actual) summary.derived++;
-      const status = rejudge(c, calls);
-      if (status === null) { bad('check-not-rejudged', 'the evidence lacks the observation, expectation or rules a second judgment needs', { check: c.name }); continue; }
+      const again = rejudge(c, calls);
+      if (again === null) { bad('check-not-rejudged', 'the evidence lacks the observation, expectation or rules a second judgment needs', { check: c.name }); continue; }
+      const { status } = again, marks = (again.flags ?? []).filter((f) => VACUOUS.has(f));
+      if (status === 'passed' && marks.length) {
+        vacuous.push({ id: s.id, check: c.name, flags: marks, surface: again.surface, ...(again.unjudged && { unjudged: again.unjudged }), ...(again.unmatchedRules && { unmatchedRules: again.unmatchedRules }) });
+      }
       summary.rejudged++;
       if (status !== c.status) bad('check-status-mismatch', `the evidence file says ${c.status}; its observation and expectation give ${status}`, { check: c.name });
     }
@@ -103,7 +116,7 @@ export function recheckResults(resultsFile, { runId } = {}) {
     const again = coverage(scenarios, inv ? loadInventory(invFile) : undefined, results.run?.declaredCovers ?? []);
     if (!same(results.coverage, again)) problems.push({ code: 'coverage-mismatch', detail: 'the coverage section differs from the coverage of the records' });
   }
-  return { problems, summary };
+  return { problems, summary, vacuous };
 }
 
 /** Print a recheck and return its exit code: 0 when nothing is wrong, 1 otherwise. */
@@ -112,4 +125,43 @@ export function printRecheck(resultsFile, { runId, log = console.log } = {}) {
   for (const p of problems) log(`${p.code}${p.id ? ` ${p.id}` : ''}${p.check ? ` / ${p.check}` : ''}${p.path ? ` (${p.path})` : ''}: ${p.detail}`);
   log(`recheck: ${summary.records} record(s), ${summary.rejudged}/${summary.checks} check(s) judged again${summary.derived ? `, ${summary.derived} on a value derived in scenario code` : ''}, ${problems.length} problem(s)`);
   return problems.length ? 1 : 0;
+}
+
+/**
+ * List the passes that judged little or nothing in every interface-check results file under `dir` (a run directory,
+ * a workspace's runs/ or any directory): read-only, it writes nothing and changes no verdict.
+ * Returns { files, vacuous: [{ file, id, check, flags, surface, unjudged?, unmatchedRules? }], unreadable: [{ file, detail }] }.
+ */
+export function scanSurface(dir) {
+  const files = [], vacuous = [], unreadable = [];
+  const visit = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) visit(f);
+      else if (e.isFile() && /results\.json$/i.test(e.name)) {
+        let results;
+        try { results = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { continue; }
+        if (results?.format !== FORMAT || results.run?.merged) continue;
+        const tool = results.receipt?.tool?.name;
+        if (tool ? tool !== 'interface-check' : !(results.scenarios ?? []).every((x) => x.layer === 'interface')) continue;
+        const rel = path.relative(dir, f).split(path.sep).join('/');
+        files.push(rel);
+        try { for (const v of recheckResults(f).vacuous) vacuous.push({ file: rel, ...v }); } catch (e) { unreadable.push({ file: rel, detail: e.message }); }
+      }
+    }
+  };
+  visit(path.resolve(dir));
+  return { files, vacuous, unreadable };
+}
+
+/** Print a surface scan; exit code 0 when no pass judged little or nothing, 1 when some did. */
+export function printSurface(dir, { log = console.log } = {}) {
+  const { files, vacuous, unreadable } = scanSurface(dir);
+  for (const v of vacuous) {
+    const why = [...(v.unmatchedRules ?? []), ...(v.unjudged ?? []).map((x) => `unjudged ${x}`)];
+    log(`${v.file}: ${v.id} / ${v.check}: ${v.flags.join(', ')} (surface ${v.surface ?? '?'})${why.length ? ` -- ${why.join('; ')}` : ''}`);
+  }
+  for (const u of unreadable) log(`${u.file}: not scanned -- ${u.detail}`);
+  log(`surface: ${files.length} results file(s), ${vacuous.length} passed check(s) that judged little or nothing`);
+  return vacuous.length ? 1 : 0;
 }

@@ -24,6 +24,8 @@ const down = (category, reason) => ({ usable: false, category, reason });
 const quiet = () => {};
 // An in-process adapter: the same output contract without a process, so invariants can run hundreds of cases.
 const inProc = (out) => ({ fn: async () => out });
+// The part of a diff that judges: what tests of the comparison rules compare, apart from the surface counts.
+const core = ({ diffs, onlyInExpected, onlyInActual, hidden }) => ({ diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }) });
 
 test('diff reports value, missing, extra and length differences by path', () => {
   const r = diff({ a: 1, b: { c: [1, 2] }, gone: 1 }, { a: 2, b: { c: [1] }, added: 1 });
@@ -62,7 +64,7 @@ test('unordered matches array elements as a multiset under the other rules', () 
 
 test('commonKeysOnly compares shared keys and lists one-sided keys as patterns', () => {
   const r = diff({ l: [{ id: 1, old: 1 }, { id: 2, old: 2 }] }, { l: [{ id: 1, neu: 1 }, { id: 2, neu: 2 }] }, { commonKeysOnly: true });
-  assert.deepEqual(r, { diffs: [], onlyInExpected: ['l[].old'], onlyInActual: ['l[].neu'] });
+  assert.deepEqual(core(r), { diffs: [], onlyInExpected: ['l[].old'], onlyInActual: ['l[].neu'] });
 });
 
 test('unordered with commonKeysOnly: element order does not change the verdict, and only final pairs list one-sided keys', () => {
@@ -70,11 +72,11 @@ test('unordered with commonKeysOnly: element order does not change the verdict, 
   // {x:1} fits both {} and {x:1}; {x:2} fits only {}. Every order has the full pairing {x:1}-{x:1}, {x:2}-{}.
   const e = { l: [{ x: 1 }, { x: 2 }] };
   for (const l of [[{}, { x: 1 }], [{ x: 1 }, {}]]) {
-    assert.deepEqual(diff(e, { l }, rules), { diffs: [], onlyInExpected: ['l[].x'], onlyInActual: [] });
-    assert.deepEqual(diff({ l }, e, rules), { diffs: [], onlyInExpected: [], onlyInActual: ['l[].x'] });
+    assert.deepEqual(core(diff(e, { l }, rules)), { diffs: [], onlyInExpected: ['l[].x'], onlyInActual: [] });
+    assert.deepEqual(core(diff({ l }, e, rules)), { diffs: [], onlyInExpected: [], onlyInActual: ['l[].x'] });
   }
   // Equal objects in another order pair with themselves, so no key is one-sided.
-  assert.deepEqual(diff({ l: [{ x: 1, y: 1 }, { x: 2 }] }, { l: [{ x: 2 }, { x: 1, y: 1 }] }, rules), { diffs: [], onlyInExpected: [], onlyInActual: [] });
+  assert.deepEqual(core(diff({ l: [{ x: 1, y: 1 }, { x: 2 }] }, { l: [{ x: 2 }, { x: 1, y: 1 }] }, rules)), { diffs: [], onlyInExpected: [], onlyInActual: [] });
   // No full pairing exists: one element stays unmatched on each side, whatever the order.
   for (const l of [[{ x: 1 }, { x: 3 }], [{ x: 3 }, { x: 1 }]]) {
     assert.deepEqual(diff(e, { l }, rules).diffs.map((d) => [d.kind, d.expected ?? d.actual]), [['unmatched', { x: 2 }], ['unmatched', { x: 3 }]]);
@@ -90,7 +92,7 @@ test('keys compares only the listed keys of the object at a path', () => {
   const r = diff(e, a, { keys: { f: ['a', 'b', 'c'], 'l[]': ['id', 'n'] } });
   assert.deepEqual(r.diffs, [{ path: 'f.b', kind: 'value', expected: 2, actual: 3 }, { path: 'top', kind: 'value', expected: 1, actual: 2 }]);
   assert.deepEqual(diff({ f: { a: 1 } }, { f: { z: 1 } }, { keys: { f: ['a'] } }).diffs, [{ path: 'f.a', kind: 'missing', expected: 1 }]);
-  assert.deepEqual(diff({ f: { a: 1 } }, { f: {} }, { keys: { f: ['a'] }, commonKeysOnly: true }), { diffs: [], onlyInExpected: ['f.a'], onlyInActual: [] });
+  assert.deepEqual(core(diff({ f: { a: 1 } }, { f: {} }, { keys: { f: ['a'] }, commonKeysOnly: true })), { diffs: [], onlyInExpected: ['f.a'], onlyInActual: [] });
   assert.deepEqual(diff({ f: { a: 1, b: 1 } }, { f: { a: 1, b: 2 } }, { keys: { f: ['a', 'b'] }, ignore: ['f.b'] }).diffs, []);
   assert.deepEqual(diff({ a: 1, b: 1 }, { a: 1, b: 2 }, { keys: { '': ['a'] } }).diffs, []);
 });
@@ -447,7 +449,7 @@ test('invariant: a list compared with itself in another order has no difference,
   await holds(3000, () => {
     const e = list(), r = { ...rules(), unordered: ['l'] };
     const d = diff({ l: e }, { l: R.shuffle(e) }, r);
-    return J(d) !== J({ diffs: [], onlyInExpected: [], onlyInActual: [] }) && `e=${J(e)} rules=${J(r)}: ${J(d)}`;
+    return J(core(d)) !== J({ diffs: [], onlyInExpected: [], onlyInActual: [] }) && `e=${J(e)} rules=${J(r)}: ${J(d)}`;
   });
 });
 
@@ -787,7 +789,7 @@ test('receipt: a named run pins its inputs and every evidence file, and a rechec
   assert.deepEqual(r.receipt.inputs, [{ role: 'inventory', path: '../inventory.json', sha256: sha256File(inv) }]);
   assert.deepEqual(r.receipt.evidence, r.scenarios.map((s) => ({ id: s.id, path: s.evidence, sha256: sha256File(path.join(out, s.evidence)) })));
   assert.deepEqual(r.scenarios.map((s) => s.status), ['passed', 'failed', 'passed']);
-  assert.deepEqual(recheckResults(file, { runId: RUN_A }), { problems: [], summary: { records: 3, checks: 3, rejudged: 3, derived: 0 } });
+  assert.deepEqual(recheckResults(file, { runId: RUN_A }), { problems: [], summary: { records: 3, checks: 3, rejudged: 3, derived: 0 }, vacuous: [] });
 });
 
 test('receipt: a run without a run id writes no receipt and a recheck says so; a bad run id or a missing input stops the run', async () => {
@@ -877,7 +879,7 @@ test('recheck: a check on a value the scenario code derived is judged again from
     ['direct', 'value', [0], undefined],
     ['doubled', 'value', [], { usable: true, outcome: 'ok', data: { n: 2 } }],
   ]);
-  assert.deepEqual(recheckResults(path.join(out, 'results.json')), { problems: [], summary: { records: 1, checks: 2, rejudged: 2, derived: 1 } });
+  assert.deepEqual(recheckResults(path.join(out, 'results.json')), { problems: [], summary: { records: 1, checks: 2, rejudged: 2, derived: 1 }, vacuous: [] });
 });
 
 test('recheck: an observed check is judged again against the baseline result its evidence kept', async () => {
@@ -1105,4 +1107,133 @@ test('run: an adapter that answers unavailable with sent false leaves its attemp
     assert.deepEqual([e.status, e.category, ledgerOf(dir).slice(-1)[0]], ['blocked', 'environment', ['result', 'C-1', outcome]]);
     assert.equal(openBoundary(dir).admit({ target: 'local', entry: 'app', operation: 'save', dry: true }).ok, next);
   }
+});
+
+// ---------- judged surface: a check that compares nothing cannot fail, and is marked ----------
+
+test('surface: a misspelled path, a commonKeysOnly with no shared key and an ignored root compare nothing', () => {
+  assert.equal(diff({ amount: 90 }, { amount: 90 }, { paths: ['amuont'] }).surface, 0);
+  assert.deepEqual(diff({ amount: 90 }, { amount: 90 }, { paths: ['amuont'] }).unmatchedRules, ['paths:amuont']);
+  assert.equal(diff({ old: 1 }, { neu: 1 }, { commonKeysOnly: true }).surface, 0);
+  assert.equal(diff({ a: 1 }, { a: 2 }, { ignore: [''] }).surface, 0);
+  // An empty list stated as the value is judged: its length is compared.
+  assert.equal(diff({ items: [] }, { items: [] }).surface > 0, true);
+  assert.equal('unmatchedRules' in diff({ a: { b: 1 } }, { a: { b: 1 } }, { paths: ['a.b'], ignore: ['a.b'], keys: { a: ['b'] } }), false);
+  assert.deepEqual(diff({ f: { a: 1 }, l: [] }, { f: { a: 1 }, l: [] }, { keys: { f: ['a', 'x'], g: ['a'] }, unordered: ['m'] }).unmatchedRules, ['unordered:m', 'keys:f.x', 'keys:g']);
+});
+
+test('surface: a value check marks a pass that judged nothing, a misspelled rule and stated keys it never compared', () => {
+  const amount = judgeValue(ok({ amount: 90 }), { basis: 'doc', value: { outcome: 'ok', data: { amount: 100 } }, compare: { paths: ['amuont'] } });
+  assert.equal(amount.status, 'passed');
+  assert.deepEqual(amount.flags, ['empty-surface', 'rule-matches-nothing', 'unjudged-expectation']);
+  assert.deepEqual(amount.unjudged, ['amount']);
+  const partial = judgeValue(ok({ id: 1, total: 9 }), { basis: 'doc', value: { outcome: 'ok', data: { id: 1, total: 10 } }, compare: { paths: ['id'] } });
+  assert.deepEqual(partial.flags, ['unjudged-expectation']);
+  // A failed check and a check that judged what it states carry no mark.
+  assert.deepEqual(judgeValue(ok({ amount: 90 }), { basis: 'doc', value: { outcome: 'ok', data: { amount: 100 } } }).flags, []);
+  assert.deepEqual(judgeValue(ok({ items: [] }), { basis: 'doc', value: { outcome: 'ok', data: { items: [] } } }).flags, []);
+});
+
+test('surface: a reference check marks two empty answers and an agreement on nothing', () => {
+  const empty = judgeReference(ok({ items: [] }), ok({ items: [] }));
+  assert.equal(empty.status, 'passed');
+  assert.deepEqual(empty.flags, ['empty-both']);
+  assert.deepEqual(judgeReference(ok({ old: 1 }), ok({ neu: 1 }), { compare: { commonKeysOnly: true } }).flags, ['empty-surface']);
+  assert.deepEqual(judgeReference(ok({ items: [{ id: 1 }] }), ok({ items: [{ id: 1 }] })).flags, []);
+  // Two equal business errors keep their own mark.
+  assert.deepEqual(judgeReference(err('E1'), err('E1')).flags, ['both-failed']);
+});
+
+// Random JSON values, rules drawn from the patterns they have (and some they lack), and every single change to a value.
+const randomValues = (R) => {
+  const scalar = () => R.pick([0, 1, 2, 'p', 'q', true, null]);
+  const value = (depth) => {
+    if (depth >= 3 || R.chance(0.35)) return scalar();
+    if (R.chance(0.4)) return Array.from({ length: R.int(3) }, () => value(depth + 1));
+    return Object.fromEntries(['a', 'b', 'c'].filter(() => R.chance(0.6)).map((k) => [k, value(depth + 1)]));
+  };
+  const patterns = (v, pat = '', out = { objects: new Set(), arrays: new Set(), keys: new Set() }) => {
+    if (Array.isArray(v)) { out.arrays.add(pat); v.forEach((x) => patterns(x, pat + '[]', out)); }
+    else if (v && typeof v === 'object') { out.objects.add(pat); for (const [k, x] of Object.entries(v)) { const p = pat ? `${pat}.${k}` : k; out.keys.add(p); patterns(x, p, out); } }
+    return out;
+  };
+  const rules = (v) => {
+    const p = patterns(v), keys = [...p.keys, 'zz'], r = {};
+    if (R.chance(0.4)) r.paths = Array.from({ length: R.int(2) + 1 }, () => R.pick(keys));
+    if (R.chance(0.4)) r.ignore = Array.from({ length: R.int(2) + 1 }, () => R.pick(keys));
+    if (p.arrays.size && R.chance(0.5)) r.unordered = [R.pick([...p.arrays])];
+    if (p.objects.size && R.chance(0.3)) r.keys = { [R.pick([...p.objects])]: ['a', 'b', 'c'].filter(() => R.chance(0.5)) };
+    if (R.chance(0.3)) r.commonKeysOnly = true;
+    return r;
+  };
+  const changeScalar = (x) => (typeof x === 'number' ? x + 1 : typeof x === 'string' ? x + 'x' : typeof x === 'boolean' ? !x : 0);
+  // Every value that differs from `v` by one change: a scalar changed, a key added or removed, an element added or removed.
+  const changes = (v, extraKeys = []) => {
+    if (Array.isArray(v)) {
+      return [
+        [...v, v.length ? structuredClone(v[0]) : 0],
+        ...(v.length ? [v.slice(0, -1)] : []),
+        ...v.flatMap((x, i) => changes(x, extraKeys).map((y) => v.map((z, j) => (j === i ? y : z)))),
+      ];
+    }
+    if (v && typeof v === 'object') {
+      return [
+        ...['_n', ...extraKeys].filter((k) => !(k in v)).map((k) => ({ ...v, [k]: 1 })),
+        ...Object.keys(v).map((k) => { const { [k]: _, ...rest } = v; return rest; }),
+        ...Object.entries(v).flatMap(([k, x]) => changes(x, extraKeys).map((y) => ({ ...v, [k]: y }))),
+      ];
+    }
+    return [changeScalar(v)];
+  };
+  return { value, rules, changes };
+};
+
+test('invariant: a comparison with no judged surface gives no difference for any single change to the actual value', async () => {
+  const R = seeded(21), { value, rules, changes } = randomValues(R);
+  await holds(1500, () => {
+    const e = value(0), r = rules(e), d = diff(e, structuredClone(e), r);
+    if (d.diffs.length) return `e=${J(e)} rules=${J(r)}: a value differs from its own copy: ${J(d.diffs)}`;
+    if (d.surface !== 0) return null;
+    const listed = Object.values(r.keys ?? {}).flat();
+    const failing = changes(e, listed).find((a) => diff(e, a, r).diffs.length);
+    return failing !== undefined && `e=${J(e)} rules=${J(r)}: surface 0, yet actual ${J(failing)} gives a difference`;
+  });
+});
+
+test('invariant: a comparison with a judged surface has a single change that gives a difference (no unordered with commonKeysOnly)', async () => {
+  const R = seeded(22), { value, rules, changes } = randomValues(R);
+  await holds(1500, () => {
+    const e = value(0), r = rules(e);
+    if (r.unordered && r.commonKeysOnly) delete r.commonKeysOnly;
+    const d = diff(e, structuredClone(e), r);
+    if (d.surface === 0) return null;
+    const listed = Object.values(r.keys ?? {}).flat();
+    return !changes(e, listed).some((a) => diff(e, a, r).diffs.length) && `e=${J(e)} rules=${J(r)}: surface ${d.surface}, yet no single change gives a difference`;
+  });
+});
+
+test('invariant: a changed scalar that the comparison does not judge adds at most one hidden difference', async () => {
+  const R = seeded(23), { value, rules } = randomValues(R);
+  const hiddenCount = (d) => (d.hidden ?? []).reduce((n, h) => n + h.count, 0);
+  await holds(1500, () => {
+    const e = { top: value(1) }, r = rules(e), { unordered, ...plain } = r;
+    // Change one scalar under the top object without unordered matching, so the site and its pattern stay fixed.
+    const sites = [];
+    const visit = (v, conc) => {
+      if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...conc, i]));
+      else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => visit(x, [...conc, k]));
+      else sites.push(conc);
+    };
+    visit(e, []);
+    if (!sites.length) return null;
+    const site = R.pick(sites), a = structuredClone(e);
+    let at = a;
+    for (const k of site.slice(0, -1)) at = at[k];
+    const last = site.at(-1);
+    at[last] = typeof at[last] === 'number' ? at[last] + 1 : typeof at[last] === 'string' ? at[last] + 'x' : typeof at[last] === 'boolean' ? !at[last] : 0;
+    const before = diff(e, structuredClone(e), plain), after = diff(e, a, plain);
+    if (after.diffs.length) return null; // judged: a difference, as it should be
+    const more = hiddenCount(after) - hiddenCount(before);
+    return more > 1 && `e=${J(e)} rules=${J(plain)} site=${J(site)}: ${more} hidden differences from one change`;
+  });
 });

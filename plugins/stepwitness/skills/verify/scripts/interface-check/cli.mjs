@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Thin entry points over core.mjs: `run` executes a case table (one call, one expectation per case); `recheck` judges a results
-// file again from its evidence; `merge` forwards to the shared results merge.
+// file again from its evidence; `surface` lists the passes that judged little or nothing in the results files under a
+// directory; `merge` forwards to the shared results merge.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openBoundary } from '../results/boundary.mjs';
 import { PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
-import { printRecheck } from './recheck.mjs';
+import { printRecheck, printSurface } from './recheck.mjs';
 import { mergeFiles } from '../results/results.mjs';
 
 const USAGE = `usage:
@@ -14,6 +15,7 @@ const USAGE = `usage:
                    [--allow-writes] [--update-baseline] [--target LABEL] [--run-id ID]
                    [--boundary RUN_DIR [--guards FILE.mjs]]
   node cli.mjs recheck --results FILE [--run-id ID]
+  node cli.mjs surface --dir DIR
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...`;
 
 function parseArgs(argv) {
@@ -187,6 +189,13 @@ function recheck(opts) {
   return printRecheck(opts.results, { runId: opts['run-id'] });
 }
 
+function surface(opts) {
+  if (!opts.dir) throw new Error('--dir is required');
+  if (opts._.length) throw new Error(`surface takes no positional arguments: ${opts._.join(' ')}`);
+  if (!fs.existsSync(opts.dir) || !fs.statSync(opts.dir).isDirectory()) throw new Error(`--dir ${opts.dir} is not a directory`);
+  return printSurface(opts.dir);
+}
+
 // merge is the shared results merge; this subcommand forwards to it unchanged.
 const merge = (opts) => mergeFiles({ paths: opts._, inventory: opts.inventory, out: opts.out });
 
@@ -196,6 +205,7 @@ async function main() {
     const opts = parseArgs(rest);
     if (cmd === 'run') process.exitCode = await runTable(opts);
     else if (cmd === 'recheck') process.exitCode = recheck(opts);
+    else if (cmd === 'surface') process.exitCode = surface(opts);
     else if (cmd === 'merge') process.exitCode = merge(opts);
     else { console.error(USAGE); process.exitCode = 2; }
   } catch (e) {

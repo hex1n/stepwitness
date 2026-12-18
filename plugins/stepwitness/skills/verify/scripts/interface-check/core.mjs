@@ -168,8 +168,20 @@ function walkPlain(e, a, out) {
 /**
  * Structural diff of expected vs actual under rules { paths, ignore, unordered, keys, commonKeysOnly }.
  * Returns { diffs: [{ path, kind, expected?, actual? }], onlyInExpected: [pattern], onlyInActual: [pattern],
- * hidden?: [{ rule: 'ignore'|'paths', path, count }] }. `hidden` counts keys that `ignore` or `paths` skipped
- * while the two sides differed there (a key on one side only, or unequal values); it is present only when nonempty.
+ * surface, hidden?: [{ rule: 'ignore'|'paths', path, count }], unjudged?: [pattern], unmatchedRules?: [rule] }.
+ * `hidden` counts keys that `ignore` or `paths` skipped while the two sides differed there (a key on one side only,
+ * or unequal values); it is present only when nonempty.
+ * `surface` is the judged surface: the number of places where a change to `actual` alone can make a difference.
+ * It counts each compared scalar, each array whose length (or, unordered, whose element count) is compared, each
+ * compared key whose removal is a difference (no commonKeysOnly), each listed key that `actual` gaining would be a
+ * difference, and each object where a key added to `actual` is a difference. When it is 0, no single change to
+ * `actual` (a scalar changed, a key added or removed, an element added or removed) gives a difference: such a
+ * comparison cannot fail. It counts places, not distinct failures: under unordered matching with commonKeysOnly a
+ * changed element can pair with another, so a positive count is a strong sign, not a proof, that the check can fail.
+ * `unjudged` lists the key patterns of `expected` that the rules left out of the comparison (skipped, not among
+ * `keys`, or on the expected side only under commonKeysOnly): an expected value written there is never checked.
+ * `unmatchedRules` lists rule entries that name nothing on either side ("paths:amuont", "keys:f.b"): usually a
+ * misspelled path. Both are present only when nonempty.
  */
 export function diff(expected, actual, rules = {}) {
   checkRules(rules);
@@ -185,27 +197,47 @@ export function diff(expected, actual, rules = {}) {
     return null;
   };
 
-  // A walk writes its diffs to `out` and the rest of what it found to `rec`: hidden differences and one-sided key patterns.
+  // Every pattern either side has (objects, arrays and keys) and the keys seen under each object pattern: what a rule
+  // entry has to name to apply to anything. Kept across all walks, unordered candidates included.
+  const seenObjects = new Map(), seenArrays = new Set(), seenKeys = new Set();
+  // A key added under the object pattern `pat` would be compared: no commonKeysOnly, no `keys` list there, and
+  // neither `ignore` nor `paths` skips the patterns under it.
+  const shapeJudged = (pat) => !rules.commonKeysOnly && !Object.hasOwn(keep, pat) && !ignore.some((x) => under(pat, x)) && (!only || only.some((x) => under(pat, x)));
+
+  // A walk writes its diffs to `out` and the rest of what it found to `rec`: hidden differences, one-sided key
+  // patterns, the judged surface and the expected patterns left unjudged.
   // Unordered matching walks every candidate pair into a record of its own and keeps the records of the pairs it chooses.
   function walk(e, a, conc, pat, out, rec) {
     const te = typeOf(e), ta = typeOf(a);
+    rec.surface++;
     if (te !== ta) return out.push({ path: conc || '$', kind: 'value', expected: e, actual: a });
     if (te === 'object') {
+      rec.surface--;
+      if (shapeJudged(pat)) rec.surface++;
+      if (!seenObjects.has(pat)) seenObjects.set(pat, new Set());
       const listed = Object.hasOwn(keep, pat) ? keep[pat] : null;
       for (const k of [...new Set([...Object.keys(e), ...Object.keys(a)])].sort()) {
-        if (listed && !listed.includes(k)) continue;
+        seenObjects.get(pat).add(k);
         const cp = join(pat, k), cc = join(conc, k);
+        seenKeys.add(cp);
+        if (listed && !listed.includes(k)) { if (k in e) rec.unjudged.add(cp); continue; }
         const skip = skippedBy(cp);
         if (skip) {
           if (!(k in a) || !(k in e) || !same(e[k], a[k])) addHidden(rec, skip, 1);
+          if (k in e) rec.unjudged.add(cp);
           continue;
         }
-        if (!(k in a)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'missing', expected: e[k] }); else rec.e.add(cp); continue; }
+        if (!(k in a)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'missing', expected: e[k] }); else { rec.e.add(cp); rec.unjudged.add(cp); } continue; }
         if (!(k in e)) { if (!rules.commonKeysOnly) out.push({ path: cc, kind: 'extra', actual: a[k] }); else rec.a.add(cp); continue; }
+        // Without commonKeysOnly the key's presence is judged too: removing it from `actual` is a difference.
+        if (!rules.commonKeysOnly) rec.surface++;
         walk(e[k], a[k], cc, cp, out, rec);
       }
+      // A listed key that neither side has is still judged: `actual` gaining it is a difference.
+      if (listed && !rules.commonKeysOnly) for (const k of listed) if (!(k in e) && !(k in a) && !skippedBy(join(pat, k))) rec.surface++;
     } else if (te === 'array') {
       const cp = pat + '[]';
+      seenArrays.add(pat);
       if (unordered.has(pat)) {
         // A pair fits when it has no difference under the rules. The pairing is the optimum of three goals in order:
         // the most pairs, so element order cannot change the verdict; then the most identical pairs; then the fewest
@@ -234,10 +266,21 @@ export function diff(expected, actual, rules = {}) {
   const diffs = [], rec = newRecord();
   walk(expected, actual, '', '', diffs, rec);
   const h = [...rec.hidden.values()].sort((x, y) => x.rule.localeCompare(y.rule) || x.path.localeCompare(y.path));
-  return { diffs, onlyInExpected: [...rec.e].sort(), onlyInActual: [...rec.a].sort(), ...(h.length && { hidden: h }) };
+  // A path, ignore or keys entry applies when it names a pattern either side has, or one above such a pattern.
+  const named = (x) => [...seenKeys, ...seenObjects.keys(), ...seenArrays].some((p) => under(p, x));
+  const unmatched = [
+    ...(rules.paths ?? []).filter((x) => !named(x)).map((x) => `paths:${x}`),
+    ...ignore.filter((x) => !named(x)).map((x) => `ignore:${x}`),
+    ...[...unordered].filter((x) => !seenArrays.has(x)).map((x) => `unordered:${x}`),
+    ...Object.entries(keep).flatMap(([p, ks]) => (seenObjects.has(p) ? ks.filter((k) => !seenObjects.get(p).has(k)).map((k) => `keys:${join(p, k)}`) : [`keys:${p}`])),
+  ];
+  return {
+    diffs, onlyInExpected: [...rec.e].sort(), onlyInActual: [...rec.a].sort(), surface: rec.surface, ...(h.length && { hidden: h }),
+    ...(rec.unjudged.size && { unjudged: [...rec.unjudged].sort() }), ...(unmatched.length && { unmatchedRules: unmatched }),
+  };
 }
 
-const newRecord = () => ({ hidden: new Map(), e: new Set(), a: new Set() });
+const newRecord = () => ({ hidden: new Map(), e: new Set(), a: new Set(), unjudged: new Set(), surface: 0 });
 function addHidden(rec, skip, count) {
   const key = `${skip.rule}\u0000${skip.path}`;
   rec.hidden.set(key, { rule: skip.rule, path: skip.path, count: (rec.hidden.get(key)?.count ?? 0) + count });
@@ -246,6 +289,8 @@ function mergeRecord(into, from) {
   for (const h of from.hidden.values()) addHidden(into, h, h.count);
   from.e.forEach((x) => into.e.add(x));
   from.a.forEach((x) => into.a.add(x));
+  from.unjudged.forEach((x) => into.unjudged.add(x));
+  into.surface += from.surface;
 }
 const hiddenCount = (rec) => [...rec.hidden.values()].reduce((n, h) => n + h.count, 0);
 
@@ -309,16 +354,39 @@ function hungarianMax(rows, cols, w) {
 /** Compare two business results ({ outcome: ok, data } or { outcome: error, code, message? }). Data paths are relative to data. */
 export function compareResults(expected, actual, rules = {}) {
   if (expected.outcome !== actual.outcome) {
-    return { diffs: [{ path: 'outcome', kind: 'value', expected: describe(expected), actual: describe(actual) }], onlyInExpected: [], onlyInActual: [] };
+    return { diffs: [{ path: 'outcome', kind: 'value', expected: describe(expected), actual: describe(actual) }], onlyInExpected: [], onlyInActual: [], surface: 1 };
   }
   if (expected.outcome === 'error') {
     const diffs = [];
     if (expected.code !== actual.code) diffs.push({ path: 'code', kind: 'value', expected: expected.code, actual: actual.code });
     if (expected.message !== undefined && expected.message !== actual.message) diffs.push({ path: 'message', kind: 'value', expected: expected.message, actual: actual.message });
-    return { diffs, onlyInExpected: [], onlyInActual: [] };
+    return { diffs, onlyInExpected: [], onlyInActual: [], surface: expected.message !== undefined ? 2 : 1 };
   }
+  // The outcome is always compared and is not counted: the surface of an ok result is the surface of its data.
   return diff(expected.data, actual.data, rules);
 }
+
+/** A value with nothing in it: null, '', an empty array or object, or only such values all the way down. */
+export const isEmptyValue = (x) => x === null || x === '' || (Array.isArray(x) ? x.every(isEmptyValue) : isPlainObject(x) && Object.values(x).every(isEmptyValue));
+
+/**
+ * The marks of a pass that judged little or nothing, from a comparison of two ok results (`r` is what compareResults
+ * returned). They never change a status; the delivery lists such a pass apart from the others.
+ * empty-surface: nothing of the data was compared, so no response could have failed the check.
+ * rule-matches-nothing: a compare rule names nothing on either side (`r.unmatchedRules`).
+ * unjudged-expectation (value checks only): the stated value has keys the rules leave out (`r.unjudged`).
+ * empty-both (reference checks only): both sides returned empty data, so their agreement shows nothing about content.
+ */
+export function vacuityFlags(r, { expected, actual, kind }) {
+  if (r.diffs.length || expected?.outcome !== 'ok' || actual?.outcome !== 'ok') return [];
+  return [
+    ...(r.surface === 0 ? ['empty-surface'] : []),
+    ...(r.unmatchedRules ? ['rule-matches-nothing'] : []),
+    ...(kind === 'value' && r.unjudged ? ['unjudged-expectation'] : []),
+    ...(kind === 'reference' && isEmptyValue(expected.data) && isEmptyValue(actual.data) ? ['empty-both'] : []),
+  ];
+}
+export const VACUITY_FLAGS = ['empty-surface', 'rule-matches-nothing', 'unjudged-expectation', 'empty-both'];
 
 const describe = (r) => (r.outcome === 'error' ? `error ${r.code}` : r.outcome);
 /** The business result of a usable observation: { outcome: ok, data } or { outcome: error, code, message }. */
@@ -337,7 +405,7 @@ export function judgeReference(target, reference, { compare = {}, expectedErrors
     return { ...base, status: 'blocked', category, reason };
   }
   const r = compareResults(resultOf(reference), resultOf(target), compare);
-  const v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
+  const v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed', flags: vacuityFlags(r, { expected: resultOf(reference), actual: resultOf(target), kind: 'reference' }) };
   if (v.status === 'passed' && target.outcome === 'error' && !expectedErrors.includes(target.code)) {
     v.flags = ['both-failed'];
     v.reason = `target and reference returned business error ${target.code}; equivalence holds, the shared fault needs its own issue`;
@@ -351,7 +419,7 @@ export function judgeValue(obs, { source = 'specified', basis, value, compare = 
   const base = { source, basis, flags: [], diffs: [], onlyInExpected: [], onlyInActual: [] };
   if (!obs.usable) return { ...base, status: 'blocked', category: obs.category, reason: obs.reason };
   const r = compareResults(value, resultOf(obs), compare);
-  return { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed' };
+  return { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed', flags: vacuityFlags(r, { expected: value, actual: resultOf(obs), kind: 'value' }) };
 }
 
 /**
@@ -375,7 +443,7 @@ export function judgeObserved(obs, { baselineFile, scenario, check, update = fal
   else {
     const r = compareResults(old.result, current.result, compare);
     // `baseline` is the result this verdict compared against; a run keeps it in the evidence so the verdict can be judged again.
-    v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed', baseline: old.result };
+    v = { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed', baseline: old.result, flags: vacuityFlags(r, { expected: old.result, actual: current.result, kind: 'observed' }) };
     if (r.diffs.length) v.reason = 'behavior changed since the baseline; correctness is open';
   }
   if (update) {
@@ -622,8 +690,9 @@ export function openRun(options) {
       expectationSources: [...new Set(checks.map((c) => c.source))],
       covers, triggered, called, durationMs: Date.now() - started, evidence: evidencePath,
       flags: [...new Set([...checks.flatMap((c) => c.flags ?? []), ...(checks.some((c) => c.hidden) ? ['hidden-differences'] : [])])], remarks,
-      checks: checks.map(({ name, status, source, basis, diffs, onlyInExpected, onlyInActual, hidden, reason }) =>
-        ({ name, status, source, ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }) })),
+      checks: checks.map(({ name, status, source, basis, diffs, onlyInExpected, onlyInActual, hidden, reason, flags, unjudged, unmatchedRules }) =>
+        ({ name, status, source, ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }),
+          ...(flags?.length && { flags }), ...(flags?.includes('unjudged-expectation') && { unjudged }), ...(flags?.includes('rule-matches-nothing') && { unmatchedRules }) })),
     };
     scenarios.push(entry);
     const first = checks.find((c) => c.status === 'failed')?.diffs[0];

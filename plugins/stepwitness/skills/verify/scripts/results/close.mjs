@@ -106,13 +106,13 @@ function loadResults(dir, files, runId) {
     // a file of another tool is held to its receipt.
     const byInterface = tool === 'interface-check' || (!tool && layers.every((l) => l === 'interface'));
     const rechecked = byInterface || tool === 'capture-check';
-    let problems = [];
+    let problems = [], vacuous = [];
     try {
-      if (byInterface) problems = recheckResults(file, { runId }).problems;
-      else if (tool === 'capture-check') problems = recheckCapture(file, { runId }).problems;
+      if (byInterface) ({ problems, vacuous } = recheckResults(file, { runId }));
+      else if (tool === 'capture-check') ({ problems, vacuous } = recheckCapture(file, { runId }));
       else problems = results.receipt ? checkReceipt(results, file, { runId }) : [{ code: 'no-receipt', detail: 'the file has no receipt' }];
     } catch (e) { problems = [{ code: 'recheck-failed', detail: e.message }]; }
-    return [{ file, rel: posix(path.relative(dir, file)), results, layers, tool, rechecked, problems }];
+    return [{ file, rel: posix(path.relative(dir, file)), results, layers, tool, rechecked, problems, vacuous }];
   });
 }
 
@@ -539,9 +539,27 @@ function reconcile({ dir, outDir, request, outside }) {
   const writes = writeFacts(dir, runs);
   items.push(...writes.items);
 
+  // A pass that judged little or nothing, as its evidence shows it now: the delivery states it apart from the others.
+  // A scenario with a check that compared nothing, or that agreed with its reference on empty data, is not counted
+  // as a pass of its expectation source: it is counted as vacuous.
+  const counted = new Set(judged.map((s) => `${s.file}\u0000${s.id}`));
+  const vacuous = runs.flatMap((r) => (r.vacuous ?? []).map((v) => ({ ...v, file: r.rel }))).filter((v) => counted.has(`${v.file}\u0000${v.id}`));
+  if (vacuous.length) {
+    add('judgment', 'surface', `${vacuous.length} passed check(s) judged little or nothing: the report lists them apart from the other passes, and a check that compared nothing is no evidence for its scenario`,
+      vacuous.map((v) => `${v.id} / ${v.check}: ${v.flags.join(', ')}${[...(v.unmatchedRules ?? []), ...(v.unjudged ?? []).map((x) => `unjudged ${x}`)].map((x) => ` -- ${x}`).join('')}`));
+  }
+  // A scenario counts as vacuous when every one of its checks could not fail: compared nothing, agreed on empty data,
+  // or applied a rule that accepts anything. One real check among them makes it a pass of its source.
+  const KEY = (file, id, check) => `${file}\u0000${id}\u0000${check}`;
+  const cannotFail = new Set(vacuous.filter((v) => ['empty-surface', 'empty-both', 'no-constraint'].some((f) => v.flags.includes(f))).map((v) => KEY(v.file, v.id, v.check)));
+  const empty = new Set(judged.filter((s) => s.checks?.length && s.checks.every((c) => cannotFail.has(KEY(s.file, s.id, c.name)))).map((s) => `${s.file}\u0000${s.id}`));
+
   // Passed on what kind of expectation: a derived value is only as good as the source it was derived from.
   const bySource = {};
-  for (const s of judged.filter((x) => x.status === 'passed')) for (const src of s.expectationSources ?? []) bySource[src] = (bySource[src] ?? 0) + 1;
+  for (const s of judged.filter((x) => x.status === 'passed')) {
+    if (empty.has(`${s.file}\u0000${s.id}`)) { bySource.vacuous = (bySource.vacuous ?? 0) + 1; continue; }
+    for (const src of s.expectationSources ?? []) bySource[src] = (bySource[src] ?? 0) + 1;
+  }
   if (bySource.derived) add('judgment', 'verdicts', `${bySource.derived} scenario(s) passed on a derived expectation: the report names what each value was derived from, and that it does not come from the response under test`);
 
   // Work the request called for that is not done, stated as such.

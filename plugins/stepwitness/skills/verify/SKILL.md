@@ -359,6 +359,13 @@ Judge each expected result against a source independent of this run.
   it departs from another document. Record the departure as a finding with
   `NEEDS-DECISION`. A run once failed three scenarios on a document's request
   shape. The user then approved a backend change that was not needed.
+- A pass counts only where the check could have failed. A check whose rules
+  compared nothing, two empty answers that agree, an expectation path that no rule
+  reads, or a capture rule that accepts any value pass without judging. The tools
+  flag them (`empty-surface`, `empty-both`, `unjudged-expectation`,
+  `rule-matches-nothing`, `no-constraint`), and `results close` lists them under
+  `surface`. Fix the rule or the expectation, or state in the report why the check
+  may stay.
 
 ### Findings
 
