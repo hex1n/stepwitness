@@ -592,3 +592,11 @@ test('cli: pin writes the receipt and says what the checker needs; the check opt
   assert.deepEqual([cli('--ids', 'W-01', '--independent').status, cli('--ids', 'W-01', '--ids-file', ids).status, cli().status], [2, 2, 2]);
   assert.match(cli('--ids', 'W-01', '--independent', '--self-check', '--checked', sha(p.plan), '--check-record', record).stderr, /--independent or --self-check, not both/);
 });
+
+test('oracle-target-code: an Oracle that reads the expected value from the code under test is a warning', () => {
+  const oracle = (text) => full('SC-1', { extra: `- **Oracle / Expected Authority**: ${text}\n` });
+  const f = lint(oracle('derived, from target-code: OrderService rejects amounts above 50000'));
+  assert.deepEqual(f.map((x) => [x.rule, x.level]), [['oracle-target-code', 'warning']]);
+  assert.match(f[0].message, /^Oracle of SC-1 names target-code/);
+  assert.deepEqual(rules(oracle('specified, from document: fee schedule 2026-03, section 4')), []);
+});

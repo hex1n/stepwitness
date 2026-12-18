@@ -26,12 +26,13 @@ Each executable scenario has these eight facts after inheritance:
 | State Footprint | Classes of data read, written, and external effects; `none` for an empty class. Every written or external class names its owner and its lifecycle: `retain`, `restore` or `delete`. |
 | Capabilities | What preparing, judging and cleaning up this scenario needs beyond the entry under test; `entry only` when the entry and its response settle all three. A session that lacks one blocks the scenario by name. |
 | Expected Results | Concrete values, errors or invariants that tell correct from incorrect behavior. Where a reference answers the same input, its observation is the expectation; state only what differs. |
-| Oracle / Expected Authority | The expectation source: `specified`, `derived` or `observed`, named with its revision. Mark a first observation as such. |
+| Oracle / Expected Authority | The expectation source: `specified`, `derived` or `observed`, named with its revision, and for a stated value where it came from (`document`, `user`, `reference-system`, `store-query`, `invariant`, `calculation` or `target-code`). Mark a first observation as such. |
 | Implementation Evidence | Locators for the entry, state, observation and footprint. They establish mechanics, not business correctness. |
 
 The first five facts are the execution anchors. `lint` reports a missing anchor or
-missing Expected Results after inheritance. It does not check Oracle / Expected
-Authority or Implementation Evidence; check those yourself.
+missing Expected Results after inheritance. Of Oracle / Expected Authority it only
+warns `oracle-target-code` where the value is read from the code under test; check
+the rest of it and Implementation Evidence yourself.
 
 The plan holds business facts. The executor resolves live targets, credentials,
 commands, wait bounds, run markers and cleanup. When a harness exists, cite it for

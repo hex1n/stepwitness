@@ -181,7 +181,8 @@ uncovered, with the reason.
 ## 5. Judge on the capture
 
 - Write field rules for each operation in scope from the contract, each with its
-  expectation source. Keep the rules file in `scenarios/{feature}/`.
+  expectation source. A rule read from the code under test shows only that the code
+  agrees with itself; get its value from the contract or the user. Keep the rules file in `scenarios/{feature}/`.
 - Keep a reference page's requests out of the target's verdicts and coverage. The
   capture adapter marks each of them `reference`. An operation that only the
   reference page sends can be marked `reference` in the rules instead. Unmarked,

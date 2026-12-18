@@ -394,6 +394,12 @@ export const resultOf = (obs) => (obs.outcome === 'ok' ? { outcome: 'ok', data: 
 
 // ---------- verdicts ----------
 
+/**
+ * Where a stated (`specified` or `derived`) value came from. `target-code` is a value read from the code under test: a
+ * check on it shows that the code agrees with itself and catches a later change, and says nothing about correctness.
+ */
+export const ORIGINS = ['document', 'user', 'reference-system', 'store-query', 'invariant', 'calculation', 'target-code'];
+
 /** Equivalence of target and reference observations (expectation source: derived). */
 export function judgeReference(target, reference, { compare = {}, expectedErrors = [], basis } = {}) {
   const base = { source: 'derived', ...(basis && { basis }), diffs: [], onlyInExpected: [], onlyInActual: [], flags: [] };
@@ -414,9 +420,10 @@ export function judgeReference(target, reference, { compare = {}, expectedErrors
 }
 
 /** Check one observation against a stated value (source: specified or derived; basis required). */
-export function judgeValue(obs, { source = 'specified', basis, value, compare = {} }) {
+export function judgeValue(obs, { source = 'specified', basis, value, compare = {}, from }) {
   if (!basis) throw new Error(`a ${source} expectation needs a basis`);
-  const base = { source, basis, flags: [], diffs: [], onlyInExpected: [], onlyInActual: [] };
+  if (from !== undefined && !ORIGINS.includes(from)) throw new Error(`expectation from ${JSON.stringify(from)}: use one of ${ORIGINS.join(', ')}`);
+  const base = { source, basis, ...(from && { from }), flags: [], diffs: [], onlyInExpected: [], onlyInActual: [] };
   if (!obs.usable) return { ...base, status: 'blocked', category: obs.category, reason: obs.reason };
   const r = compareResults(value, resultOf(obs), compare);
   return { ...base, ...r, status: r.diffs.length ? 'failed' : 'passed', flags: vacuityFlags(r, { expected: value, actual: resultOf(obs), kind: 'value' }) };
@@ -579,7 +586,7 @@ export function openRun(options) {
             scenario: id, check: name, update: o.updateBaseline, compare, target: o.target ?? null,
           });
         } else if (type === 'specified' || type === 'derived') {
-          v = judgeValue(obs, { source: type, basis: expectation.basis, value: expectation.value, compare });
+          v = judgeValue(obs, { source: type, basis: expectation.basis, value: expectation.value, compare, ...(expectation.from !== undefined && { from: expectation.from }) });
         } else throw new Error(`scenario ${id}: unknown expectation type ${type}`);
         const { baseline, ...verdict } = v;
         const expected = type === 'observed' ? baseline : expectation.value;
@@ -690,8 +697,8 @@ export function openRun(options) {
       expectationSources: [...new Set(checks.map((c) => c.source))],
       covers, triggered, called, durationMs: Date.now() - started, evidence: evidencePath,
       flags: [...new Set([...checks.flatMap((c) => c.flags ?? []), ...(checks.some((c) => c.hidden) ? ['hidden-differences'] : [])])], remarks,
-      checks: checks.map(({ name, status, source, basis, diffs, onlyInExpected, onlyInActual, hidden, reason, flags, unjudged, unmatchedRules }) =>
-        ({ name, status, source, ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }),
+      checks: checks.map(({ name, status, source, from, basis, diffs, onlyInExpected, onlyInActual, hidden, reason, flags, unjudged, unmatchedRules }) =>
+        ({ name, status, source, ...(from && { from }), ...(basis && { basis }), ...(reason && { reason }), diffs, onlyInExpected, onlyInActual, ...(hidden && { hidden }),
           ...(flags?.length && { flags }), ...(flags?.includes('unjudged-expectation') && { unjudged }), ...(flags?.includes('rule-matches-nothing') && { unmatchedRules }) })),
     };
     scenarios.push(entry);

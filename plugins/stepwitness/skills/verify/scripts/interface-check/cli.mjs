@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openBoundary } from '../results/boundary.mjs';
-import { PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
+import { ORIGINS, PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
 import { printRecheck, printSurface } from './recheck.mjs';
 import { mergeFiles } from '../results/results.mjs';
 
@@ -75,6 +75,8 @@ export function normalizeCase(raw, n, ctx) {
   } else if (e.type === 'specified' || e.type === 'derived') {
     // A derived value is worked out from a named source, such as a query on the data store; it is checked like a specified one.
     if (typeof e.basis !== 'string' || !e.basis) bad(`${e.type} expectation needs a basis`);
+    // Where the value came from; a value read from the code under test is counted apart from the independent ones.
+    if ('from' in e && !ORIGINS.includes(e.from)) bad(`${e.type} expectation from must be one of ${ORIGINS.join(', ')}`);
     let value;
     if (('value' in e) === ('file' in e)) bad(`${e.type} expectation needs exactly one of value or file`);
     else if ('file' in e) {
@@ -83,7 +85,7 @@ export function normalizeCase(raw, n, ctx) {
     } else value = e.value;
     const source = 'file' in e ? `file ${e.file}` : 'value';
     if (value !== undefined || 'value' in e) { const why = resultProblem(value); if (why) bad(`${e.type} ${source} ${why}`); }
-    expect = { type: e.type, basis: e.basis, value };
+    expect = { type: e.type, basis: e.basis, value, ...('from' in e && { from: e.from }) };
   } else if (e.type === 'observed') expect = { type: 'observed' };
   else bad('expect.type must be reference, specified, derived or observed');
   if (ctx.outDir && typeof id === 'string' && id && expect) {

@@ -27,7 +27,7 @@ function rejudge(check, calls) {
   if (!obs) return null;
   if (check.kind === 'value') {
     if (!('expected' in check)) return null;
-    return judgeValue(obs, { source: check.source, basis: check.basis ?? 'recheck', value: check.expected, compare });
+    return judgeValue(obs, { source: check.source, basis: check.basis ?? 'recheck', value: check.expected, compare, ...(check.from !== undefined && { from: check.from }) });
   }
   if (!obs.usable) return { status: 'blocked', flags: [] };
   // An observed check compared a baseline only when the evidence kept the baseline's result.

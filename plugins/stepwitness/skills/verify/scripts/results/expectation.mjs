@@ -27,13 +27,13 @@ export function normalRules(compare = {}) {
 /**
  * The expectation an evidence check was judged against, or null when the check had none (an observed check with no
  * baseline yet, a hand-made or an earlier evidence file). `calls` are the evidence calls of its scenario.
- * Returns { kind, source, basis, value?, reference?, rules, expectedErrors? }.
+ * Returns { kind, source, from?, basis, value?, reference?, rules, expectedErrors? }; `from` says where a stated value came from.
  */
 export function expectationOf(check, calls = []) {
   const rules = normalRules(check.compare);
   if (check.kind === 'value' || check.kind === 'observed') {
     if (!('expected' in check)) return null;
-    return { kind: check.kind, source: check.source ?? null, basis: check.basis ?? null, value: check.expected, rules };
+    return { kind: check.kind, source: check.source ?? null, from: check.from, basis: check.basis ?? null, value: check.expected, rules };
   }
   if (check.kind === 'reference') {
     const [t, r] = [calls[check.calls?.[0]], calls[check.calls?.[1]]];
@@ -50,7 +50,7 @@ export const fingerprint = (x) => crypto.createHash('sha256').update(canonical(x
 
 /** The parts in which two expectations differ, in words: value, reference, rules, expected errors, source, basis, kind. */
 export function changedParts(a, b) {
-  const parts = [['kind', 'kind'], ['value', 'value'], ['reference', 'reference'], ['rules', 'rules'], ['expectedErrors', 'expected errors'], ['source', 'source'], ['basis', 'basis']];
+  const parts = [['kind', 'kind'], ['value', 'value'], ['reference', 'reference'], ['rules', 'rules'], ['expectedErrors', 'expected errors'], ['source', 'source'], ['from', 'from'], ['basis', 'basis']];
   return parts.filter(([k]) => canonical(a?.[k]) !== canonical(b?.[k])).map(([, w]) => w);
 }
 
@@ -121,7 +121,7 @@ export function compareExpectations(now, then, changes = []) {
 /** One line per change, for the delivery: the check, what changed, and the earlier and the current value. */
 export function changeLine(x) {
   // Show the part that changed first: the value, the reference call, the rules, the expected errors, the source or the basis.
-  const part = { value: 'value', reference: 'reference', rules: 'rules', 'expected errors': 'expectedErrors', source: 'source', basis: 'basis', kind: 'kind' }[x.what[0]] ?? 'value';
+  const part = { value: 'value', reference: 'reference', rules: 'rules', 'expected errors': 'expectedErrors', source: 'source', from: 'from', basis: 'basis', kind: 'kind' }[x.what[0]] ?? 'value';
   const pick = (e) => (e ? e[part] ?? null : null);
   return `${x.id} / ${x.check}: ${x.what.join(', ')}${x.what.includes('removed') ? '' : `; was ${brief(pick(x.from))}, now ${brief(pick(x.to))}`}${x.reason ? ` -- ${x.reason}` : ''}${x.approvedBy ? ` (approved by ${x.approvedBy})` : ''}`;
 }

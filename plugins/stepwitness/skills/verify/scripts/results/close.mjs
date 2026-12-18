@@ -645,10 +645,23 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
   const cannotFail = new Set(vacuous.filter((v) => ['empty-surface', 'empty-both', 'no-constraint'].some((f) => v.flags.includes(f))).map((v) => KEY(v.file, v.id, v.check)));
   const empty = new Set(judged.filter((s) => s.checks?.length && s.checks.every((c) => cannotFail.has(KEY(s.file, s.id, c.name)))).map((s) => `${s.file}\u0000${s.id}`));
 
+  // Where a stated value came from. A value read from the code under test shows that the code agrees with itself: a
+  // pass whose every expectation is such a value is counted apart from the independent sources. A stated value that
+  // does not say where it came from is for the report to state.
+  const ofScenario = new Map();
+  for (const x of nowExp.values()) if (x.expectation) ofScenario.set(x.id, [...(ofScenario.get(x.id) ?? []), x]);
+  const passedChecks = [...nowExp.values()].filter((x) => x.status === 'passed' && x.scenarioStatus === 'passed' && x.expectation?.kind === 'value');
+  const selfRead = passedChecks.filter((x) => x.expectation.from === 'target-code').map((x) => `${x.id} / ${x.check}`);
+  if (selfRead.length) add('judgment', 'origins', `${selfRead.length} passed check(s) expect a value read from the code under test (from target-code): each shows that the code agrees with itself and catches a later change; whether the value is right is open, and a threshold, limit or state change needs its value from a document or the user`, selfRead);
+  const unsaid = passedChecks.filter((x) => x.expectation.from === undefined).map((x) => `${x.id} / ${x.check}`);
+  if (unsaid.length) add('judgment', 'origins', `${unsaid.length} passed check(s) on a stated value do not say where the value came from (from): the report names the source of each`, unsaid);
+  const onlySelf = (id) => (ofScenario.get(id) ?? []).length > 0 && ofScenario.get(id).every((x) => x.expectation.kind === 'value' && x.expectation.from === 'target-code');
+
   // Passed on what kind of expectation: a derived value is only as good as the source it was derived from.
   const bySource = {};
   for (const s of judged.filter((x) => x.status === 'passed')) {
     if (empty.has(`${s.file}\u0000${s.id}`)) { bySource.vacuous = (bySource.vacuous ?? 0) + 1; continue; }
+    if (s.layer === 'interface' && onlySelf(s.id)) { bySource['target-code'] = (bySource['target-code'] ?? 0) + 1; continue; }
     for (const src of s.expectationSources ?? []) bySource[src] = (bySource[src] ?? 0) + 1;
   }
   if (bySource.derived) add('judgment', 'verdicts', `${bySource.derived} scenario(s) passed on a derived expectation: the report names what each value was derived from, and that it does not come from the response under test`);

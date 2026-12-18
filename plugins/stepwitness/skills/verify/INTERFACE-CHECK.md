@@ -204,6 +204,13 @@ Expectation sources:
   `data`, or an empty `file` stop the run with exit code 2. `basis` names the
   document and its revision and is required. A message is compared only when the
   value gives one.
+  `from`, optional, says where the value came from: `document`, `user`,
+  `reference-system`, `store-query`, `invariant`, `calculation` or `target-code`.
+  Any other word stops the run with exit code 2. A value read from the code under
+  test (`target-code`) still passes or fails, and `results close` counts its pass
+  apart: it shows that the code agrees with itself, not that it is right. A stated
+  value without `from` is listed for the report to state. In a script, give `from`
+  in the expectation of `s.check`.
 - `{ "type": "derived", "basis", "value" | "file" }`: the same shape and checks as
   `specified`. Use it for a result worked out from a named source that is
   independent of the response. Such a source is a query on the data store, an

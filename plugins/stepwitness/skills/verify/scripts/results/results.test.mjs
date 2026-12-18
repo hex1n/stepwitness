@@ -629,11 +629,11 @@ function pinned(w, check) {
   return { plan, receipt, record };
 }
 /** One runner pass with one read per scenario ID, into `out`. */
-async function runIds(w, out, ids, { derived = false } = {}) {
+async function runIds(w, out, ids, { derived = false, from = derived ? 'store-query' : 'document' } = {}) {
   const run = openRun({ outDir: path.join(w.run, out), log: () => {}, runId: RUN, target: 'local stub', inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { app: { fn: async () => OK } } });
   for (const id of ids) {
     await run.scenario({ id, title: id, kind: 'read', covers: ['OP1'] }, async (s) => {
-      s.check('n', await s.call('app', 'one', {}), { type: derived ? 'derived' : 'specified', basis: derived ? 'counted from the seed file' : 'contract', value: { outcome: 'ok', data: { n: 1 } } });
+      s.check('n', await s.call('app', 'one', {}), { type: derived ? 'derived' : 'specified', basis: derived ? 'counted from the seed file' : 'contract', ...(from && { from }), value: { outcome: 'ok', data: { n: 1 } } });
     });
   }
   run.finish(loadInventory(w.inv));
@@ -1645,4 +1645,32 @@ test('invariant: the changes named without a reason are exactly the changed or r
     return cmp.stale.length !== staleWant && `stale ${cmp.stale.length}, expected ${staleWant}`;
   });
   function J(x) { return JSON.stringify(x); }
+});
+
+// ---------- where a stated value came from ----------
+
+test('close: a pass on a value read from the code under test is counted apart; a stated value with no origin is for the report to state', async () => {
+  const w = oneOp();
+  runFile(w);
+  await runIds(w, 'interface', ['A']);
+  await runIds(w, 'code', ['B'], { from: 'target-code' });
+  await runIds(w, 'bare', ['C'], { from: null });
+  const r = close(w);
+  assert.deepEqual([r.exitCode, r.summary.counts.passed, r.summary.passedBySource], [0, 3, { specified: 2, 'target-code': 1 }]);
+  const origins = r.summary.items.filter((i) => i.topic === 'origins');
+  assert.deepEqual(origins.map((i) => [i.kind, i.ids]), [['judgment', ['B / n']], ['judgment', ['C / n']]]);
+  assert.match(origins[0].detail, /^1 passed check\(s\) expect a value read from the code under test \(from target-code\): each shows that the code agrees with itself/);
+  // The origin is kept in the results file and in the evidence, and the recheck judges it the same.
+  const res = JSON.parse(fs.readFileSync(path.join(w.run, 'code', 'results.json'), 'utf8'));
+  assert.equal(res.scenarios[0].checks[0].from, 'target-code');
+  assert.deepEqual(r.summary.results.find((x) => x.path === 'code/results.json').problems, []);
+});
+
+test('interface-check: a case table names where a stated value came from, from a fixed list', async () => {
+  const { normalizeCase } = await import('../interface-check/cli.mjs');
+  const c = (expect) => normalizeCase({ id: 'X-1', title: 'x', kind: 'read', target: { adapter: 'a', operation: 'op', input: {} }, expect }, 0, { dir: '.' });
+  const value = { outcome: 'ok', data: { limit: 50000 } };
+  assert.equal(c({ type: 'derived', basis: 'OrderService line 40', from: 'target-code', value }).case.expect.from, 'target-code');
+  assert.equal(c({ type: 'specified', basis: 'contract 1.2', value }).case.expect.from, undefined);
+  assert.deepEqual(c({ type: 'specified', basis: 'contract 1.2', from: 'code', value }).errors, ['case X-1: specified expectation from must be one of document, user, reference-system, store-query, invariant, calculation, target-code']);
 });

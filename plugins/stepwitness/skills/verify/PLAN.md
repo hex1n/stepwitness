@@ -36,6 +36,11 @@ wrong expected results before anything ran.
   scenario is `BLOCKED`.
 - For each expected result, its expectation source. With no source, mark the
   result `NEEDS-DECISION`. Agreement with the current code does not settle it.
+  Name where the value came from: `document`, `user`, `reference-system`,
+  `store-query`, `invariant`, `calculation`, or `target-code` for a value read
+  from the code under test. A threshold, limit, boundary or state change whose
+  only source is `target-code` is `NEEDS-DECISION`: ask the user or the document
+  for the value.
 - Exceptions, gaps, and the decisions the user must make.
 
 Leave out the facts that other places check, so the executor does not run a

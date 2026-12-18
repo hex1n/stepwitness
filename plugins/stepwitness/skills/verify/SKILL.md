@@ -359,6 +359,11 @@ Judge each expected result against a source independent of this run.
   it departs from another document. Record the departure as a finding with
   `NEEDS-DECISION`. A run once failed three scenarios on a document's request
   shape. The user then approved a backend change that was not needed.
+- A stated value names where it came from (`from`). A value read from the code
+  under test (`target-code`) catches a later change and says nothing about
+  correctness: `results close` counts such a pass apart, as `target-code`, and the
+  report calls its correctness open. Never read a threshold, limit, boundary or
+  state change from the code under test; ask the user or the document.
 - A pass counts only where the check could have failed. A check whose rules
   compared nothing, two empty answers that agree, an expectation path that no rule
   reads, or a capture rule that accepts any value pass without judging. The tools

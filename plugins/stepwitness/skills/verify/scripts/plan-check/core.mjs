@@ -28,6 +28,7 @@ export const RULES = {
   'field-rewrite': ['warning', 'a child block rewrites an inherited fact and drops items of the parent value'],
   'marker-not-beside-id': ['warning', 'NEEDS-DECISION or BLOCKED sits in a field instead of beside an ID'],
   'variant-step-unclear': ['warning', 'a variant row names no step and has no earlier row to take one from'],
+  'oracle-target-code': ['warning', 'an expectation is read from the code under test, so its check shows only that the code agrees with itself'],
 };
 
 // ---------- parse ----------
@@ -606,6 +607,8 @@ export function lintPlan(plan) {
       const gap = R.stepGaps(n);
       if (gap) add('reference-step-range', a.line, n.id, `Actions of ${n.id} names step ${gap.missing.join(', ')} of ${gap.via}, which has ${gap.has} steps`);
     }
+    const oracle = n.fields['Oracle / Expected Authority'];
+    if (oracle && /(?<![\w-])target-code(?![\w-])/.test(oracle.text)) add('oracle-target-code', oracle.line, n.id, `Oracle of ${n.id} names target-code: a threshold, limit, boundary or state change needs its value from a document or the user; mark it NEEDS-DECISION until one gives it`);
     const o = n.fields.Observes;
     if (o && !R.pointer(o) && !THRESHOLD_RE.test(o.text)) add('observes-threshold', o.line, n.id, `Observes of ${n.id} states no time threshold and not "business threshold: none specified"`);
     const fp = n.fields['State Footprint'];
