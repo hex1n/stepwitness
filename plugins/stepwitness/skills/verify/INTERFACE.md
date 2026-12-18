@@ -103,3 +103,16 @@ runner writes the shared `scenario-results/1` format. Give the run its ID with
   never establish agreement.
 - Judge a separate requirement for working behavior against its own expectation
   source. An example is a field that only the target has.
+
+## Changing an expectation
+
+- Change an expected value, a baseline, a reference or a comparison rule only for
+  a new approved source or an explicit user override. The workspace is not under
+  version control, so nothing else keeps the earlier expectation.
+- Record each change in the run file's `expectationChanges`, with the scenario,
+  the check and the reason. `results close` compares every check with the last
+  delivered run of the feature: a change without its entry is a gap.
+- A new expectation that equals what the target returned where the check failed
+  before needs `approvedBy`, naming where the user approved it. Moving an
+  expectation to the result it contradicted hides a defect unless the user
+  decided that the result is right.

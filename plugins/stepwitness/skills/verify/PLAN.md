@@ -185,4 +185,5 @@ Then execute:
   probe is an execution blocker.
 - Change an expected value only for a new approved source or an explicit user
   override. Record the previous value, the new value, the source and the scenarios
-  that it affects.
+  that it affects. For interface checks, record each change in the run file's
+  `expectationChanges`; the close compares each check with the last delivered run.

@@ -10,6 +10,7 @@ import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { writeFacts } from './boundary.mjs';
 import { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
 import { checkReceipt, checkRunId, deliveredBy, sha256File, toolIdentity } from './receipt.mjs';
+import { changeLine, compareExpectations, expectationsOfRun } from './expectation.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
@@ -67,6 +68,13 @@ export function runProblems(run) {
     for (const x of p?.notJudged ?? []) if (!isText(x?.id) || !isText(x?.reason)) bad.push('each of prior.notJudged needs id and reason');
     if (p?.fix !== undefined && !(isText(p.fix?.loaded) && isText(p.fix?.reached))) bad.push('prior.fix names the evidence that the fix is loaded and that this run reached it, as paths relative to the run directory');
   }
+  if (run.expectationChanges !== undefined) {
+    if (!Array.isArray(run.expectationChanges)) bad.push('expectationChanges lists the expectations changed since the last delivered run, as [{ id, check, reason, approvedBy? }]');
+    else for (const x of run.expectationChanges) {
+      if (!isText(x?.id) || !isText(x?.check) || !isText(x?.reason)) bad.push('each of expectationChanges needs id, check and reason');
+      else if (x.approvedBy !== undefined && !isText(x.approvedBy)) bad.push('expectationChanges approvedBy names where the user approved the change');
+    }
+  }
   for (const x of run.interruptions ?? []) {
     const at = (v) => isText(v) && Number.isFinite(Date.parse(v));
     if (!at(x?.stoppedAt) || !at(x?.resumedAt) || Date.parse(x.resumedAt) < Date.parse(x.stoppedAt) || !isText(x.reason)) bad.push('each of interruptions needs stoppedAt and resumedAt, in that order, and reason');
@@ -114,6 +122,54 @@ function loadResults(dir, files, runId) {
     } catch (e) { problems = [{ code: 'recheck-failed', detail: e.message }]; }
     return [{ file, rel: posix(path.relative(dir, file)), results, layers, tool, rechecked, problems, vacuous }];
   });
+}
+
+/** The counted records of a run directory, read without judging anything again: for runs that are only compared with. */
+function recordsOf(dir, files) {
+  const all = files.filter((f) => /results\.json$/i.test(path.basename(f))).flatMap((file) => {
+    let results;
+    try { results = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
+    if (results?.format !== FORMAT || results.run?.merged) return [];
+    return (results.scenarios ?? []).map((s) => ({ ...s, file: posix(path.relative(dir, file)), startedAt: results.run?.startedAt ?? '' }));
+  });
+  return attemptsOf(all).records.filter((s) => !s.coverageOnly);
+}
+
+/** What differs in a delivered run directory from the files its final close pinned: empty when it is as delivered. */
+function deliveredDiffers(priorDir, then) {
+  const priorFiles = walk(priorDir, (f) => f === path.join(priorDir, OUT_DIR)), now = new Map(pin(priorDir, priorFiles).map((f) => [f.path, f.sha256]));
+  const was = new Map((then.files ?? []).map((f) => [f.path, f.sha256]));
+  return { priorFiles, differs: [...[...was].filter(([f, h]) => now.get(f) !== h).map(([f]) => `${f}: ${now.has(f) ? 'changed' : 'gone'}`), ...[...now.keys()].filter((f) => !was.has(f)).map((f) => `${f}: added`)] };
+}
+
+const finalOf = (d) => { try { const x = JSON.parse(fs.readFileSync(path.join(d, OUT_DIR, 'summary.json'), 'utf8')); return x?.mode === 'final' ? x : null; } catch { return null; } };
+
+/**
+ * The delivered run to compare this run's expectations with: prior.run when the run file names one, otherwise the
+ * newest delivered run beside this directory, delivered before `before`, that judged a scenario this run judged.
+ * A delivered run that differs from what it pinned is not used. Returns { dir, id, generatedAt } or { missing } or null.
+ */
+function expectationBaseline(dir, run, ids, before, skipped) {
+  if (run?.prior) {
+    const d = path.resolve(dir, run.prior.run), then = finalOf(d);
+    if (fold(d) === fold(dir)) return null;
+    if (!then) return { missing: deliveredBy(d) === 'earlier' ? `prior.run ${run.prior.run} was delivered by an earlier version, which pinned only its report: its expectations are not on record to compare` : null };
+    if (deliveredDiffers(d, then).differs.length) return { missing: `prior.run ${run.prior.run} differs from what was delivered, so its expectations are not used to compare` };
+    return { dir: d, id: then.run?.id ?? run.prior.run, generatedAt: then.generatedAt };
+  }
+  const parent = path.dirname(dir);
+  let names = [];
+  try { names = fs.readdirSync(parent, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(parent, e.name)); } catch { return null; }
+  const delivered = names.filter((d) => fold(d) !== fold(dir)).map((d) => ({ d, then: finalOf(d) }))
+    .filter((x) => x.then && isText(x.then.generatedAt) && (!before || x.then.generatedAt < before))
+    .sort((a, b) => b.then.generatedAt.localeCompare(a.then.generatedAt));
+  for (const { d, then } of delivered) {
+    const { priorFiles, differs } = deliveredDiffers(d, then);
+    if (!recordsOf(d, priorFiles).some((s) => ids.has(s.id))) continue;
+    if (differs.length) { skipped.push(`${posix(path.relative(parent, d))}: differs from what was delivered`); continue; }
+    return { dir: d, id: then.run?.id ?? path.basename(d), generatedAt: then.generatedAt, files: priorFiles };
+  }
+  return null;
 }
 
 const SECRET_PATTERNS = [
@@ -281,7 +337,7 @@ function attemptsOf(all) {
  *   n-a       a check that does not apply, with the reason.
  * `unfinished` lists work the request called for that was not completed and is stated as such.
  */
-function reconcile({ dir, outDir, request, outside }) {
+function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
   const items = [];
   const add = (kind, topic, detail, ids) => items.push({ kind, topic, detail, ...(ids?.length && { ids }) });
   const { run, problems: runBad } = loadRun(dir);
@@ -325,6 +381,15 @@ function reconcile({ dir, outDir, request, outside }) {
 
   // What stands behind the verdicts.
   for (const r of runs) {
+    // A delivered run read files kept outside its directory, such as the case table. Later work may change them; what the
+    // run judged stays in its pinned evidence, so a later change there is stated, not a gap of the delivered run.
+    if (sealedAt) {
+      const later = r.problems.filter((p) => (p.code === 'input-changed' || p.code === 'input-missing') && !inside(dir, path.resolve(path.dirname(r.file), p.path)));
+      if (later.length) {
+        add('judgment', 'evidence', `${r.rel}: an input kept outside the run directory changed or went away after the delivery; the verdicts stand on the pinned evidence`, later.map((p) => `${p.code} ${p.path}`));
+        r.problems = r.problems.filter((p) => !later.includes(p));
+      }
+    }
     if (!r.problems.length) { add('verified', 'evidence', `${r.rel}: ${r.rechecked ? 'every verdict follows from the evidence the run kept' : 'the receipt holds'}`); continue; }
     const none = r.problems.some((p) => p.code === 'no-receipt');
     add('gap', 'evidence', none ? `${r.rel} has no receipt: a hand-written file or one of an earlier version; it cannot be rechecked by the current standard` : `${r.rel} does not agree with its evidence`,
@@ -491,9 +556,7 @@ function reconcile({ dir, outDir, request, outside }) {
     }
     else if (then?.mode !== 'final') add('gap', 'prior', `prior.run ${p.run} is not a delivered run: it has no final close`);
     else {
-      const priorFiles = walk(priorDir, (f) => f === priorOut), now = new Map(pin(priorDir, priorFiles).map((f) => [f.path, f.sha256]));
-      const was = new Map(then.files.map((f) => [f.path, f.sha256]));
-      const differs = [...[...was].filter(([f, h]) => now.get(f) !== h).map(([f]) => `${f}: ${now.has(f) ? 'changed' : 'gone'}`), ...[...now.keys()].filter((f) => !was.has(f)).map((f) => `${f}: added`)];
+      const { priorFiles, differs } = deliveredDiffers(priorDir, then);
       if (differs.length) add('gap', 'prior', `the prior run ${then.run?.id ?? p.run} differs from what was delivered: a delivered run stays as it is`, differs);
       else add('verified', 'prior', `continues ${then.run?.id ?? p.run} (${p.intent}), delivered ${then.generatedAt}: its report and every pinned file are unchanged`);
       // What the earlier run left on the system is this run's to know before it writes.
@@ -534,6 +597,34 @@ function reconcile({ dir, outDir, request, outside }) {
 
   if (run?.interruptions?.length) add('judgment', 'interruption', `the run was interrupted ${run.interruptions.length} time(s) and went on in this directory; the report gives each period in its run context`, run.interruptions.map((x) => `${x.stoppedAt} to ${x.resumedAt}: ${x.reason}`));
 
+  // Expectations across runs: a check expects what it expected in the last delivered run, or the change has its reason
+  // on record. A delivered run pins its evidence, so what it expected is on record as it was when the report went out.
+  let expectationFacts = null;
+  const nowExp = expectationsOfRun(dir, judged);
+  const withExp = [...nowExp.values()].filter((x) => x.expectation);
+  if (withExp.length || run?.expectationChanges?.length) {
+    const skipped = [];
+    const base = expectationBaseline(dir, run, new Set(judged.map((s) => s.id)), sealedAt, skipped);
+    if (skipped.length) add('judgment', 'expectations', 'a delivered run beside this one is not used to compare expectations', skipped);
+    if (!base || base.missing !== undefined) {
+      if (base?.missing) add('judgment', 'expectations', `${base.missing}; the report states that the expectations of this run were not compared with an earlier delivery`);
+      else add('n-a', 'expectations', 'no earlier delivered run judged these scenarios: there is no earlier expectation to compare');
+      if (run?.expectationChanges?.length) add('judgment', 'expectations', 'expectationChanges lists changes, and no delivered run is there to compare them with', run.expectationChanges.map((x) => `${x.id} / ${x.check}`));
+    } else {
+      const thenFiles = base.files ?? walk(base.dir, (f) => f === path.join(base.dir, OUT_DIR));
+      const thenExp = expectationsOfRun(base.dir, recordsOf(base.dir, thenFiles));
+      const cmp = compareExpectations(nowExp, thenExp, run?.expectationChanges ?? []);
+      const where = `delivered run ${base.id} (${base.generatedAt})`;
+      if (cmp.unexplained.length) add('gap', 'expectations', `the expectation of ${cmp.unexplained.length} check(s) differs from ${where}, and run.json expectationChanges gives no reason: record each change with its reason, or restore the expectation`, cmp.unexplained.map(changeLine));
+      if (cmp.copied.length) add('gap', 'expectations', `${cmp.copied.length} changed expectation(s) now equal what the target returned in ${where}, where the check failed: an expectation moved to the result it contradicted needs approvedBy, naming where the user approved it`, cmp.copied.map(changeLine));
+      if (cmp.explained.length) add('verified', 'expectations', `${cmp.explained.length} expectation change(s) since ${where}, each with its reason on record; the report states them`, cmp.explained.map(changeLine));
+      if (cmp.stale.length) add('judgment', 'expectations', `expectationChanges names a check whose expectation did not change since ${where}`, cmp.stale.map((x) => `${x.id} / ${x.check}`));
+      const compared = [...nowExp.keys()].filter((k) => thenExp.get(k)?.expectation && nowExp.get(k).expectation).length;
+      if (!cmp.unexplained.length && !cmp.explained.length) add('verified', 'expectations', `${compared} check(s) expect what they expected in ${where}`);
+      expectationFacts = { baseline: base.id, deliveredAt: base.generatedAt, compared, changed: cmp.explained.length + cmp.unexplained.length, explained: cmp.explained.length, unexplained: cmp.unexplained.length, copied: cmp.copied.length };
+    }
+  }
+
   // Writes: every state-changing call stood in the effect facts, went out under a fixed scope version, and what it
   // created is removed and read back. A read-only run has none of these files and gets no item.
   const writes = writeFacts(dir, runs);
@@ -573,7 +664,7 @@ function reconcile({ dir, outDir, request, outside }) {
   ];
   const gaps = items.filter((i) => i.kind === 'gap');
   const completeness = gaps.length ? 'unverifiable' : unfinished.length ? 'verified-with-unfinished' : 'verified-complete';
-  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, writes: writes.summary, priorFacts, counts: countStatuses(records), hidden: hiddenTotals(records) };
+  return { run, runs, records, judged, retried, cov, perOperation, items, gaps, unfinished, completeness, files, used, planFacts, bySource, writes: writes.summary, priorFacts, expectationFacts, counts: countStatuses(records), hidden: hiddenTotals(records) };
 }
 
 // ---------- plans ----------
@@ -634,6 +725,7 @@ function factsText(r) {
   lines.push(`- Scenarios: selected ${c.selected}: ${STATUSES.map((s) => `${s} ${c[s]}`).join(', ')}`);
   if (Object.keys(r.bySource).length) lines.push(`- Passed, by expectation source: ${Object.entries(r.bySource).map(([k, n]) => `${k} ${n}`).join(', ')}`);
   if (r.priorFacts) lines.push(`- Continues ${r.priorFacts.run} (${r.priorFacts.intent}): ${r.priorFacts.judgedAgain} earlier verdict(s) judged again in this run, ${r.priorFacts.standing} standing as they were`);
+  if (r.expectationFacts) { const e = r.expectationFacts; lines.push(`- Expectations against delivered run ${e.baseline}: ${e.compared} compared, ${e.changed} changed (${e.explained} with a reason, ${e.unexplained} without)${e.copied ? `, ${e.copied} moved to a result they had contradicted` : ''}`); }
   if (r.planFacts) lines.push(`- Plan (${r.planFacts.kind ?? 'receipt not usable'}${r.planFacts.sha256 ? ` ${r.planFacts.sha256.slice(0, 12)}` : ''}): ${r.planFacts.selected} of ${r.planFacts.ids} ID(s) selected; ${r.planFacts.withRecord} with a record, ${r.planFacts.withReason} with a stated reason for not running`);
   for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
   for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? `reached${o.layers.length ? ` (${o.layers.join(', ')})` : ''}` : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
@@ -681,7 +773,7 @@ export function closeRun({ run: input, mode = 'preview', report, request, outsid
     if (!fs.readFileSync(real, 'utf8').trim()) throw new Error('the report is empty');
   }
 
-  const r = reconcile({ dir, outDir, request, outside });
+  const r = reconcile({ dir, outDir, request, outside, sealedAt: sealed && mode === 'check' ? prior.generatedAt : null });
   if (mode === 'check') {
     if (!sealed) r.items.push({ kind: 'gap', topic: 'delivery', detail: 'this run has no formal delivery: close --final has not sealed it' });
     else {
@@ -700,7 +792,7 @@ export function closeRun({ run: input, mode = 'preview', report, request, outsid
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
     completeness: r.completeness, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
-    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), ...(r.priorFacts && { prior: r.priorFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
+    counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), ...(r.priorFacts && { prior: r.priorFacts }), ...(r.expectationFacts && { expectations: r.expectationFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
     items: r.items, unfinished: r.unfinished,
   };
   const text = factsText(r);

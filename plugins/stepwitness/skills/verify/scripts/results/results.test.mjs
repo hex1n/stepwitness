@@ -1509,3 +1509,140 @@ test('close: a pass that compared nothing or agreed on empty data is listed apar
   const scan = scanSurface(w.ws);
   assert.deepEqual([scan.files.length, scan.vacuous.map((v) => `${v.id}/${v.check}`)], [1, ['ONE/amount', 'TWO/same']]);
 });
+
+// ---------- expectations across delivered runs ----------
+
+/** A run directory of the feature beside w.run, with one scenario C1 whose check expects `expected` and sees `actual`. */
+async function amountRun(w, id, expected, actual, over = {}) {
+  const runId = `feat/${id}`, dir = path.join(w.ws, 'runs', 'feat', id);
+  fs.mkdirSync(dir, { recursive: true });
+  write(dir, 'run.json', { format: 'verify-run/1', id: runId, request: { text: 'verify the amount', mode: 'run' },
+    scope: { layers: ['interface'], inventory: slashes(path.relative(dir, w.inv)) }, targets: [{ environment: 'local stub', entry: 'rpc', shared: false }], ...over });
+  const run = openRun({ outDir: path.join(dir, 'interface'), log: () => {}, runId, target: 'local stub',
+    inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { app: { fn: async () => ({ outcome: 'ok', data: { amount: actual }, raw: '' }) } } });
+  await run.scenario({ id: 'C1', title: 'amount', kind: 'read', covers: ['OP1'] }, async (s) => {
+    s.check('amount', await s.call('app', 'one', {}), { type: 'specified', basis: 'contract 1.2', value: { outcome: 'ok', data: { amount: expected } } });
+  });
+  run.finish(loadInventory(w.inv));
+  cite(w, `Drive through the app adapter. verified 2026-12-18 ([results](../runs/${runId}/interface/results.json))`);
+  return dir;
+}
+const closeAt = (dir, o = {}) => closeRun({ run: dir, log: () => {}, ...o });
+const deliver = async (dir) => { const f = path.join(dir, 'report.md'); fs.writeFileSync(f, '# Report\n'); const r = closeAt(dir, { mode: 'final', report: f }); await new Promise((ok) => setTimeout(ok, 5)); return r; };
+const expItems = (r, kind) => r.summary.items.filter((i) => i.topic === 'expectations' && (!kind || i.kind === kind));
+
+test('close: a later change to a case table is stated on the delivered run and named on the run that changed the expectation', async () => {
+  const w = oneOp();
+  const r1 = await amountRun(w, 'r1', 90, 90);
+  assert.equal((await deliver(r1)).exitCode, 0);
+  // The case table lies outside the run directory; editing it afterwards does not unmake the delivery.
+  fs.writeFileSync(w.cases, JSON.stringify({ cases: [{ edited: true }] }));
+  const check = closeAt(r1, { mode: 'check' });
+  assert.deepEqual([check.exitCode, gaps(check)], [0, []]);
+  assert.deepEqual(items(check, 'evidence', 'judgment')[0].ids, ['input-changed ../../../../scenarios/feat/cases.json']);
+  // The run made with the new expectation is where the change shows: no reason on record is a gap.
+  const r2 = await amountRun(w, 'r2', 100, 90);
+  let r = closeAt(r2);
+  assert.deepEqual([r.exitCode, topics(r)], [1, ['expectations']]);
+  assert.match(expItems(r, 'gap')[0].detail, /^the expectation of 1 check\(s\) differs from delivered run feat\/r1 \(.*\), and run\.json expectationChanges gives no reason/);
+  assert.deepEqual(expItems(r, 'gap')[0].ids, ['C1 / amount: value; was {"data":{"amount":90},"outcome":"ok"}, now {"data":{"amount":100},"outcome":"ok"}']);
+  // With its reason on record the change is stated, and the facts count it.
+  write(r2, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r2, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount', reason: 'contract 1.3 raises the fee to 100' }] });
+  r = closeAt(r2);
+  assert.deepEqual([r.exitCode, expItems(r, 'verified')[0].ids], [0, ['C1 / amount: value; was {"data":{"amount":90},"outcome":"ok"}, now {"data":{"amount":100},"outcome":"ok"} -- contract 1.3 raises the fee to 100']]);
+  assert.deepEqual(r.summary.expectations, { baseline: 'feat/r1', deliveredAt: r.summary.expectations.deliveredAt, compared: 1, changed: 1, explained: 1, unexplained: 0, copied: 0 });
+  assert.match(fs.readFileSync(path.join(r2, 'delivery', 'facts.md'), 'utf8'), /- Expectations against delivered run feat\/r1: 1 compared, 1 changed \(1 with a reason, 0 without\)\n/);
+  // A run file entry must be whole.
+  write(r2, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r2, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount' }] });
+  assert.ok(gaps(closeAt(r2)).some((i) => i.topic === 'request' && /each of expectationChanges needs id, check and reason/.test(i.detail)));
+});
+
+test('close: an expectation moved to the result it once contradicted needs the user\'s approval on record; the newest delivered run is the baseline', async () => {
+  const w = oneOp();
+  await deliver(await amountRun(w, 'r1', 90, 90));
+  // r2 expects 100, sees 90 and fails; it is delivered.
+  await deliver(await amountRun(w, 'r2', 100, 90, { expectationChanges: [{ id: 'C1', check: 'amount', reason: 'contract 1.3' }] }));
+  // r3 copies the observed 90 back into the expectation: it passes, and a reason alone does not settle it.
+  const r3 = await amountRun(w, 'r3', 90, 90, { expectationChanges: [{ id: 'C1', check: 'amount', reason: 'the service returns 90' }] });
+  let r = closeAt(r3);
+  assert.equal(r.summary.counts.passed, 1);
+  assert.equal(r.summary.expectations.baseline, 'feat/r2');
+  assert.deepEqual([r.exitCode, expItems(r, 'gap').map((i) => i.detail.split(':')[0])], [1, ['1 changed expectation(s) now equal what the target returned in delivered run feat/r2 (' + r.summary.expectations.deliveredAt.split(':')[0]]]);
+  write(r3, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r3, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount', reason: 'contract 1.3 was withdrawn', approvedBy: 'the user, in the chat on 2026-12-18' }] });
+  r = closeAt(r3);
+  assert.deepEqual([r.exitCode, expItems(r, 'gap')], [0, []]);
+  assert.match(expItems(r, 'verified')[0].ids[0], /\(approved by the user, in the chat on 2026-12-18\)$/);
+  // An entry that names no change is stated; a run with the same expectations says so.
+  const r4 = await amountRun(w, 'r4', 90, 90, { expectationChanges: [{ id: 'C1', check: 'amount', reason: 'none' }] });
+  await deliver(r3);
+  r = closeAt(r4);
+  assert.deepEqual([r.exitCode, expItems(r).map((i) => [i.kind, i.detail.split(' since')[0].split(' in delivered')[0]])], [0, [
+    ['judgment', 'expectationChanges names a check whose expectation did not change'], ['verified', '1 check(s) expect what they expected']]]);
+  // Without an earlier delivered run there is nothing to compare.
+  const lone = oneOp();
+  assert.deepEqual(expItems(closeAt(await amountRun(lone, 'r1', 90, 90))).map((i) => i.kind), ['n-a']);
+});
+
+test('expectations: the fingerprint ignores the order of rule entries and keys, and any changed leaf of the expected value changes it', async () => {
+  const { fingerprint, expectationOf } = await import('./expectation.mjs');
+  const R = seeded(41);
+  const scalar = () => R.pick([0, 1, 'p', true, null]);
+  const value = (d) => (d >= 3 || R.chance(0.3) ? scalar() : R.chance(0.4) ? Array.from({ length: R.int(3) + 1 }, () => value(d + 1)) : Object.fromEntries(['a', 'b', 'c'].filter(() => R.chance(0.7)).map((k) => [k, value(d + 1)])));
+  const reorder = (v) => (Array.isArray(v) ? v.map(reorder) : v && typeof v === 'object' ? Object.fromEntries(R.shuffle(Object.entries(v)).map(([k, x]) => [k, reorder(x)])) : v);
+  const leaves = (v, at = []) => (Array.isArray(v) ? v.flatMap((x, i) => leaves(x, [...at, i])) : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => leaves(x, [...at, k])) : [at]);
+  const J = JSON.stringify;
+  await holds(800, () => {
+    const data = value(0), names = ['amount', 'items', 'page.size', 'x'];
+    const compare = { paths: R.shuffle(names).slice(0, R.int(3)), ignore: R.shuffle(names).slice(0, R.int(2)), keys: { page: R.shuffle(['a', 'b', 'c']).slice(0, 2) } };
+    const check = { kind: 'value', source: 'specified', basis: 'doc', expected: { outcome: 'ok', data }, compare };
+    const fp = fingerprint(expectationOf(check));
+    const shuffled = { ...check, expected: reorder(check.expected), compare: { keys: { page: [...compare.keys.page].reverse() }, ignore: R.shuffle(compare.ignore), paths: R.shuffle(compare.paths) } };
+    if (fingerprint(expectationOf(shuffled)) !== fp) return `order changed the fingerprint: ${J(check)}`;
+    for (const at of leaves(data)) {
+      const changed = structuredClone(data);
+      if (!at.length) { if (fingerprint(expectationOf({ ...check, expected: { outcome: 'ok', data: J(data) + 'x' } })) === fp) return `root changed, same fingerprint: ${J(data)}`; continue; }
+      let o = changed;
+      for (const k of at.slice(0, -1)) o = o[k];
+      const k = at.at(-1), x = o[k];
+      o[k] = typeof x === 'number' ? x + 1 : typeof x === 'string' ? `${x}x` : typeof x === 'boolean' ? !x : 0;
+      if (fingerprint(expectationOf({ ...check, expected: { outcome: 'ok', data: changed } })) === fp) return `leaf ${J(at)} of ${J(data)} changed, same fingerprint`;
+    }
+    return null;
+  });
+});
+
+test('invariant: the changes named without a reason are exactly the changed or removed expectations that run.json leaves unexplained', async () => {
+  const { compareExpectations, fingerprint } = await import('./expectation.mjs');
+  const R = seeded(42);
+  const entry = (id, check, value, status = 'passed', scenarioStatus = 'passed') => {
+    const expectation = { kind: 'value', source: 'specified', basis: 'doc', value, rules: {} };
+    return [`${id}\u0000${check}`, { id, check, status, scenarioStatus, expectation, fingerprint: fingerprint(expectation), observed: { outcome: 'ok', data: 'seen' } }];
+  };
+  await holds(1000, () => {
+    const then = new Map(), now = new Map(), owed = new Set(), changes = [];
+    const ids = Array.from({ length: R.int(4) + 1 }, (_, i) => `S${i}`);
+    for (const id of ids) {
+      const ran = R.chance(0.8), checks = Array.from({ length: R.int(3) + 1 }, (_, i) => `c${i}`);
+      for (const c of checks) {
+        then.set(...entry(id, c, R.int(3)));
+        const act = R.pick(['keep', 'change', 'remove']), v = then.get(`${id}\u0000${c}`).expectation.value;
+        if (act === 'keep' && ran) now.set(...entry(id, c, v));
+        if (act === 'change' && ran) now.set(...entry(id, c, v + 1));
+        const counts = ran && act !== 'keep';
+        if (counts) owed.add(`${id}/${c}`);
+        if (R.chance(0.4)) changes.push({ id, check: c, reason: 'r' });
+      }
+      // A scenario that did not run here removes nothing; a check new here has nothing to compare.
+      if (ran) { now.set(...entry(id, 'new', 7)); if (!checks.some((c) => now.has(`${id}\u0000${c}`))) now.set(...entry(id, 'keepalive', 1)); }
+    }
+    const said = new Set(changes.map((x) => `${x.id}/${x.check}`));
+    const cmp = compareExpectations(now, then, changes);
+    const got = cmp.unexplained.map((x) => `${x.id}/${x.check}`).sort(), want = [...owed].filter((k) => !said.has(k)).sort();
+    if (J(got) !== J(want)) return `unexplained ${J(got)}, expected ${J(want)}`;
+    const ok = cmp.explained.map((x) => `${x.id}/${x.check}`).sort(), okWant = [...owed].filter((k) => said.has(k)).sort();
+    if (J(ok) !== J(okWant)) return `explained ${J(ok)}, expected ${J(okWant)}`;
+    const staleWant = changes.filter((x) => !owed.has(`${x.id}/${x.check}`)).length;
+    return cmp.stale.length !== staleWant && `stale ${cmp.stale.length}, expected ${staleWant}`;
+  });
+  function J(x) { return JSON.stringify(x); }
+});

@@ -217,6 +217,7 @@ executor writes it at the first step and adds to it as facts change.
 | `targets[].build` | Only when the target is a local build: `{ "changed", "loaded", "reached", "stores", "verifiesChange" }`. `changed`, `loaded` and `reached` are paths of evidence, relative to the run directory. They show that the workspace holds the change, that the running artifact holds it, and that a request of this run reached it. `stores` is `[{ "name", "shared" }]`: each store that the local process connects to. `verifiesChange: true` states that the run verifies the change. |
 | `prior` | Only when the run continues a delivered report: `{ "run", "intent", "decisions", "obligations", "notJudged", "fix" }`. `run` is the path of the delivered run directory, relative to this one. `intent` is `repeat`, `remaining` or `fix`. `decisions` lists the user's overrides, made in the prior run or since: each changed the scope, a verdict, the environment, the entry, an authorization or an exclusion. `obligations` is `[{ "id", "state" }]`: each record that the prior run left, and each of its attempts with no known outcome. `notJudged` is `[{ "id", "reason" }]`. `fix` is `{ "loaded", "reached" }`: paths of the evidence that the fix is loaded and that this run reached it. |
 | `interruptions` | `[{ "stoppedAt", "resumedAt", "reason" }]`: each period in which the run stood still before its delivery. |
+| `expectationChanges` | `[{ "id", "check", "reason", "approvedBy"? }]`: each check whose expectation (value, baseline, reference, rules, source or basis) changed since the last delivered run, and why. `approvedBy` names where the user approved a change; it is needed when the new value equals what the target returned where that check failed. |
 | `plan` | Only when the run executes a formal plan: `{ "receipt", "selected", "notRun" }`. `receipt` is the path of the plan receipt, relative to the run directory. `selected` lists the IDs selected before execution. `notRun` is `[{ "id", "reason" }]`: each selected ID that did not run and has no record of the runner. |
 
 ## Write boundary
@@ -365,7 +366,7 @@ The three modes reconcile the run directory in the same way:
 |---|---|---|
 | `--preview` | `delivery/summary.json`, `delivery/facts.md` | At any time during the run. |
 | `--final` | The same, with the report and every file of the directory pinned by hash | Once, with the report, which lies in the run directory. The directory is then sealed and takes no further close. |
-| `--check` | Nothing | Anyone, later: reconciles again and names each file that changed, went missing or was added since the delivery. A directory that was never sealed has no formal delivery. |
+| `--check` | Nothing | Anyone, later: reconciles again and names each file that changed, went missing or was added since the delivery. A directory that was never sealed has no formal delivery. An input the run read from outside its directory, such as the case table, may change with later work: that is listed for the report to state, since the verdicts stand on the pinned evidence. |
 
 `--request FILE` gives the caller's own copy of the request, `{ "id"?, "text"?,
 "layers"? }`. The check then also names a run that answers another request or
@@ -421,6 +422,7 @@ nothing judged cannot.
 | `interruption` | Only when the run file holds `interruptions`: each period is listed for the report to state. |
 | `workspace` | Git ignores the workspace. The workspace is `.stepwitness` at the root of its repository. A path that Git neither tracks nor ignores, created outside the workspace since the run directory was made, is listed for the report to state. Git lists a new directory as one path, and a file added to an older untracked directory is not seen. |
 | `credentials` | No text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
+| `expectations` | Only for interface checks. The baseline is the run of `prior.run`, or else the newest delivered run beside this directory, delivered before it, that judged a scenario this run judged; a delivered run that differs from what it pinned is not used. Each check's expectation (source, basis, value, baseline or reference call, rules and expected errors), read from the evidence, is compared with the baseline's. A change, or a check gone from a scenario that passed or failed here, needs its entry in `expectationChanges`; without one it is a gap. A changed value that equals what the target returned in the baseline run, where the check failed, is a gap unless its entry has `approvedBy`. A check new in this run has nothing to compare. A baseline delivered by an earlier version keeps only its report, so it is listed for the report to state. The summary's `expectations` gives the baseline and the counts. |
 | `delivery` | In `--check`: the directory is sealed and unchanged. |
 
 It reconciles interface results. It does not judge whether an expectation or a

@@ -275,7 +275,8 @@ For each script:
   source. The report pins the file by hash.
 - Change an expected value only for a new approved source or an explicit user
   override. Record the previous value, the new value, the source and the scenarios
-  that it affects.
+  that it affects. For interface checks, record each change in the run file's
+  `expectationChanges`; the close compares each check with the last delivered run.
 - Repair script drift yourself, in locators and waits only. Record the page fact
   behind the repair in the harness. Every other failure is a finding. The script
   and the expectations stay as they are.
