@@ -125,12 +125,15 @@ Output, exactly one of:
   enumeration, its own case or `s.call`. The evidence then holds it. One adapter
   made two enumeration calls inside itself, and no evidence showed them.
 
-Adapter config file: `{ "<name>": { "command": [exe, ...args], "cwd"?: dir, "timeoutMs"?: 60000, "target"?: label } }`.
+Adapter config file: `{ "<name>": { "command": [exe, ...args], "cwd"?: dir, "timeoutMs"?: 60000, "target"?: label, "simulated"?: [text] } }`.
 `cwd` is relative to the config file and defaults to its directory. The command runs
 without a shell. `target` names the adapter's environment when it is not the run's
-`--target` (see "Write boundary").
+`--target` (see "Write boundary"). `simulated` lists what a stand-in replaces on the
+way of this entry, such as `["login service"]` when the adapter makes up the login.
+An empty list states that nothing is replaced. Each record carries it under
+`called`, and `results status` counts by it.
 
-From code, an adapter may also be `{ fn: async (request) => output }`: the same
+From code, an adapter may also be `{ fn: async (request) => output, simulated }`: the same
 request and the same output contract, checked the same way, without a process. A
 throw is a `tooling` failure. Tests use it to run hundreds of cases.
 

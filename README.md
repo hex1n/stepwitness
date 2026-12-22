@@ -7,6 +7,8 @@ StepWitness 是 Claude Code 和 Codex 的端到端业务验收插件。交付前
 | 页面层 | 用户界面：以实际用户的角色操作页面 | 先限时探索页面，找没人写下来的问题；再在探索留下的请求记录上核对说好的请求形状、字段与错误响应；控件按页面实际呈现的清单逐项覆盖 |
 | 接口层 | HTTP/RPC 或服务入口 | 接口行为、与参照（另一实现、上一版本或另一入口）是否一致、落库与异步结果是否正确 |
 
+页面层自带网页会话（`scripts/ui/`）：项目只写一份 `clients.json`，没登记为只读的请求一律拦下。它需要 Playwright（项目里或全局安装）和 Chrome 或 Edge。
+
 有页面的验收从页面层进，页面触发的操作交给接口层做后端对照，只做一次。纯接口的验收只走接口层。报告说明本次验到了哪一步，并留下证据，供后续回归或交接。
 
 ## 从一句验收请求开始
@@ -88,7 +90,7 @@ codex plugin add stepwitness@stepwitness
 
 ## 维护：脚本自测
 
-技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的四个工具各带一套测试，只用 Node 自带的测试运行器，不装依赖包。每套里除了举例的测试，还有一组不变量测试：把约定里“每个”“从不”“只有”这类句子写成性质，用固定种子的随机输入（`scripts/testing/random.mjs`）去验，失败时打印反例。工具按 Node 20 或更高版本编写；四套测试在 Node 26.7.0 上全部通过（2026-12-22：capture-check 29、interface-check 71、plan-check 39、results 86），其他版本没有实跑过。
+技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的五个工具各带一套测试，只用 Node 自带的测试运行器，不装依赖包。每套里除了举例的测试，还有一组不变量测试：把约定里“每个”“从不”“只有”这类句子写成性质，用固定种子的随机输入（`scripts/testing/random.mjs`）去验，失败时打印反例。工具按 Node 20 或更高版本编写；五套测试在 Node 26.7.0 上全部通过（2026-12-22：capture-check 29、interface-check 71、plan-check 39、results 88、ui 26；ui 中的浏览器测试需要 Playwright，没有时会跳过并说明），其他版本没有实跑过。
 
 ```sh
 node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs

@@ -85,6 +85,12 @@ predicate, the output that shows it worked, and its status.
 | Evidence | What to capture for a claim on this entry, and the command for each item: responses, state reads, logs, screenshots. The state read takes its query as a parameter. Evidence lands in the run directory, not in the repository. |
 | Cleanup | What a run leaves behind, and the command that removes only what the run created. Evidence survives cleanup. |
 
+For a page, the Drive recipe is a client in `.stepwitness/harness/clients.json`
+and the commands of CLIENT.md. State for each entry what a stand-in replaces on
+its way, as `simulated` of its client or its adapter. A login that the caller
+makes up is a stand-in. One run called a service with a made-up login and stated
+that everything was real. Ten of its passes then counted for the real path.
+
 Keep a script that a harness command runs under `.stepwitness/harness/`. A command
 whose script exists only in a run directory is a blocker. A run directory gets
 deleted.

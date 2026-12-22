@@ -59,8 +59,10 @@ query from its entry to the data layer to answer one question: does it write?
 
 ## 3. Page driver
 
-The project's driver gives the page's Drive and Evidence recipes in the harness.
-It has these duties:
+Open the page with the client session of CLIENT.md. It meets the duties below. Take
+the address, the login file and the read list from the project's harness when it
+has them. Use another driver only when the session cannot open the page, and give
+the reason. Then check that driver against each duty:
 
 - It reads by default. The write gate blocks write requests at the request layer.
   A write passes only with three things:

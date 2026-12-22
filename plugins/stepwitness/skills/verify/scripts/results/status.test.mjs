@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
+import { runCheck } from '../capture-check/core.mjs';
 import { runTable } from '../interface-check/cli.mjs';
 import { closeRun } from './close.mjs';
 import { writePlan } from './plan.mjs';
@@ -14,6 +15,7 @@ import { printStatus } from './status.mjs';
 
 const put = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); return file; };
 const quiet = () => {};
+const spawnReached = (actions, inventory, out, id) => childProcess.spawnSync(process.execPath, [path.join(import.meta.dirname, 'cli.mjs'), 'reached', '--actions', actions, '--inventory', inventory, '--out', out, '--run-id', id]).status;
 // An adapter in its own process, as in a project: it answers each operation from answers.json, so a test changes the system by changing that file.
 const ADAPTER = `import fs from 'node:fs';
 let b = ''; process.stdin.on('data', (d) => { b += d; }).on('end', () => {
@@ -94,6 +96,39 @@ test('status: a target of its own that does not say what is real is told apart; 
   assert.match(s.text, /^- no source is on record for this scope: the list was chosen by whoever wrote it/m);
   await run(p, '20261202-0900', { target: { environment: 'local', entry: 'http', shared: false, simulated: [] } });
   assert.deepEqual(status(p).states, { 'OP-A': 'passed' });
+});
+
+test('status and close: the entry that a case used says whether a stand-in took part, so one run tells a real entry from a simulated one', async () => {
+  const p = project({ answers: { a: 1, b: 1, c: 1 }, inventory: { items: [op('OP-A', 'a'), op('OP-B', 'b'), op('OP-C', 'c')] },
+    cases: [one('A', 'a', 'OP-A'), one('B', 'b', 'OP-B', { target: { adapter: 'direct', operation: 'b', input: {} } }), one('C', 'c', 'OP-C', { target: { adapter: 'quiet', operation: 'c', input: {} } })] });
+  const command = [process.execPath, 'app.mjs'];
+  put(p.adapters, { app: { command, simulated: [] }, direct: { command, simulated: ['login service'] }, quiet: { command } });
+  // The run file claims that all is real, as a run once did while it made up the login itself.
+  const dir = await run(p, '20261201-0900', { target: { ...TEST, simulated: [] } });
+  const s = status(p);
+  assert.deepEqual(s.states, { 'OP-A': 'passed', 'OP-B': 'stand-in', 'OP-C': 'passed' });
+  assert.match(s.text, /passed only with stand-ins for login service: OP-B/);
+  const summary = fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8');
+  assert.match(summary, /direct: login service/);
+  assert.match(summary, /does not state whether a stand-in takes part[^\]]*quiet/);
+  put(p.adapters, { app: { command, simulated: 'login' } });
+  await assert.rejects(run(p, '20261202-0900'), /"simulated" lists what a stand-in replaces/);
+});
+
+test('status: a page verdict takes the target and the stand-ins from the client that recorded the capture', () => {
+  for (const [simulated, state] of [[[], 'passed'], [['login service'], 'stand-in']]) {
+    const p = project({ answers: {}, cases: [], inventory: { items: [{ id: 'P-1', kind: 'operation', name: 'list', call: ['api.list', 'list'] }, { id: 'C-1', kind: 'control', name: 'query' }, { id: 'C-2', kind: 'control', name: 'reset' }] } }), id = 'feat/20261201-0900', dir = path.join(p.ws, 'runs', 'feat', '20261201-0900');
+    put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'x', mode: 'run' }, scope: { layers: ['page'], inventory: '../../../scenarios/feat/inventory.json' }, targets: [{ environment: 'test', entry: 'shop', shared: true, simulated: [] }] });
+    const capture = put(path.join(dir, 'ui', 'capture.jsonl'), [{ format: 'request-capture/1', client: 'shop', target: 'test', simulated }, { op: 'list', params: { page: 1 }, ts: '2026-12-01T09:00:00Z', ref: { file: 'requests.jsonl', line: 1 }, outcome: 'ok' }, { op: 'list', params: { page: 2 }, ts: '2026-12-01T09:00:01Z', ref: { file: 'requests.jsonl', line: 2 }, blocked: true, injected: true }].map((l) => JSON.stringify(l)).join('\n'));
+    const rules = put(path.join(p.ws, 'scenarios', 'feat', 'rules.json'), { format: 'request-rules/1', operations: { list: { source: 'specified', basis: 'doc', fields: { page: { type: 'number' } } } } });
+    assert.equal(runCheck({ capture: [capture], rules, inventory: p.inventory, out: path.join(dir, 'check'), runId: id, log: quiet }), 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'check', 'results.json'), 'utf8')).run.target, 'test');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'check', 'results.json'), 'utf8')).run.requests.target, { total: 2, reached: 1, gated: 0, injected: 1, unanswered: 0 });
+    const actions = put(path.join(dir, 'ui', 'actions.jsonl'), [{ format: 'control-actions/1' }, { control: 'C-1', action: 'click', evidence: 'capture.jsonl:2' }].map((l) => JSON.stringify(l)).join('\n'));
+    assert.equal(spawnReached(actions, p.inventory, path.join(dir, 'reached-results.json'), id), 0);
+    assert.deepEqual(status(p).states, { 'P-1': state, 'C-1': 'operated', 'C-2': 'untested' });
+    assert.match(status(p).text, /operated with no verdict of its own 1, not tested 1/);
+  }
 });
 
 test('status: a later run of some cases does not hide an earlier failure of another; a case dropped from its table no longer counts; a result edited by hand is refused', async () => {

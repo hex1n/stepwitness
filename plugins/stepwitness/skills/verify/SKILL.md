@@ -60,6 +60,23 @@ a formal delivery.
 | scenario plan | The scenarios of the inventory: each condition that must hold for the feature, with its expected result. |
 | stand-in | A stub, a mock or a local copy that replaces a dependency of the target. |
 
+## The entry
+
+Take the entry that the user of the feature takes. The request often names only
+the feature, so decide it before you match the rows of "What to read".
+
+| The request is about | Entry | Layer |
+|---|---|---|
+| A page, a console, or a web page inside an app or an official account | The page in a browser. A page that calls functions of the app around it needs them replaced: state that as a stand-in. | page |
+| A mini program, a desktop client or a mobile app itself | That client, through a driver of the project. If there is none, say that the client is not verified, and offer the interface that it calls. | page |
+| The back end of such a client, or a repository that holds only the back end | The gateway that the client calls, with a login that the system issued | interface |
+| An operation that has no user-facing entry, such as a job or a message callback | The operation itself, with the input that its real caller sends | interface |
+
+A direct call of a service behind the gateway, or a login that the caller makes
+up, skips what the gateway and the login service do. Use it when the real entry is
+out of reach, state it as a stand-in, and name in the report what it leaves
+unproven.
+
 ## What to read
 
 A page or interface run is direct. One executor works from the first step to the
@@ -83,15 +100,15 @@ Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`
 
 | Situation | Files, in order |
 |---|---|
-| **Page**: the request reaches a user interface, and it does not name the interface layer | [PAGE.md](PAGE.md), [CAPTURE-CHECK.md](CAPTURE-CHECK.md), [DELIVER.md](DELIVER.md); [RESULTS-FORMAT.md](RESULTS-FORMAT.md) to count against an inventory, to merge results files, or when the run writes |
-| **Interface**: the request names the interface layer, or no page is in scope | [INTERFACE.md](INTERFACE.md), [INTERFACE-CHECK.md](INTERFACE-CHECK.md), [RESULTS-FORMAT.md](RESULTS-FORMAT.md), [DELIVER.md](DELIVER.md) |
+| **Page**: "The entry" gives the page layer | [PAGE.md](PAGE.md), [CLIENT.md](CLIENT.md), [CAPTURE-CHECK.md](CAPTURE-CHECK.md), [DELIVER.md](DELIVER.md); [RESULTS-FORMAT.md](RESULTS-FORMAT.md) to count against an inventory, to merge results files, or when the run writes |
+| **Interface**: "The entry" gives the interface layer, or the request names it | [INTERFACE.md](INTERFACE.md), [INTERFACE-CHECK.md](INTERFACE-CHECK.md), [RESULTS-FORMAT.md](RESULTS-FORMAT.md), [DELIVER.md](DELIVER.md) |
 | **Page and backend**: a page run where the request, the project's instructions or the expectation source asks to compare the page's operations with a reference, or to check persisted effects at the interface layer | the page row, then [INTERFACE.md](INTERFACE.md) and [INTERFACE-CHECK.md](INTERFACE-CHECK.md) for those operations |
 | **Scenario plan**: `plan` mode; the request covers a whole feature; a requirement changed after the plan was written; or the user asks what is covered | [SCENARIOS.md](SCENARIOS.md), and the "Inventory" section of [RESULTS-FORMAT.md](RESULTS-FORMAT.md); then the layer row when the scenarios run |
 | **Formal plan**: a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
 | **Plan execution**: `run` with an existing plan, or a handoff brief names you as its executor | [PLAN.md](PLAN.md), [PLAN-FORMAT.md](PLAN-FORMAT.md), [PLAN-CHECK.md](PLAN-CHECK.md), then the layer row of the plan's entry |
 | **Repeat**: the user asks for a fresh verification of a feature with a delivered run, such as after a fix or a deployment, and `results status` prints a `rerun` command | [RERUN.md](RERUN.md) alone |
 | **Continuation**: any other request continues a delivered report, or a run that stopped before its delivery | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |
-| **Harness**: `harness` mode; or no harness recipe covers the environment or entry this run uses | [HARNESS.md](HARNESS.md); for a page surface, also the "Page driver" section of [PAGE.md](PAGE.md) |
+| **Harness**: `harness` mode; or no harness recipe covers the environment or entry this run uses | [HARNESS.md](HARNESS.md); for a page surface, also [CLIENT.md](CLIENT.md) and the "Page driver" section of [PAGE.md](PAGE.md) |
 | **Local build**: the target is a build of the current checkout | the [Local builds](#local-builds) section of this file |
 | **Output elsewhere**: the user names an output path outside `.stepwitness/` | the [Output outside the workspace](#output-outside-the-workspace) section of this file |
 

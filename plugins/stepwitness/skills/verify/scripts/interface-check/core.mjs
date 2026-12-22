@@ -15,14 +15,15 @@ const OUTCOMES = new Set(['ok', 'error', 'unavailable']);
 
 // ---------- adapters ----------
 
-/** Load an adapter config file: { name: { command: [exe, ...args], cwd?, timeoutMs? } }; cwd defaults to the file's directory. */
+/** Load an adapter config file: { name: { command: [exe, ...args], cwd?, timeoutMs?, target?, simulated? } }; cwd defaults to the file's directory. */
 export function loadAdapters(file) {
   const dir = path.dirname(path.resolve(file));
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   const out = {};
   for (const [name, a] of Object.entries(raw)) {
     if (!Array.isArray(a.command) || !a.command.length) throw new Error(`adapter ${name}: "command" must be a non-empty array`);
-    out[name] = { command: a.command, cwd: path.resolve(dir, a.cwd ?? '.'), timeoutMs: a.timeoutMs ?? 60000, ...(typeof a.target === 'string' && a.target && { target: a.target }) };
+    if (a.simulated !== undefined && !(Array.isArray(a.simulated) && a.simulated.every((x) => typeof x === 'string' && x.trim()))) throw new Error(`adapter ${name}: "simulated" lists what a stand-in replaces on the way of this entry; an empty list states that nothing is`);
+    out[name] = { command: a.command, cwd: path.resolve(dir, a.cwd ?? '.'), timeoutMs: a.timeoutMs ?? 60000, ...(typeof a.target === 'string' && a.target && { target: a.target }), ...(a.simulated && { simulated: a.simulated }) };
   }
   return out;
 }
@@ -695,7 +696,7 @@ export function openRun(options) {
     }
     const triggered = evidence.calls.some(reachedSystem);
     // The operations this scenario really called and got a business response from, as distinct from the items it declares in `covers`.
-    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation, ...(o.targets?.[c.adapter] && { target: o.targets[c.adapter] }) }])).values()];
+    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation, ...(o.targets?.[c.adapter] && { target: o.targets[c.adapter] }), ...(o.adapters?.[c.adapter]?.simulated && { simulated: o.adapters[c.adapter].simulated }) }])).values()];
     const verdict = thrown === 'skip'
       ? { status: 'skipped', reason: 'write scenario; writes are not allowed in this run' }
       : aggregate(checks, thrown);

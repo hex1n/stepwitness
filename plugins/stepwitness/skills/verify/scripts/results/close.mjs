@@ -319,6 +319,16 @@ function usedEntries(runs) {
   return [...byKey.values()];
 }
 
+/** What each entry that answered states about stand-ins: { entry: list | null }. A file of an earlier tool version, or a capture with no client, names no entry. */
+function standInsOf(runs) {
+  const by = new Map();
+  for (const { results } of runs) {
+    const answered = (results.scenarios ?? []).filter((s) => s.triggered && !s.coverageOnly);
+    for (const e of [...answered.flatMap((s) => (s.called ?? []).map((c) => ({ entry: c.adapter, simulated: c.simulated }))), ...(answered.length ? results.run?.entries ?? [] : [])]) by.set(e.entry, e.simulated ?? by.get(e.entry) ?? null);
+  }
+  return [...by].map(([entry, simulated]) => ({ entry, simulated }));
+}
+
 /** A cited path as a file path: without its anchor, and decoded where it is a valid link. */
 const plain = (c) => { const p = c.split('#')[0]; try { return decodeURI(p); } catch { return p; } };
 
@@ -505,8 +515,8 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
     if (controls.length && !listed.length && !refused.length && !silent.length) add('verified', 'page', `${controls.length} control(s): ${controls.length - cov.control.untested.length} operated by an action record with evidence, ${cov.control.untested.length} left alone with a reason`);
     const captured = runs.filter((r) => r.tool === 'capture-check' || r.results.run?.tool === 'capture-check');
     if (captured.length) {
-      const q = captured.reduce((n, r) => ({ reached: n.reached + (r.results.run?.requests?.target.reached ?? 0), gated: n.gated + (r.results.run?.requests?.target.gated ?? 0), reference: n.reference + (r.results.run?.requests?.reference.total ?? 0) }), { reached: 0, gated: 0, reference: 0 });
-      add(q.gated ? 'judgment' : 'verified', 'page', `requests of the target: ${q.reached} reached the backend, ${q.gated} stopped by the write gate (they show what the page sends, not what the backend does); ${q.reference} of a reference`);
+      const q = captured.reduce((n, r) => ({ reached: n.reached + (r.results.run?.requests?.target.reached ?? 0), gated: n.gated + (r.results.run?.requests?.target.gated ?? 0), injected: n.injected + (r.results.run?.requests?.target.injected ?? 0), reference: n.reference + (r.results.run?.requests?.reference.total ?? 0) }), { reached: 0, gated: 0, injected: 0, reference: 0 });
+      add(q.gated ? 'judgment' : 'verified', 'page', `requests of the target: ${q.reached} reached the backend, ${q.gated} stopped by the write gate (they show what the page sends, not what the backend does)${q.injected ? `, ${q.injected} failed on purpose by the session` : ''}; ${q.reference} of a reference`);
     } else if (judged.some((x) => x.layer === 'page')) add('judgment', 'page', 'the page layer has no capture-check results: the report says what its verdicts rest on');
     const e = run.exploration;
     if (!e) add('judgment', 'page', 'the run records no exploration: the report says why the page was not explored');
@@ -547,6 +557,11 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
     const unnamed = ranOn.filter((t) => !named.includes(t));
     if (unnamed.length) add('gap', 'targets', 'a results file ran on a target that run.json does not name; give the runner the environment of the target as --target', unnamed);
   }
+
+  // A pass through a stand-in is no pass of the real path: the report tells them apart by entry.
+  const standIns = standInsOf(runs), replaced = standIns.filter((e) => e.simulated?.length), silent = standIns.filter((e) => !e.simulated);
+  if (replaced.length) add('judgment', 'stand-ins', 'answered through a stand-in, so these passes do not show the real path; the report counts them apart', replaced.map((e) => `${e.entry}: ${e.simulated.join(', ')}`));
+  if (silent.length) add('judgment', 'stand-ins', 'the entry does not state whether a stand-in takes part, such as a login that the caller makes up; state "simulated" in its configuration', silent.map((e) => e.entry));
 
   // Each entry that answered a call has a recipe in the project's harness that a record backs.
   const used = usedEntries(runs);

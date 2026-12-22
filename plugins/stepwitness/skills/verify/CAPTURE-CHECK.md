@@ -14,12 +14,14 @@ capture adapter converts the project's network log into the capture format below
 ## Capture format (`request-capture/1`)
 
 JSONL. The first non-empty line of each file is the header
-`{"format": "request-capture/1"}` (other header keys are free); every other line is
-one request:
+`{"format": "request-capture/1"}`; every other line is one request. The header can
+name the `client` that recorded the file, its `target` and its `simulated`, the list
+of what a stand-in replaces. Without `--target`, the check takes a target that all
+headers share. Other header keys are free.
 
 | Field | Rule |
 |---|---|
-| `op` | Required string: the operation name. The inventory item for it is `op:<op>`. |
+| `op` | Required string: the operation name. The inventory items for it are those that name it in `call`, else `op:<op>`. |
 | `params` | Required object: the request parameters as sent. |
 | `ts` | Required string: when it was sent, ISO 8601. |
 | `ref` | Required `{ file, line?, entry? }`: where the raw evidence is, as a file and line or entry. `line` is a positive integer. |
@@ -27,6 +29,7 @@ one request:
 | `code`, `message` | For `error`: `code` (string or number) is required, `message` optional. |
 | `reason` | Optional text for `unavailable`. |
 | `blocked` | Optional `true`: the run's write gate stopped the request before it left. Such a record has no `outcome`. |
+| `injected` | Optional, with `blocked`: the session failed the request on purpose. It is counted apart from the gate. |
 | `label` | Optional page or step label. |
 | `reference` | Optional `true`: a reference page or entry sent the request, not the target. Such requests are counted apart and never judged, even when the target sends the same `op`. |
 
@@ -92,7 +95,7 @@ capture, except `reference` operations. It builds the record from the target's
 requests only: requests the capture marks `reference` are left out. A name that
 only such requests carry and no rule names gets no record. Each record has:
 
-- id `CAP/<op>` and `covers: ["op:<op>"]`.
+- id `CAP/<op>` and `covers: ["op:<op>"]`, or the items that name the operation in `call`.
 - `triggered` when at least one of its requests reached the system.
 - `layer` from `--layer` (default `page`).
 - `kind` from the rules, else `write` when any request was gated, else `read`.

@@ -80,9 +80,10 @@ the nearest directory above it.
 
 `status` writes nothing. It takes the newest verdict of each case on each target,
 over all runs of the feature. An operation counts as `passed` when a case that
-reached it passed and none failed, on a target whose dependencies are real. That
-is a shared target, or one with `"simulated": []`. A pass on another target is
-counted apart. A results file with no receipt, or with a verdict that its evidence
+reached it passed and none failed, through an entry whose dependencies are real. The
+entry says so itself: `simulated` of its adapter or its client. For an entry that
+does not state it, the target decides. That is a shared target, or one with
+`"simulated": []`. Any other pass is counted apart. A results file with no receipt, or with a verdict that its evidence
 does not support, is not counted, and `status` names it. It also names other
 workspaces below the project.
 
@@ -284,7 +285,7 @@ executor writes it at the first step and adds to it as facts change.
 | `scope.inventory` | The inventory, as a path relative to the run directory. Without one, `scope.noInventory` gives the reason. |
 | `scope.exclusions` | `[{ "what", "reason" }]`: what the run leaves out and why. `layer:page` or `layer:interface` names a whole layer. |
 | `targets` | Each environment and entry the run used, and whether it is shared. A local process that reaches a shared store is a shared target. The runner's `--target` is the `environment` of one of them. |
-| `targets[].simulated` | Each dependency of the target that a stand-in replaces, such as `["login service"]`. An empty list states that all are real. State it for each target that is not shared. |
+| `targets[].simulated` | Each dependency of the target that a stand-in replaces, such as `["login service"]`. An empty list states that all are real. State it for each target that is not shared. When two entries of one environment differ, state it on the entry: `simulated` of the adapter or the client goes before this field. |
 | `targets[].version` | The version that ran there, when it can be read. |
 | `exploration` | Only for a page run that explored: `{ "startedAt", "endedAt", "timeboxMinutes", "record", "endedEarly" }`. `record` is the path of the anomaly list, relative to the run directory. `endedEarly` is optional. It gives the reason when the exploration ended well before its timebox with controls left. |
 | `targets[].build` | Only when the target is a local build: `{ "changed", "loaded", "reached", "stores", "verifiesChange" }`. `changed`, `loaded` and `reached` are paths of evidence, relative to the run directory. They show that the workspace holds the change, that the running artifact holds it, and that a request of this run reached it. `stores` is `[{ "name", "shared" }]`: each store that the local process connects to. `verifiesChange: true` states that the run verifies the change. |

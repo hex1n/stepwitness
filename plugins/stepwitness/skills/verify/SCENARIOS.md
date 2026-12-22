@@ -47,7 +47,7 @@ does not name them.
 | View | Ask |
 |---|---|
 | `flow` | What does each actor do from the entry to the last effect? Include the step that uses the result in another place, such as another client or a job. Include the value that a later step takes from an earlier response. |
-| `input` | For each input: which classes are accepted, and which are rejected? Take each limit and format from the code. Include the empty value, the duplicate, the mixed batch, and the volume of real data. |
+| `input` | For each input: which classes are accepted, and which are rejected? Take each expected limit and format from the requirement. The code shows which edges to try; a limit that only the code holds is a question for the user. Include the empty value, the duplicate, the mixed batch, and the volume of real data. |
 | `rule` | Which rules, error codes and independent conditions decide the result? Which one wins when two apply? Choose data where "all of them" and "any of them" differ. |
 | `state` | Which states exist, and which steps change them? Include the way back, the change of an owner or a key, the fallback from one level to the next, a repeat of the same request, two requests at once, and a new record after a deletion. Read back each column that a write sets. |
 | `failure` | What happens when each dependency fails, times out, or returns nothing or only a part? What remains after an interruption, and what does a retry do? |

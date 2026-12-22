@@ -25,6 +25,8 @@ jobs:
         run: python3 ci/check_skill_wording.py
       - name: Plugin manifests
         run: python3 ci/check_manifests.py
+      - name: User-interface tools hold nothing of one project
+        run: python3 ci/check_ui_generic.py
       - name: Ignore-rule regression
         run: bash ci/check_ignore_rules.sh
       - name: Interface-check runner tests
@@ -42,3 +44,6 @@ jobs:
       - name: Capture-check tests
         if: ${{ !cancelled() }}
         run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
+      - name: User-interface session tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs

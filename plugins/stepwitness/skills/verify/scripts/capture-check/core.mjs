@@ -118,6 +118,12 @@ export function parseCapture(text, file = '<capture>') {
   return out;
 }
 
+/** The client that recorded each capture file, from its header: { entry, target, simulated }. A header without a client gives none. */
+function entriesOf(files) {
+  return files.map((f) => JSON.parse(fs.readFileSync(f, 'utf8').split(/\r?\n/).find((l) => l.trim()))).filter((h) => typeof h.client === 'string')
+    .map((h) => ({ entry: h.client, target: h.target ?? null, ...(Array.isArray(h.simulated) && { simulated: h.simulated }) }));
+}
+
 /** Load capture files; a directory contributes its *.jsonl files (not recursive), sorted by name. */
 export function loadCapture(paths) {
   const files = [];
@@ -239,7 +245,7 @@ function walkFields(node, pat, visit) {
  */
 export function analyzeOperation(name, requests, op, reference = !!op?.reference) {
   const reached = requests.filter(reachedOf);
-  const gated = requests.filter((r) => r.blocked);
+  const injected = requests.filter((r) => r.blocked && r.injected), gated = requests.filter((r) => r.blocked && !r.injected);
   const unanswered = requests.filter((r) => r.outcome === 'unavailable');
   const fields = op?.fields ?? [];
   const perRule = fields.map(() => ({ applied: 0, violations: 0, groups: new Map(), nonEmpty: 0, emptyOnly: 0, unreachedNonEmpty: 0, samples: [] }));
@@ -311,7 +317,7 @@ export function analyzeOperation(name, requests, op, reference = !!op?.reference
 
   const ts = requests.map((r) => Date.parse(r.ts)).filter(Number.isFinite);
   return {
-    name, op, reference, requests: requests.length, reached: reached.length, gated: gated.length, unanswered: unanswered.length,
+    name, op, reference, requests: requests.length, reached: reached.length, gated: gated.length, ...(injected.length && { injected: injected.length }), unanswered: unanswered.length,
     labels: [...new Set(requests.map((r) => r.label).filter(Boolean))].sort(),
     spanMs: ts.length ? Math.max(...ts) - Math.min(...ts) : 0,
     rules: fields.map((rule, i) => {
@@ -400,10 +406,13 @@ function evidenceNames(ids) {
 }
 export const scenarioId = (name) => `CAP/${name}`;
 export const opItem = (name) => `op:${name}`;
+/** The inventory items of an operation: those that name it as their `call`, else the item `op:<op>`. */
+const itemsOf = (name, inventory) => { const by = (inventory?.items ?? []).filter((i) => i.kind === 'operation' && [].concat(i.call ?? []).includes(name)).map((i) => i.id); return by.length ? by : [opItem(name)]; };
 
 /** Remarks for the results record: counts and the findings that need a human. */
 function remarksOf(a) {
   const out = [`requests ${a.requests}: reached the system ${a.reached}, stopped by the gate ${a.gated}, no usable response ${a.unanswered}`];
+  if (a.injected) out.push(`${a.injected} request(s) failed on purpose by the session: they did not leave, and are not counted as stopped by the gate`);
   if (a.gated) out.push(`${a.gated} request(s) stopped by the gate: shape checked, not counted as reaching the system`);
   for (const e of a.errors) out.push(`error response ${e.code}${e.message ? ` "${e.message}"` : ''} x${e.count}: whether the input was valid needs judgment`);
   const by = (s) => a.rules.filter((r) => r.coverage.state === s).map((r) => r.field);
@@ -472,9 +481,9 @@ export function nameWarnings(names) {
 }
 
 /** Build the scenario-results/1 object from analyses; the reference side is listed apart and never judged. */
-export function toResults(analyses, { startedAt, target = null, inventory, layer = 'page', capture = [], rules = null, sides = [] }) {
+export function toResults(analyses, { startedAt, target = null, inventory, layer = 'page', capture = [], rules = null, sides = [], entries = [] }) {
   // Requests by what became of them: a gated request shows what the page sends and never reached the backend.
-  const tally = (list) => ({ total: list.reduce((n, a) => n + a.requests, 0), reached: list.reduce((n, a) => n + a.reached, 0), gated: list.reduce((n, a) => n + a.gated, 0), unanswered: list.reduce((n, a) => n + a.unanswered, 0) });
+  const tally = (list) => ({ total: list.reduce((n, a) => n + a.requests, 0), reached: list.reduce((n, a) => n + a.reached, 0), gated: list.reduce((n, a) => n + a.gated, 0), ...(list.some((a) => a.injected) && { injected: list.reduce((n, a) => n + (a.injected ?? 0), 0) }), unanswered: list.reduce((n, a) => n + a.unanswered, 0) });
   const judged = analyses.filter(isJudged);
   const files = evidenceNames(judged.map((a) => scenarioId(a.name)));
   const scenarios = judged.map((a) => {
@@ -484,18 +493,18 @@ export function toResults(analyses, { startedAt, target = null, inventory, layer
       id, title: a.op?.title ?? a.name, layer, kind: a.op?.kind ?? (a.gated ? 'write' : 'read'), status: v.status,
       ...(v.reason && { reason: v.reason }),
       expectationSources: [...new Set(v.checks.map((c) => c.source).filter(Boolean))],
-      covers: [opItem(a.name)], triggered: a.reached > 0, durationMs: a.spanMs, evidence: `evidence/${files.get(id)}.json`,
+      covers: itemsOf(a.name, inventory), triggered: a.reached > 0, durationMs: a.spanMs, evidence: `evidence/${files.get(id)}.json`,
       flags: [...(a.errors.length ? ['error-responses'] : []), ...(v.checks.some((c) => c.flags?.includes('no-constraint')) ? ['no-constraint'] : [])], remarks: remarksOf(a), checks: v.checks,
     };
   });
-  const declared = judged.map((a) => opItem(a.name)).sort();
+  const declared = [...new Set(judged.flatMap((a) => itemsOf(a.name, inventory)))].sort();
   const names = nameCheck(analyses);
   return {
     format: FORMAT,
     run: {
       startedAt, finishedAt: new Date().toISOString(), target, selection: 'operations in the rules or the capture, except reference operations and reference requests',
       allowWrites: false, declaredCovers: declared, tool: 'capture-check', capture, rules,
-      reference: analyses.filter((a) => !isJudged(a)).map((a) => a.name), sides,
+      reference: analyses.filter((a) => !isJudged(a)).map((a) => a.name), sides, ...(entries.length && { entries }),
       unmatched: { rulesOnly: names.rulesOnly, captureOnly: names.captureOnly, pairs: names.pairs },
       requests: { target: tally(judged), reference: tally(analyses.filter((a) => !isJudged(a))) },
       ...(inventory && { inventoryItems: inventory.items.length }),
@@ -513,7 +522,7 @@ const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '--
 /** Inventory operation items no reached target request maps to; the reference side does not count. */
 export function neverCalled(analyses, inventory) {
   if (!inventory) return [];
-  const reached = new Set(analyses.filter((a) => isJudged(a) && a.reached).map((a) => opItem(a.name)));
+  const reached = new Set(analyses.filter((a) => isJudged(a) && a.reached).flatMap((a) => itemsOf(a.name, inventory)));
   return inventory.items.filter((i) => i.kind === 'operation' && !reached.has(i.id));
 }
 
@@ -607,11 +616,12 @@ export function runCheck({ capture, rules, inventory, out, target, layer = 'page
   if (!out) throw new Error('--out is required');
   assertNotSealed(out);
   const startedAt = new Date().toISOString();
-  const cap = loadCapture(capture);
+  const cap = loadCapture(capture), entries = entriesOf(cap.files);
+  target ??= entries.length === cap.files.length && new Set(entries.map((e) => e.target)).size === 1 ? entries[0].target ?? undefined : undefined;
   const ruleSet = loadRules(rules);
   const inv = inventory ? loadInventory(inventory) : undefined;
   const analyses = analyze(cap.requests, ruleSet);
-  const results = toResults(analyses, { startedAt, target: target ?? null, inventory: inv, layer, capture: cap.files, rules, sides: sideCounts(cap.requests, ruleSet) });
+  const results = toResults(analyses, { startedAt, target: target ?? null, inventory: inv, layer, capture: cap.files, rules, sides: sideCounts(cap.requests, ruleSet), entries });
   fs.mkdirSync(path.join(out, 'evidence'), { recursive: true });
   for (const [i, a] of analyses.filter(isJudged).entries()) {
     const s = results.scenarios[i];
