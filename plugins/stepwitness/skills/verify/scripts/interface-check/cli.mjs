@@ -160,7 +160,8 @@ export async function runCases(o) {
   return run.finish(o.inventory);
 }
 
-async function runTable(opts) {
+/** Run a case table from options named as on the command line (cases, adapters, out, inventory, grep, target, run-id, boundary, ...; log). Returns the exit code. */
+export async function runTable(opts) {
   for (const k of ['cases', 'adapters', 'out']) if (!opts[k]) throw new Error(`--${k} is required`);
   // Everything static is read and checked before the first adapter call and before any file is written.
   const adapters = loadAdapters(opts.adapters);
@@ -179,7 +180,7 @@ async function runTable(opts) {
     if (!boundary) throw new Error(`--boundary ${opts.boundary}: the run directory holds no effects.json`);
     targets = Object.fromEntries(Object.entries(adapters).filter(([, a]) => a.target).map(([name, a]) => [name, a.target]));
   } else if (opts.guards) throw new Error('--guards goes with --boundary');
-  const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target,
+  const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target, log: opts.log,
     allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'], boundary, targets,
     ...(opts['run-id'] !== undefined && { runId: opts['run-id'], inputs }) });
   return exitCode;

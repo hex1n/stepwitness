@@ -52,6 +52,7 @@ writes.
 ## Scope and cases
 
 - Write the inventory: one item per operation in scope, with a stable ID. Give
+  its `basis`: the source of the scope and the total that the source gives. Give
   each item its `call`, the operation name that the adapter receives. An operation
   then counts as tested only when a case called it.
 - The case table is what the run executes. Each case names the operation, its

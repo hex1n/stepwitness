@@ -1,0 +1,195 @@
+// Where the acceptance of each feature stands, worked out from the inventories and the evidence that the runs left.
+// It writes nothing. A version command of the harness is the only thing it calls.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadAdapters } from '../interface-check/core.mjs';
+import { runSync } from './child.mjs';
+import { attemptsOf, loadResults, loadRun, OUT_DIR, posix, walk } from './close.mjs';
+import { deliveredBy, sha256File } from './receipt.mjs';
+import { basisCounts, loadInventory, reaches } from './results.mjs';
+
+export const VERSIONS_FILE = path.join('harness', 'versions.json');
+const CLI = posix(path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs'));
+const NOT_SEARCHED = new Set(['node_modules', '.git', 'target', 'dist', 'build', 'out', '.idea']);
+const dirsIn = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : []);
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+
+/** The project's `.stepwitness`: `given`, or the one in `cwd` or the nearest directory above it. Null when there is none. */
+export function findWorkspace(given, cwd = process.cwd()) {
+  if (given !== undefined) {
+    const at = path.basename(path.resolve(given)) === '.stepwitness' ? path.resolve(given) : path.resolve(given, '.stepwitness');
+    if (!fs.existsSync(at)) throw new Error(`${at} does not exist`);
+    return at;
+  }
+  for (let d = path.resolve(cwd); ; d = path.dirname(d)) {
+    const at = path.basename(d) === '.stepwitness' ? d : path.join(d, '.stepwitness');
+    if (fs.existsSync(at)) return at;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+/** Other `.stepwitness` directories below `root`, at most `depth` directories down. */
+function otherWorkspaces(root, own, depth = 5) {
+  const found = [];
+  const visit = (d, left) => {
+    let names;
+    try { names = dirsIn(d); } catch { return; }
+    for (const n of names) {
+      const at = path.join(d, n);
+      if (n === '.stepwitness') { if (at !== own) found.push(at); } else if (left && !NOT_SEARCHED.has(n)) visit(at, left - 1);
+    }
+  };
+  visit(root, depth);
+  return found;
+}
+
+/** The runs of a feature, oldest first: { dir, name, run, results, delivered, completeness }. */
+export function runsOf(workspace, feature) {
+  const base = path.join(workspace, 'runs', feature);
+  return dirsIn(base).map((name) => {
+    const dir = path.join(base, name), out = path.join(dir, OUT_DIR), { run } = loadRun(dir);
+    const summary = readJson(path.join(out, 'summary.json'));
+    return { dir, name, run, results: loadResults(dir, walk(dir, (f) => f === out), run?.id), delivered: deliveredBy(dir), completeness: summary?.mode === 'final' ? summary.completeness : null };
+  });
+}
+
+/** The version each environment runs now, from the harness's version commands: { env: { version } | { unknown: reason } }. A command prints the version as its first line. */
+export function currentVersions(workspace, environments) {
+  const file = path.join(workspace, VERSIONS_FILE);
+  if (!fs.existsSync(file)) return {};
+  const commands = loadAdapters(file), out = {};
+  for (const env of environments.filter((e) => Object.hasOwn(commands, e))) {
+    const { command: [exe, ...args], cwd, timeoutMs } = commands[env];
+    const r = runSync(exe, args, { cwd, timeout: Math.min(timeoutMs, 20000), windowsHide: true });
+    const version = (r.stdout ?? '').trim().split(/\r?\n/)[0];
+    out[env] = r.status === 0 && version ? { version } : { unknown: r.error?.message ?? `the command ended with exit code ${r.status}${version ? '' : ' and printed no version'}` };
+  }
+  return out;
+}
+
+/** What stands behind a verdict on a target: `real`, `stand-in` (a dependency is replaced) or `unstated` (a target of its own that does not say). */
+function classOf(run, environment) {
+  const mine = (run?.targets ?? []).filter((t) => t.environment === environment);
+  if (mine.some((t) => t.simulated?.length)) return 'stand-in';
+  return mine.length && mine.every((t) => t.shared || t.simulated) ? 'real' : 'unstated';
+}
+
+const caseIds = (file) => { const t = readJson(file); return Array.isArray(t?.cases) ? new Set(t.cases.map((c) => c?.id)) : null; };
+const inputOf = (r, role) => { const i = (r.results.receipt?.inputs ?? []).find((x) => x.role === role); return i && { file: path.resolve(path.dirname(r.file), i.path), sha256: i.sha256 }; };
+
+/**
+ * The newest record of each case on each environment, over all runs of a feature. A results file counts only when its
+ * verdicts follow from its evidence; an input that changed after the run is no fault of the record. An attempt that did
+ * not reach the system replaces no earlier verdict. A case that its table no longer holds is left out.
+ */
+function newestRecords(runs) {
+  const newest = new Map(), refused = [];
+  for (const r of runs) {
+    const usable = [];
+    for (const x of r.results) {
+      const faults = x.problems.filter((p) => !/^input-(changed|missing)$/.test(p.code));
+      if (faults.length) refused.push({ run: r.name, file: x.rel, why: faults[0].code === 'no-receipt' ? 'no receipt' : faults[0].code }); else usable.push(x);
+    }
+    const all = usable.flatMap((x) => {
+      const table = inputOf(x, 'cases'), held = table && caseIds(table.file);
+      return (x.results.scenarios ?? []).filter((s) => !s.coverageOnly && s.status !== 'skipped' && (!held || held.has(s.id)))
+        .map((s) => ({ ...s, file: x.rel, startedAt: x.results.run?.startedAt ?? '', environment: s.called?.find((c) => c.target)?.target ?? x.results.run?.target ?? null }));
+    });
+    for (const env of new Set(all.map((s) => s.environment))) {
+      for (const s of attemptsOf(all.filter((x) => x.environment === env)).records) {
+        const key = JSON.stringify([env, s.id]), targets = (r.run?.targets ?? []).filter((t) => t.environment === env);
+        if (!s.triggered && newest.has(key)) continue;
+        newest.set(key, { ...s, run: r.name, class: classOf(r.run, env), simulated: targets.flatMap((t) => t.simulated ?? []), version: targets.find((t) => t.version)?.version ?? null });
+      }
+    }
+  }
+  return { records: [...newest.values()], refused };
+}
+
+const verdictOf = (list) => (list.some((s) => s.status === 'failed') ? 'failed' : list.some((s) => s.status === 'passed') ? 'passed' : 'open');
+/** An item's state: by its records with real dependencies when there are any, else by the others. */
+function stateOf(item, records) {
+  const mine = records.filter((s) => reaches(s, item));
+  for (const c of ['real', 'stand-in', 'unstated']) {
+    const list = mine.filter((s) => s.class === c), v = list.length ? verdictOf(list) : null;
+    if (v) return { id: item.id, name: item.name, state: v === 'passed' && c !== 'real' ? c : v, cases: list };
+  }
+  return { id: item.id, name: item.name, state: 'untested', cases: [] };
+}
+
+/** The state of one feature. */
+export function featureStatus(workspace, feature) {
+  const file = path.join(workspace, 'scenarios', feature, 'inventory.json');
+  let inventory = null, inventoryProblem = null;
+  if (fs.existsSync(file)) { try { inventory = loadInventory(file); } catch (e) { inventoryProblem = e.message; } }
+  const runs = runsOf(workspace, feature), { records, refused } = newestRecords(runs);
+  const items = (inventory?.items ?? []).map((i) => stateOf(i, records));
+  const bases = basisCounts(inventory), based = new Set(bases.flatMap((b) => b.listed));
+  const groups = bases.map((b) => ({ ...b, items: items.filter((i) => b.listed.includes(i.id)) }));
+  const rest = items.filter((i) => !based.has(i.id));
+  if (rest.length) groups.push({ id: null, source: null, total: null, listed: rest.map((i) => i.id), missing: 0, items: rest });
+  const tables = new Set(runs.flatMap((r) => r.results.flatMap((x) => inputOf(x, 'cases')?.file ?? []))), judged = new Set(records.map((s) => s.id));
+  const neverRun = [...tables].flatMap((t) => [...(caseIds(t) ?? [])]).filter((id) => !judged.has(id));
+  return { feature, neverRun, inventory: inventory && file, inventoryProblem, groups, records, refused, runs, last: runs.at(-1) ?? null };
+}
+
+const some = (list, n = 12) => `${list.slice(0, n).join(', ')}${list.length > n ? ` and ${list.length - n} more` : ''}`;
+
+function featureLines(f, now, workspace) {
+  const lines = [`## ${f.feature}`], open = [];
+  if (f.inventoryProblem) open.push(`the inventory cannot be read: ${f.inventoryProblem}`);
+  else if (!f.inventory) open.push(`no inventory (scenarios/${f.feature}/inventory.json): how much there is to verify is not on record, so nothing shows that the feature is covered`);
+  for (const g of f.groups) {
+    const of = (s) => g.items.filter((i) => i.state === s), n = (s) => of(s).length, all = g.total ?? g.items.length;
+    lines.push(`${g.id ? `${g.id} (${g.source})` : 'Items with no basis'}: ${all} in total${g.id && g.total === null ? ' by the inventory; the source\'s own total is not on record' : ''}${g.id ? '' : ' by the inventory alone; nothing states which source gives this scope'}`);
+    lines.push(`  passed ${n('passed')}, passed only with stand-ins ${n('stand-in')}, passed only on a target that does not say what is real ${n('unstated')}, failed ${n('failed')}, not verified ${n('open')}, not tested ${n('untested') + g.missing}${g.missing ? ` (${g.missing} of them not even listed)` : ''}`);
+    if (g.total !== null && g.items.length > g.total) open.push(`${g.id}: the inventory lists ${g.items.length} items, more than the ${g.total} its source counts`);
+    if (g.missing) open.push(`${g.id}: ${g.missing} of ${g.total} not listed; get the full list from the source or from the user`);
+    if (n('untested')) open.push(`not tested: ${some(of('untested').map((i) => i.id))}`);
+    if (n('failed')) open.push(`failed: ${some(of('failed').map((i) => `${i.id} (${some(i.cases.filter((c) => c.status === 'failed').map((c) => `${c.id} on ${c.environment}`), 4)})`))}`);
+    if (n('open')) open.push(`not verified: ${some(of('open').map((i) => i.id))}`);
+    if (n('stand-in')) open.push(`passed only with stand-ins for ${some([...new Set(of('stand-in').flatMap((i) => i.cases.flatMap((c) => c.simulated)))])}: ${some(of('stand-in').map((i) => i.id))}`);
+    if (n('unstated')) open.push(`passed only on ${some([...new Set(of('unstated').flatMap((i) => i.cases.map((c) => c.environment)))])}, where run.json does not say which dependencies were stand-ins: ${some(of('unstated').map((i) => i.id))}`);
+  }
+  // A failure that a verdict on another target outweighs, and a saved case that no run has judged, still show.
+  const shown = new Set(f.groups.flatMap((g) => g.items.filter((i) => i.state === 'failed').flatMap((i) => i.cases)));
+  const hidden = f.records.filter((s) => s.status === 'failed' && !shown.has(s));
+  if (hidden.length) open.push(`also failed: ${some(hidden.map((s) => `${s.id} on ${s.environment}`))}`);
+  if (f.neverRun.length) open.push(`saved cases that no run has judged: ${some(f.neverRun)}`);
+  // A verdict holds for the version it was given on.
+  for (const env of [...new Set(f.records.filter((s) => s.class === 'real').map((s) => s.environment))]) {
+    const seen = [...new Set(f.records.filter((s) => s.environment === env).map((s) => s.version))], cur = now[env];
+    const known = seen.filter(Boolean);
+    if (cur?.version && known.some((v) => v !== cur.version)) open.push(`${env} now runs ${cur.version}; verdicts rest on ${known.filter((v) => v !== cur.version).join(', ')}: run again`);
+    else if (cur?.version && !seen.includes(null)) lines.push(`Version of ${env}: ${cur.version}, the one the verdicts rest on`);
+    if (!cur?.version || seen.includes(null)) lines.push(`Version of ${env}: ${seen.includes(null) ? 'a run did not record it' : `verdicts rest on ${known.join(', ')}`}${cur?.version ? `; it now runs ${cur.version}` : cur ? `; now unknown: ${cur.unknown}` : ''}. A newer deployment cannot be ruled out here.`);
+  }
+  if (f.refused.length) open.push(`not counted, because the verdicts do not follow from kept evidence: ${some(f.refused.map((r) => `${r.run}/${r.file} (${r.why})`), 6)}`);
+  if (f.last) {
+    lines.push(`Last run: ${f.last.name}, ${f.last.delivered ? `delivered${f.last.completeness ? `, ${f.last.completeness}` : ''}` : 'not delivered'}`);
+    if (!f.last.delivered) open.push(`run ${f.last.name} stopped before its delivery: go on in its directory`);
+  } else open.push('no run is on record');
+  const inputs = new Map(f.runs.flatMap((r) => r.results.flatMap((x) => { const c = inputOf(x, 'cases'); return c ? [[c.file, c]] : []; })));
+  for (const c of inputs.values()) if (fs.existsSync(c.file) && sha256File(c.file) !== c.sha256) open.push(`${posix(path.relative(workspace, c.file))} changed after the last run that used it`);
+  lines.push(open.length ? 'Open:' : 'Open: nothing', ...open.map((o) => `- ${o}`));
+  const undelivered = f.last && !f.last.delivered;
+  if (undelivered) lines.push(`Go on: node "${CLI}" close --run "${posix(f.last.dir)}" --preview`);
+  if ([...inputs.keys()].some((x) => fs.existsSync(x)) && f.runs.some((r) => r.delivered === 'final')) lines.push(`Run again: node "${CLI}" rerun --workspace "${posix(workspace)}" --feature ${f.feature} --text "<the request, as the user put it>"`);
+  return lines;
+}
+
+/** Print the state of a workspace. options: { workspace?, feature?, cwd?, log }. Returns { exitCode, features }. */
+export function printStatus({ workspace: given, feature, cwd = process.cwd(), log = console.log } = {}) {
+  const workspace = findWorkspace(given, cwd), root = workspace ? path.dirname(workspace) : path.resolve(cwd);
+  const others = otherWorkspaces(root, workspace);
+  if (!workspace) log(`No .stepwitness in ${posix(root)} or above it: no verification is on record there. Start with the inventory and its basis.`);
+  const names = !workspace ? [] : feature ? [feature] : [...new Set([...dirsIn(path.join(workspace, 'scenarios')), ...dirsIn(path.join(workspace, 'runs'))])].sort();
+  if (workspace && feature && !['scenarios', 'runs'].some((d) => fs.existsSync(path.join(workspace, d, feature)))) throw new Error(`${posix(workspace)} holds no feature ${feature}`);
+  const features = names.map((n) => featureStatus(workspace, n));
+  const now = workspace ? currentVersions(workspace, [...new Set(features.flatMap((f) => f.records.map((s) => s.environment)).filter(Boolean))]) : {};
+  if (workspace) log(`# ${posix(workspace)}${names.length ? '' : ': no feature is on record. Start with the inventory and its basis.'}`);
+  for (const f of features) for (const l of featureLines(f, now, workspace)) log(l);
+  if (others.length) { log('## Other workspaces, not counted above'); for (const o of others) log(`- ${posix(path.relative(root, o))}`); }
+  return { exitCode: 0, features };
+}

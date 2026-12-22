@@ -37,7 +37,8 @@ query from its entry to the data layer to answer one question: does it write?
 - Take the in-scope pages from the deployed client. Use its routes, menus and
   bundled operations. A document's completion status never narrows the scope. A
   document that said "done" once made a run skip 7 of 11 tabs.
-- Write the inventory. It holds the operations of the deployed client and the
+- Write the inventory with its `basis`, the source of the scope. It holds the
+  operations of the deployed client and the
   controls that the pages actually show.
   - Take the controls from the accessibility snapshot. Walk it through the page's
     states. These are each tab, the actions that appear when a row is selected,

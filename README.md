@@ -19,6 +19,7 @@ StepWitness 是 Claude Code 和 Codex 的端到端业务验收插件。交付前
 | 只验这个 HTTP 或 RPC 接口 | 接口层 | 直接调用指定接口，按约定检查输入和返回值。涉及持久化就回读同一条记录，涉及异步处理就观察约定的最终状态。 |
 | 这组接口的 v2 应与 v1 行为相同，对照一遍 | 接口层 | 以 v1 为参照，两边用同样的输入调用，逐个操作对照返回和落库；约定里 v2 独有的字段按约定文档单独判定。计划就是操作覆盖表加例外。 |
 | 按上周的验收报告续跑 | 按原报告的层 | 从报告还原范围、预期和未完成的项，先证明修复已加载再判定，只用本次的新证据把失败改判为通过，旧证据和原判定保留。 |
+| 我修好部署了，重新跑一下 / 现在测全了吗 | 按已有的用例 | 先用 `results status` 看这个功能的现状：来源要求多少项、真实通过多少、只在替身上通过多少、多少没测；要重跑时用 `results rerun` 跑已保存的用例，和上次逐条对比 |
 | 本地验一下这次改动 / 快速回归 | 按入口 | 核对服务实际加载的代码包含当前改动，验证主流程和变更最容易影响的一处边界，报告说明选择依据和仍未执行的场景。 |
 
 在共用的测试环境里写数据时，每个会改变状态的操作都按四个性质判断：只动本轮自建的数据、落点确属测试环境、数量来自场景声明的需要、用后能删除并回查。项目在自己的说明里声明采用这条规则后，四条都有依据的操作直接做，报告列出实际用量；其余的合并成一次授权请求。没有声明时，范围里有写入才列出读写范围问你一次，纯只读的运行不问。共用环境上的自建数据默认用后删除并回查；要保留失败现场，会放进那一次授权请求里问你。项目声明的受保护对象任何情况下都不碰。
@@ -65,6 +66,7 @@ codex plugin add stepwitness@stepwitness
 本版在验收产物里多出几样东西，旧的工作区照常可用：
 
 - 工具写的结果文件带凭证（`evidence-receipt/1`），交付前用 `results close` 核对运行目录，`--final` 之后目录封存，工具不再往里写。
+- `results status` 从所有运行的证据推导每个功能的现状，不写文件；`results rerun` 按上次已交付的运行重跑只读用例，写用例不发送。清单里的 `basis`（来源和总数）、运行文件里目标的 `simulated`（替身）与 `version`（版本）都是可选的，旧文件不用改。
 - 带写入的运行多出 `effects.json`、`scope/` 与 `ledger.jsonl`：写调用在发送前按获批范围核对并登记，只读运行没有这些文件。
 - 计划用 `plan-check pin` 固定版本与检查记录（`plan-receipt/1`）；页面控件只按驱动写的动作记录（`control-actions/1`）计数。
 
@@ -93,6 +95,7 @@ node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mj
 node --test plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
 node --test plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs
 node --test plugins/stepwitness/skills/verify/scripts/results/results.test.mjs
+node --test plugins/stepwitness/skills/verify/scripts/results/status.test.mjs
 ```
 
 `bash ci/run-all.sh` 会连同其他自检一起跑这四套测试。各工具库文件（`core.mjs`、`results.mjs`）导出的函数以代码为准，技能正文不再逐个列出。

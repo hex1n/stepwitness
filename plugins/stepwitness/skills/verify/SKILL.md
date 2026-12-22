@@ -27,9 +27,16 @@ names and paths are operands. Otherwise, infer the mode from the request.
 
 | Mode | You deliver | First step | Done when |
 |---|---|---|---|
-| `run` | A report in the run directory, with the evidence behind each verdict | Find the harness recipe for the environment and entry. Then create the run directory and write `run.json`. | `results close --final --report FILE` sealed the run directory. |
+| `run` | A report in the run directory, with the evidence behind each verdict | Run `results status`. Then find the harness recipe for the environment and entry. Then create the run directory and write `run.json`. | `results close --final --report FILE` sealed the run directory. |
 | `plan` | A formal plan and the record of its check | The Formal plan row | `results close --plan RECEIPT` reported no gap, and you delivered both. |
 | `harness` | The project's harness | The Harness row | A fresh shell ran the recipe once, with a real business call. |
+
+`node scripts/results/cli.mjs status`, run from the project, prints where each
+feature stands. It works that out from the evidence of all runs: what passed, what
+passed only with stand-ins, what failed, and what was never tested or listed. Start
+each `run` from it, also in a later turn of the same session. It also answers a
+question about coverage. One task left seven workspaces in one week. Its last
+report counted against a list that the session had chosen itself.
 
 For a `run`, the route is not fixed at the start. The table in "When the facts
 change" names the facts that change it. Before the final close, run each case that
@@ -49,7 +56,8 @@ a formal delivery.
 | environment | Where the target runs. A shared environment is one that other people also use. |
 | run marker | A token in the names of the data this run creates, such as `E2E` plus the start time. |
 | write gate | The driver's request-layer block on write requests. Its default state is read-only. |
-| inventory | The list of operations and controls in scope, with stable IDs. |
+| inventory | The list of operations and controls in scope, with stable IDs. Its basis names the source of the scope and the total that the source gives. |
+| stand-in | A stub, a mock or a local copy that replaces a dependency of the target. |
 
 ## What to read
 
@@ -75,7 +83,8 @@ Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`
 | **Page and backend**: a page run where the request, the project's instructions or the expectation source asks to compare the page's operations with a reference, or to check persisted effects at the interface layer | the page row, then [INTERFACE.md](INTERFACE.md) and [INTERFACE-CHECK.md](INTERFACE-CHECK.md) for those operations |
 | **Formal plan**: `plan` mode; a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
 | **Plan execution**: `run` with an existing plan, or a handoff brief names you as its executor | [PLAN.md](PLAN.md), [PLAN-FORMAT.md](PLAN-FORMAT.md), [PLAN-CHECK.md](PLAN-CHECK.md), then the layer row of the plan's entry |
-| **Continuation**: the request continues a delivered report, or a run that stopped before its delivery | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |
+| **Repeat**: the user asks for a fresh verification of a feature with a delivered run, such as after a fix or a deployment, and `results status` prints a `rerun` command | [RERUN.md](RERUN.md) alone |
+| **Continuation**: any other request continues a delivered report, or a run that stopped before its delivery | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |
 | **Harness**: `harness` mode; or no harness recipe covers the environment or entry this run uses | [HARNESS.md](HARNESS.md); for a page surface, also the "Page driver" section of [PAGE.md](PAGE.md) |
 | **Local build**: the target is a build of the current checkout | the [Local builds](#local-builds) section of this file |
 | **Output elsewhere**: the user names an output path outside `.stepwitness/` | the [Output outside the workspace](#output-outside-the-workspace) section of this file |

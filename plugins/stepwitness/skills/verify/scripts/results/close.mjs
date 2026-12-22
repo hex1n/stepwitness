@@ -1,6 +1,5 @@
 // Close a run: reconcile what the request asked for with what the tools left in the run directory, and write the
 // delivery summary and the facts a report quotes. Preview, final and check share one reconciliation.
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,21 +7,22 @@ import { recheckCapture } from '../capture-check/core.mjs';
 import { recheckResults } from '../interface-check/recheck.mjs';
 import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { writeFacts } from './boundary.mjs';
-import { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
+import { runSync } from './child.mjs';
+import { FORMAT, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
 import { checkReceipt, checkRunId, deliveredBy, sha256File, toolIdentity } from './receipt.mjs';
 import { changeLine, compareExpectations, expectationsOfRun } from './expectation.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
 export const RUN_FILE = 'run.json';
-const OUT_DIR = 'delivery';
+export const OUT_DIR = 'delivery';
 const LAYERS = ['page', 'interface'];
 const MODES = ['run', 'plan', 'harness'];
 const INTENTS = ['repeat', 'remaining', 'fix'];
-const posix = (p) => p.split(path.sep).join('/');
+export const posix = (p) => p.split(path.sep).join('/');
 const isText = (x) => typeof x === 'string' && x.trim() !== '';
 /** Whether `child` is `parent` or lies under it. A path on another drive is outside. */
-const inside = (parent, child) => { const rel = path.relative(parent, child); return !rel.startsWith('..') && !path.isAbsolute(rel); };
+export const inside = (parent, child) => { const rel = path.relative(parent, child); return !rel.startsWith('..') && !path.isAbsolute(rel); };
 
 // ---------- the run file ----------
 
@@ -53,6 +53,8 @@ export function runProblems(run) {
   if (!Array.isArray(run.targets) || !run.targets.length) bad.push('targets lists each environment and entry the run used');
   for (const t of Array.isArray(run.targets) ? run.targets : []) {
     if (!isText(t?.environment) || !isText(t?.entry) || typeof t.shared !== 'boolean') bad.push('each target needs environment, entry and shared (true or false)');
+    if (t?.simulated !== undefined && (!Array.isArray(t.simulated) || t.simulated.some((x) => !isText(x)))) bad.push('targets[].simulated lists each dependency that a stand-in replaces; an empty list states that none is');
+    if (t?.version !== undefined && !isText(t.version)) bad.push('targets[].version is the version that ran, as text');
     if (t?.build === undefined) continue;
     const b = t.build;
     if (!Array.isArray(b?.stores) || b.stores.some((s) => !isText(s?.name) || typeof s.shared !== 'boolean')) bad.push('build.stores lists each store the local process connects to, as name and shared (true or false)');
@@ -82,7 +84,7 @@ export function runProblems(run) {
   return bad;
 }
 
-function loadRun(dir) {
+export function loadRun(dir) {
   const file = path.join(dir, RUN_FILE);
   if (!fs.existsSync(file)) return { run: null, problems: [`${RUN_FILE} is missing: the request, its layers and the targets are not on record`] };
   let run;
@@ -93,7 +95,7 @@ function loadRun(dir) {
 
 // ---------- evidence the run left ----------
 
-function walk(dir, skip, out = []) {
+export function walk(dir, skip, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const f = path.join(dir, e.name);
     if (skip(f)) continue;
@@ -103,7 +105,7 @@ function walk(dir, skip, out = []) {
 }
 
 /** Results files of the run: every `*results.json` in the shared format that is not a merge, each judged again where it can be. */
-function loadResults(dir, files, runId) {
+export function loadResults(dir, files, runId) {
   return files.filter((f) => /results\.json$/i.test(path.basename(f))).flatMap((file) => {
     let results;
     try { results = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
@@ -205,7 +207,7 @@ function workspaceOf(dir) {
 
 const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
 // In the C locale, because placeOf and ignoreState read what Git says.
-const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+const git = (cwd, ...args) => runSync('git', ['-C', cwd, ...args], { env: { ...process.env, LC_ALL: 'C' } });
 /** What a failed Git command said: its first line, or why it did not start. */
 const gitSaid = (r) => (r.error ? r.error.message : (r.stderr ?? '').trim().split(/\r?\n/)[0]) || `exit code ${r.status}`;
 
@@ -242,11 +244,11 @@ function ignoreState(workspace, place) {
   if (!lines?.includes('*')) return { ok: false, detail: '.stepwitness/.gitignore is missing or does not hold the line *' };
   if (!place) return { ok: true, detail: '.stepwitness/.gitignore holds *; the workspace is not in a Git work tree' };
   if (place.failed) return { ok: false, detail: `Git failed, so neither the place of the workspace nor what Git would add is checked: ${place.failed}` };
-  const add = git(path.dirname(workspace), 'add', '--dry-run', '-A', '--', '.stepwitness');
-  const would = (add.stdout ?? '').split('\n').filter((l) => l.trim());
-  if (would.length) return { ok: false, detail: `git add --dry-run -A -- .stepwitness would add ${would.length} path(s)` };
-  // Git exits 1 when an ignore file of the project names the workspace itself: nothing would be added.
-  if (add.status !== 0 && !/ignored by one of your \.gitignore files/.test(add.stderr ?? '')) return { ok: false, detail: `Git failed, so what it would add from the workspace is not checked: ${gitSaid(add)}` };
+  // `git add --dry-run` gives the same answer and needs to write the index lock, which a sandbox refuses.
+  const add = git(path.dirname(workspace), '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--', '.stepwitness');
+  if (add.status !== 0) return { ok: false, detail: `Git failed, so what it would add from the workspace is not checked: ${gitSaid(add)}` };
+  const would = add.stdout.split('\0').filter(Boolean);
+  if (would.length) return { ok: false, detail: `git add -A -- .stepwitness would add ${would.length} path(s)` };
   return { ok: true, detail: '.stepwitness/.gitignore holds *, and Git would add nothing from the workspace' };
 }
 
@@ -359,7 +361,7 @@ function harnessClaims(file, workspace) {
  * system, or the first attempt when none did. A later attempt is a diagnosis: it is listed and never replaces a verdict.
  * The same ID twice in one file is no retry; it is reported.
  */
-function attemptsOf(all) {
+export function attemptsOf(all) {
   const byId = new Map(), repeated = new Set();
   for (const s of [...all].sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
     const list = byId.get(s.id) ?? [];
@@ -724,6 +726,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
   const unfinished = [
     ...STATUSES.filter((s) => s !== 'passed' && s !== 'failed').flatMap((st) => judged.filter((s) => s.status === st).map((s) => `${s.id}: ${st}${s.reason ? ` -- ${s.reason}` : ''}`)),
     ...['operation', 'control'].flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached${k === 'control' && control.skipped.has(id) ? ` -- ${control.skipped.get(id)}` : ''}`)),
+    ...basisCounts(inventory).filter((b) => b.missing).map((b) => `${b.id}: ${b.missing} of ${b.total} not listed in the inventory -- the source is ${b.source}`),
     ...(run?.scope.exclusions ?? []).map((x) => `${x.what}: left out -- ${x.reason}`),
     ...(run?.plan?.notRun ?? []).map((x) => `${x.id}: not run -- ${x.reason}`),
     ...writes.unfinished,

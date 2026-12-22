@@ -619,10 +619,13 @@ test('close: only Git saying that there is no repository skips the Git checks; a
   assert.deepEqual([b.exitCode, b.summary.completeness, topics(b), items(b, 'workspace', 'gap').length], [1, 'unverifiable', ['workspace'], 1]);
   assert.match(items(b, 'workspace', 'gap')[0].detail, /Git failed.*not a git repository/);
   if (!init(tmp())) return;
-  // A project whose own ignore file names the workspace: `git add` exits 1 and says so, and nothing would be added.
+  // A project whose own ignore file names the workspace: nothing would be added.
   const byParent = await of((root) => { init(root); fs.writeFileSync(path.join(root, '.gitignore'), '.stepwitness/\n'); });
   assert.deepEqual(topics(close(byParent)), []);
-  // The repository is found, and the dry run fails on a damaged index.
+  // A file of the workspace that is tracked and changed would be added, whatever the ignore files say; a held index lock is no obstacle to the check.
+  const tracked = await of((root) => { init(root); fs.writeFileSync(path.join(root, '.stepwitness', 'kept.txt'), 'a'); spawnSync('git', ['-C', root, 'add', '-f', '.stepwitness/kept.txt']); fs.writeFileSync(path.join(root, '.git', 'index.lock'), ''); });
+  assert.match(items(close(tracked), 'workspace', 'gap')[0].detail, /would add 1 path\(s\)/);
+  // The repository is found, and the check fails on a damaged index.
   const damaged = await of((root) => { init(root); fs.writeFileSync(path.join(root, '.git', 'index'), 'not an index'); });
   const d = close(damaged);
   assert.deepEqual([d.exitCode, topics(d)], [1, ['workspace']]);

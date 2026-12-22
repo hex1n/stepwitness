@@ -114,6 +114,9 @@ Output, exactly one of:
   project's rules require masked.
 - stdout carries only that one JSON value; any other output from the adapter or a
   process it starts goes to stderr.
+- The request goes in and the output comes back through pipes. A sandbox can refuse
+  a process with pipes. The runner then uses files in a temporary directory, and
+  removes them after the call.
 - stderr passes through to the terminal and is never stored. The core stores no
   environment variables; pass targets and credentials to adapters through the
   environment or files the adapter reads.

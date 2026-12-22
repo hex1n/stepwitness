@@ -37,18 +37,41 @@ export function hiddenTotals(scenarios) {
   return [...t.values()].sort((x, y) => x.rule.localeCompare(y.rule) || x.path.localeCompare(y.path));
 }
 
-/** Load and validate an inventory file: { items: [{ id, kind: operation|control, name, triggers? }] }. */
+/**
+ * Load and validate an inventory file: { items: [{ id, kind: operation|control, name, triggers?, basis? }], basis?: [{ id, source, total? }] }.
+ * `basis` names what the scope was taken from and how many items that source counts; an item names its basis by ID.
+ */
 export function loadInventory(file) {
   const inv = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const seen = new Set();
+  const seen = new Set(), bases = new Set();
+  if (inv.basis !== undefined && !Array.isArray(inv.basis)) throw new Error('inventory: basis is a list of { id, source, total? }');
+  for (const b of inv.basis ?? []) {
+    if (typeof b?.id !== 'string' || !b.id || typeof b.source !== 'string' || !b.source.trim()) throw new Error(`inventory basis ${JSON.stringify(b)}: needs id and source`);
+    if (b.total !== undefined && !(Number.isInteger(b.total) && b.total > 0)) throw new Error(`inventory basis ${b.id}: total is the number of items the source counts`);
+    if (bases.has(b.id)) throw new Error(`inventory: duplicate basis ${b.id}`);
+    bases.add(b.id);
+  }
   for (const it of inv.items ?? []) {
     if (!it.id || !it.name || !['operation', 'control'].includes(it.kind)) throw new Error(`inventory item ${JSON.stringify(it)}: needs id, name and kind operation|control`);
     if (seen.has(it.id)) throw new Error(`inventory: duplicate id ${it.id}`);
     if ('call' in it && ![].concat(it.call).every((c) => typeof c === 'string' && c)) throw new Error(`inventory item ${it.id}: call is an operation name or a list of them`);
+    if (it.basis !== undefined && !bases.has(it.basis)) throw new Error(`inventory item ${it.id}: basis ${JSON.stringify(it.basis)} is not in the inventory's basis list`);
     seen.add(it.id);
   }
   return inv;
 }
+
+/** Each basis of an inventory with what it counts: [{ id, source, total | null, listed: [item IDs], missing }]; `missing` is how many the source counts and the inventory does not list. */
+export function basisCounts(inventory) {
+  return (inventory?.basis ?? []).map((b) => {
+    const listed = inventory.items.filter((i) => i.basis === b.id).map((i) => i.id);
+    return { id: b.id, source: b.source, total: b.total ?? null, listed, missing: Math.max(0, (b.total ?? 0) - listed.length) };
+  });
+}
+
+const callsOf = (item) => [].concat(item.call ?? []);
+/** Whether a record tests an inventory item: it reached the system, covers the item and, where the item names its call, made that call. */
+export const reaches = (s, item) => s.triggered && s.covers.includes(item.id) && (!callsOf(item).length || !s.called || s.called.some((c) => callsOf(item).includes(c.operation)));
 
 /**
  * tested/total per item kind, overall and per layer. An item is tested once a scenario that covers it
@@ -61,10 +84,8 @@ export function coverage(scenarios, inventory, declared = []) {
     ? inventory.items
     : [...new Set([...declared, ...scenarios.flatMap((s) => s.covers)])].sort().map((id) => ({ id, kind: 'operation', name: id }));
   const known = new Set(items.map((i) => i.id));
-  const names = (i) => [].concat(i.call ?? []);
-  const reaches = (s, i) => s.triggered && s.covers.includes(i.id) && (!names(i).length || !s.called || s.called.some((c) => names(i).includes(c.operation)));
   // Operations counted as tested on a declaration alone: a record that lists its calls covers them, and the inventory names no call to match.
-  const byDeclaration = items.filter((i) => i.kind === 'operation' && !names(i).length && scenarios.some((s) => s.called && reaches(s, i))).map((i) => i.id);
+  const byDeclaration = items.filter((i) => i.kind === 'operation' && !callsOf(i).length && scenarios.some((s) => s.called && reaches(s, i))).map((i) => i.id);
   const tally = (list) => {
     const out = {};
     for (const kind of ['operation', 'control']) {

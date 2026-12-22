@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
+import { refused, stdioFiles } from '../results/child.mjs';
 import { assertNotSealed, buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 // The results format, counts and coverage are shared by every layer; re-exported for existing importers.
@@ -35,31 +36,39 @@ export function callAdapter(adapter, request) {
   if (typeof adapter.fn === 'function') return callInProcess(adapter, request);
   return new Promise((resolve) => {
     const started = Date.now();
-    let settled = false, stdout = '', timedOut = false, timer;
+    let settled = false, stdout = '', timedOut = false, timer, files = null;
     const done = (r) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      files?.remove();
       resolve({ stdout, ...r, durationMs: Date.now() - started });
     };
     const tooling = (reason, extra = {}) => done({ usable: false, category: 'tooling', reason, ...extra });
+    const start = (stdio) => spawn(adapter.command[0], adapter.command.slice(1), { cwd: adapter.cwd, stdio, windowsHide: true });
     let child;
     try {
-      child = spawn(adapter.command[0], adapter.command.slice(1), { cwd: adapter.cwd, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      try { child = start(['pipe', 'pipe', 'inherit']); } catch (e) {
+        // Nothing started, so the request was not sent and starting again sends it once.
+        if (!refused(e)) throw e;
+        files = stdioFiles(JSON.stringify(request));
+        child = start([files.stdio[0], files.stdio[1], 'inherit']);
+      }
     } catch (e) {
       return tooling(`adapter did not start: ${e.message}`);
     }
     timer = setTimeout(() => { timedOut = true; child.kill(); }, adapter.timeoutMs ?? 60000);
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (d) => { stdout += d; });
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (d) => { stdout += d; });
     child.on('error', (e) => tooling(`adapter did not start: ${e.message}`));
     child.on('close', (code, signal) => {
+      if (files && !settled) stdout = files.read('stdout');
       if (timedOut) return tooling(`adapter timed out after ${adapter.timeoutMs ?? 60000} ms`, { exitCode: code });
       if (code !== 0) return tooling(`adapter exited with ${code ?? signal}`, { exitCode: code });
       done(decodeOutput(stdout));
     });
-    child.stdin.on('error', () => {}); // an adapter may exit without reading its input
-    child.stdin.end(JSON.stringify(request));
+    child.stdin?.on('error', () => {}); // an adapter may exit without reading its input
+    child.stdin?.end(JSON.stringify(request));
   });
 }
 
