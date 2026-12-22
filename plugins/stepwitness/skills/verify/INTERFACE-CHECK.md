@@ -170,6 +170,10 @@ The three numbered places belong to the project. The rest stays. `data` is the
 reply's body as it is. Add a projection only when a comparison needs one. If a
 client prints request headers or a session, cut them before you set `raw`.
 
+For the message callback of a WeChat account, use the adapter that is ready:
+`scripts/interface-check/adapters/wechat-callback.mjs`. The "WeChat" section of
+CLIENT.md says what to check.
+
 Keep the adapter and its config file under `adapters/` in the project's harness
 directory. Write its recipe into the harness by environment, entry and capability.
 After a real call has gone through the adapter, mark the recipe verified, with the

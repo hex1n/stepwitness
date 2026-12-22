@@ -10,7 +10,9 @@ for step in "python3 ci/check_links.py" "python3 ci/check_skill_routing.py" "pyt
             "node --test plugins/stepwitness/skills/verify/scripts/results/results.test.mjs" \
             "node --test plugins/stepwitness/skills/verify/scripts/results/status.test.mjs" \
             "node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs" \
-            "node --test plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs"; do
+            "node --test plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs" \
+            "node --test plugins/stepwitness/skills/verify/scripts/ui/wechat.test.mjs" \
+            "node --test plugins/stepwitness/skills/verify/scripts/interface-check/adapters/wechat-callback.test.mjs"; do
   echo "== $step"
   $step || status=1
 done

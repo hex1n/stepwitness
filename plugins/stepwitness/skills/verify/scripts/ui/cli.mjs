@@ -107,11 +107,16 @@ async function main() {
       const r = await ask(opts, { actions: prepared(JSON.parse(text)) });
       console.log(report(r, opts));
       process.exitCode = r.error || r.results.some((x) => !x.ok) ? 1 : 0;
-    } else if (cmd === 'close') { await ask(opts, { close: true, reason: opts.reason }); console.log('closed'); }
+    } else if (cmd === 'close') {
+      await ask(opts, { close: true, reason: opts.reason });
+      const alive = path.join(outOf(opts), 'open.json');
+      for (const until = Date.now() + 60_000; fs.existsSync(alive);) { if (Date.now() > until) throw new Error('the session was told to close and has not ended after a minute; see its output'); await sleep(IDLE); }
+      console.log('closed');
+    }
     else if (cmd === 'doctor') {
       if (!opts.driver) need(opts, 'clients', 'client');
       const client = opts.driver ? { driver: opts.driver, dir: process.cwd() } : loadClient(opts.clients, opts.client), driver = await loadDriver(client);
-      const { url, cookies, initScript, ...tools } = client.options ?? {}, about = driver.describe(), r = await examine(driver, { options: { ...tools, dir: client.dir } });
+      const { url, cookies, initScript, ...tools } = client.options ?? {}, about = driver.describe({ ...client.options, dir: client.dir }), r = await examine(driver, { options: { ...tools, dir: client.dir } });
       for (const c of r.checks) console.log(`${c.ok ? 'ok' : 'FAILED'} ${c.name}${c.detail ? `: ${c.detail}` : ''}`);
       for (const u of about.uncovered ?? []) console.log(`cannot stop ${u.id}: ${u.what}`);
       if (!r.ok) console.log(`needs: ${about.needs.join('; ')}`);

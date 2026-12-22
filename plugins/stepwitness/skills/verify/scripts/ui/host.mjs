@@ -3,10 +3,10 @@
 // file of the project) only opens the client, operates it, and asks `onRequest` before each request leaves.
 //
 // Driver contract (default export):
-//   describe() -> { name, needs: [text], uncovered: [{ id, what }] }     uncovered: requests of the client that the driver cannot stop
+//   describe(options) -> { name, needs: [text], uncovered: [{ id, what }] }     uncovered: requests of the client that the driver cannot stop
 //   open(options, onRequest, hooks) -> session                          onRequest({ method, url, headers, body, kind }) -> decision
 //   session: snapshot({ within, depth }) -> text, act(action), screenshot(file), where() -> text, secrets() -> [text], close()
-//   fixture (for `doctor`): { files(base), options(base), read, writes: { channel: [action] }, show }
+//   fixture (for `doctor`): { files(base), options(base, tools), clean(options)?, read, writes: { channel: [action] }, show }
 // A decision is { send: true, done(result) }, { send: false, reason } or { send: false, answer: { status, body } | 'offline' }.
 // After a sent request ends, the driver calls done({ status, body } | { error }) once.
 import fs from 'node:fs';
@@ -154,7 +154,8 @@ const HOST_ACTIONS = ['snapshot', 'screenshot', 'fail', 'restore', 'wait'];
  * snapshots/, shots/ and session.json.
  */
 export async function openSession({ client, driver, out, runDir, allowWrites = false, guards = {}, guardsFile, minutes = 30, scenario }) {
-  const about = driver.describe();
+  const about = driver.describe({ ...client.options, dir: client.dir });
+  const simulated = [...new Set([...client.simulated, ...(about.simulated ?? [])])]; // what the driver itself replaces counts too
   const loose = (about.uncovered ?? []).filter((u) => !isText(client.uncovered?.[u.id]));
   if (client.shared && loose.length) throw new Error(`driver ${about.name} cannot stop these requests of the client:\n${loose.map((u) => `  ${u.id}: ${u.what}`).join('\n')}\nOn a shared target, trace them first and give the basis of each as uncovered.<id> of client "${client.name}"`);
   const boundary = runDir ? openBoundary(runDir, { guards, guardsFile }) : null;
@@ -165,7 +166,7 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
   const file = (n) => path.join(out, n), lines = (n) => (fs.existsSync(file(n)) ? fs.readFileSync(file(n), 'utf8').split('\n').filter(Boolean).length : 0);
   const count = { requests: lines('requests.jsonl'), capture: lines('capture.jsonl'), snapshots: fs.readdirSync(file('snapshots')).length };
   const add = (n, value) => fs.appendFileSync(file(n), `${JSON.stringify(value)}\n`);
-  if (!count.capture) { add('capture.jsonl', { format: 'request-capture/1', client: client.name, target: client.target, simulated: client.simulated }); count.capture = 1; }
+  if (!count.capture) { add('capture.jsonl', { format: 'request-capture/1', client: client.name, target: client.target, simulated }); count.capture = 1; }
   if (!lines('actions.jsonl')) add('actions.jsonl', { format: 'control-actions/1' });
 
   const scrub = createScrubber(client.redact), startedAt = new Date(), end = startedAt.getTime() + minutes * 60_000;
@@ -234,6 +235,8 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
     } };
   }
   const hooks = {
+    /** A value that no record may hold, such as a login code that the client has just received. */
+    secret: (value) => scrub.learn(value),
     note: (kind, text) => notes.push(`${kind}: ${scrub.text(text).slice(0, 300)}`),
     /** A request that the server's answer started, such as a redirect. It is part of the operation that was let through; an unlisted one is reported. */
     followed: (request) => { const [op] = operationsOf(request, { rule: client.operation, origins }); if (!verdictOnly(op)) notes.push(`redirect: ${scrub.text(op)} is not listed as a read; trace where the operation redirects`); },
@@ -243,7 +246,7 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
   const session = await driver.open({ ...client.options, dir: client.dir }, async (r) => { try { return await onRequest(r); } catch (e) { notes.push(`gate: ${scrub.text(e.message)}`); return { send: false, reason: `the gate failed: ${e.message}` }; } }, hooks);
   const learn = async () => { for (const s of await session.secrets?.() ?? []) scrub.learn(s); };
   await learn();
-  const record = (extra = {}) => fs.writeFileSync(file('session.json'), `${JSON.stringify({ client: client.name, driver: about.name, target: client.target, shared: client.shared, simulated: client.simulated, uncovered: (about.uncovered ?? []).map((u) => ({ ...u, basis: client.uncovered?.[u.id] ?? null })), allowWrites, ...(session.facts && { facts: session.facts }), startedAt: startedAt.toISOString(), timeboxMinutes: minutes, ...extra }, null, 1)}\n`);
+  const record = (extra = {}) => fs.writeFileSync(file('session.json'), `${JSON.stringify({ client: client.name, driver: about.name, target: client.target, shared: client.shared, simulated, uncovered: (about.uncovered ?? []).map((u) => ({ ...u, basis: client.uncovered?.[u.id] ?? null })), allowWrites, ...(session.facts && { facts: session.facts }), startedAt: startedAt.toISOString(), timeboxMinutes: minutes, ...extra }, null, 1)}\n`);
   record();
 
   /** Wait until no request is under way for a moment; a page that polls does not hold the session longer than `max`. */

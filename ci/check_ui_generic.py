@@ -32,7 +32,7 @@ def problems(rel, text):
 
 def main():
     files = [os.path.relpath(os.path.join(d, f), ROOT).replace(os.sep, "/")
-             for d, _, names in os.walk(os.path.join(ROOT, UI)) for f in names if f.endswith(".mjs")]
+             for d, _, names in os.walk(os.path.join(ROOT, UI)) for f in names if f.endswith((".mjs", ".js"))]
     errors = [p for rel in sorted(files) for p in problems(rel, open(os.path.join(ROOT, rel), encoding="utf-8").read())]
     for e in errors:
         print(f"::error::{e}" if "GITHUB_ACTIONS" in os.environ else e)

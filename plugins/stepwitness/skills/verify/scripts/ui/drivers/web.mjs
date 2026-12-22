@@ -1,19 +1,14 @@
 // The driver for web pages: Playwright with a Chromium browser. It knows browsers and nothing about a project.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
+import { findPackage } from '../packages.mjs';
 
 const NEEDS = ['the npm package playwright or playwright-core, in the project or installed globally', 'Chrome, Edge or the Chromium of Playwright'];
 
-/** Playwright from the path the project gives, the project, the current folder, NODE_PATH, beside node, or npm's global folder. */
 function findPlaywright(options) {
-  const places = [options.playwright && path.resolve(options.dir ?? '.', options.playwright), options.dir, process.cwd(), ...(process.env.NODE_PATH ?? '').split(path.delimiter),
-    path.join(path.dirname(process.execPath), 'node_modules'), path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules')].filter(Boolean);
-  const from = (dir) => { for (const n of ['playwright', 'playwright-core', '@playwright/test']) try { return createRequire(path.join(dir, 'x.js'))(n); } catch { /* the next place */ } return null; };
-  for (const p of places) { const found = from(p); if (found) return found; }
-  try { const found = from(execFileSync('npm', ['root', '-g'], { encoding: 'utf8', shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); if (found) return found; } catch { /* no npm */ }
-  throw new Error(`the web driver needs ${NEEDS[0]}`);
+  const found = findPackage(['playwright', 'playwright-core', '@playwright/test'], { given: options.playwright, dir: options.dir });
+  if (!found) throw new Error(`the web driver needs ${NEEDS[0]}`);
+  return found;
 }
 
 async function launch(chromium, options, args) {
@@ -70,6 +65,7 @@ export default {
       context.setDefaultNavigationTimeout(options.navigationTimeoutMs ?? 30_000);
       if (options.cookies) await context.addCookies(cookiesOf(fs.readFileSync(path.resolve(options.dir ?? '.', options.cookies.file), 'utf8'), options.cookies.url));
       if (options.initScript) await context.addInitScript({ path: path.resolve(options.dir ?? '.', options.initScript) });
+      if (options.inject) { await context.exposeFunction(options.inject.name, options.inject.call); await context.addInitScript({ content: options.inject.script }); } // for a driver that builds on this one
       await context.addInitScript((names) => { for (const n of names) delete globalThis[n]; }, REMOVED);
       await context.route(() => true, async (route) => {
         const r = route.request();

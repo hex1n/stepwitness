@@ -47,3 +47,9 @@ jobs:
       - name: User-interface session tests
         if: ${{ !cancelled() }}
         run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs
+      - name: WeChat driver tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/ui/wechat.test.mjs
+      - name: Message callback adapter tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/interface-check/adapters/wechat-callback.test.mjs

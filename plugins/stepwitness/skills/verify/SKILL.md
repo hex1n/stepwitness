@@ -68,9 +68,10 @@ the feature, so decide it before you match the rows of "What to read".
 | The request is about | Entry | Layer |
 |---|---|---|
 | A page, a console, or a web page inside an app or an official account | The page in a browser. A page that calls functions of the app around it needs them replaced: state that as a stand-in. | page |
-| A mini program, a desktop client or a mobile app itself | That client, through a driver of the project. If there is none, say that the client is not verified, and offer the interface that it calls. | page |
+| A mini program | The program itself, through the session of CLIENT.md. | page |
+| A desktop client or a mobile app itself | That client, through a driver of the project. If there is none, say that the client is not verified, and offer the interface that it calls. | page |
 | The back end of such a client, or a repository that holds only the back end | The gateway that the client calls, with a login that the system issued | interface |
-| An operation that has no user-facing entry, such as a job or a message callback | The operation itself, with the input that its real caller sends | interface |
+| An operation that has no user-facing entry, such as a job or a message callback | The operation itself, with the input that its real caller sends. For the message callback of a WeChat account, read "A message callback" in [CLIENT.md](CLIENT.md). | interface |
 
 A direct call of a service behind the gateway, or a login that the caller makes
 up, skips what the gateway and the login service do. Use it when the real entry is
