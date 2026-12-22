@@ -4,7 +4,10 @@ A formal plan guards a write that needs care before it runs. Write one in two
 cases:
 
 - The run's authorization request approved an operation.
-- The user asked for a plan or a handoff.
+- The user asked for a formal plan or a handoff.
+
+What must be tested is in the scenario plan of the feature. This plan points at it
+and does not repeat it.
 
 On one page, a plan went through an independent check. The check corrected six
 wrong expected results before anything ran.

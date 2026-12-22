@@ -6,7 +6,7 @@ description: >
   for scenario planning, running or continuing a plan/report, or writing the
   project's verification harness: how to launch, check, drive, and observe the
   running system.
-  中文：验收、从页面验一下、接口对照、验一下改动、本地验证、去测试环境把流程走一遍、只验这个接口、快速回归、端到端测试、出验收计划、按报告续跑、本地怎么跑起来、验证环境说明。
+  中文：验收、从页面验一下、接口对照、验一下改动、本地验证、去测试环境把流程走一遍、只验这个接口、快速回归、端到端测试、重新跑一下端到端、业务回归、场景测全了没有、出验收计划、按报告续跑、本地怎么跑起来、验证环境说明。
 ---
 
 # Verify
@@ -18,7 +18,7 @@ Arguments: `[plan | run | harness] [feature, plan, or report]`.
 An explicit leading, unquoted `plan`, `run` or `harness` selects that mode. Quoted
 names and paths are operands. Otherwise, infer the mode from the request.
 
-- `plan`: write a formal plan and deliver it without executing it.
+- `plan`: write the scenario plan of a feature and deliver it without executing it.
 - `harness`: write or refresh the project's harness and prove it once.
 - `run`: verify the requested outcome, execute an existing plan, or continue a
   prior report.
@@ -28,7 +28,7 @@ names and paths are operands. Otherwise, infer the mode from the request.
 | Mode | You deliver | First step | Done when |
 |---|---|---|---|
 | `run` | A report in the run directory, with the evidence behind each verdict | Run `results status`. Then find the harness recipe for the environment and entry. Then create the run directory and write `run.json`. | `results close --final --report FILE` sealed the run directory. |
-| `plan` | A formal plan and the record of its check | The Formal plan row | `results close --plan RECEIPT` reported no gap, and you delivered both. |
+| `plan` | The scenario plan of the feature | The Scenario plan row | `results plan` left nothing open, or you delivered each open item with the plan. If you also wrote a formal plan, `results close --plan RECEIPT` reported no gap. |
 | `harness` | The project's harness | The Harness row | A fresh shell ran the recipe once, with a real business call. |
 
 `node scripts/results/cli.mjs status`, run from the project, prints where each
@@ -56,15 +56,20 @@ a formal delivery.
 | environment | Where the target runs. A shared environment is one that other people also use. |
 | run marker | A token in the names of the data this run creates, such as `E2E` plus the start time. |
 | write gate | The driver's request-layer block on write requests. Its default state is read-only. |
-| inventory | The list of operations and controls in scope, with stable IDs. Its basis names the source of the scope and the total that the source gives. |
+| inventory | The list of operations, controls and scenarios in scope, with stable IDs. Its basis names the source of the scope and the total that the source gives. |
+| scenario plan | The scenarios of the inventory: each condition that must hold for the feature, with its expected result. |
 | stand-in | A stub, a mock or a local copy that replaces a dependency of the target. |
 
 ## What to read
 
 A page or interface run is direct. One executor works from the first step to the
-report. A direct run has no plan file, no pre-run review and no handoff. On one
+report. A direct run has no formal plan, no pre-run review and no handoff. On one
 page, a run with a plan, a review and a handoff took 104 minutes. It found 2
 problems. A direct run took 38 minutes and found 9.
+
+A run that covers a whole feature starts from the feature's scenario plan (the
+Scenario plan row). That plan is a list of what must hold. It needs no review and
+no handoff, and it does not replace the exploration of a page.
 
 One exception applies. If an authorization request of this run approved a write
 operation, write a formal plan for that operation alone. Write the plan before the
@@ -81,7 +86,8 @@ Script paths start at this skill's directory, as in `scripts/plan-check/cli.mjs`
 | **Page**: the request reaches a user interface, and it does not name the interface layer | [PAGE.md](PAGE.md), [CAPTURE-CHECK.md](CAPTURE-CHECK.md), [DELIVER.md](DELIVER.md); [RESULTS-FORMAT.md](RESULTS-FORMAT.md) to count against an inventory, to merge results files, or when the run writes |
 | **Interface**: the request names the interface layer, or no page is in scope | [INTERFACE.md](INTERFACE.md), [INTERFACE-CHECK.md](INTERFACE-CHECK.md), [RESULTS-FORMAT.md](RESULTS-FORMAT.md), [DELIVER.md](DELIVER.md) |
 | **Page and backend**: a page run where the request, the project's instructions or the expectation source asks to compare the page's operations with a reference, or to check persisted effects at the interface layer | the page row, then [INTERFACE.md](INTERFACE.md) and [INTERFACE-CHECK.md](INTERFACE-CHECK.md) for those operations |
-| **Formal plan**: `plan` mode; a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
+| **Scenario plan**: `plan` mode; the request covers a whole feature; a requirement changed after the plan was written; or the user asks what is covered | [SCENARIOS.md](SCENARIOS.md), and the "Inventory" section of [RESULTS-FORMAT.md](RESULTS-FORMAT.md); then the layer row when the scenarios run |
+| **Formal plan**: a write operation that the run's authorization request approved (plan that operation alone); or the user asks for a formal plan or a handoff | [PLAN.md](PLAN.md), [PLAN-CHECK.md](PLAN-CHECK.md); [PLAN-FORMAT.md](PLAN-FORMAT.md) when the plan holds a scenario tree; [RESULTS-FORMAT.md](RESULTS-FORMAT.md) for the inventory and the close |
 | **Plan execution**: `run` with an existing plan, or a handoff brief names you as its executor | [PLAN.md](PLAN.md), [PLAN-FORMAT.md](PLAN-FORMAT.md), [PLAN-CHECK.md](PLAN-CHECK.md), then the layer row of the plan's entry |
 | **Repeat**: the user asks for a fresh verification of a feature with a delivered run, such as after a fix or a deployment, and `results status` prints a `rerun` command | [RERUN.md](RERUN.md) alone |
 | **Continuation**: any other request continues a delivered report, or a run that stopped before its delivery | [CONTINUE.md](CONTINUE.md), then the plan execution row when the report cites a plan, otherwise the layer row of the prior run |

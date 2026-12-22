@@ -95,5 +95,10 @@ A check outside the close, such as an offline recheck that passed, does not repl
 that status. One reply gave only such a check: 94 of 94 passed. Its run was
 `unverifiable`, and the user did not learn it.
 
+With a scenario plan, the second sentence gives its count: how many scenarios there
+are, how many passed, and which were not tested. A count of cases does not replace
+it. One reply said that all 34 checks passed. It did not say that 6 of 17
+operations and most scenarios had not run.
+
 Then link the report. State every nonzero status count, each finding, each difference
 that was normalized or excluded, each blocker, and the data left.

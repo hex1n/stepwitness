@@ -7,8 +7,9 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { runTable } from '../interface-check/cli.mjs';
 import { closeRun } from './close.mjs';
+import { writePlan } from './plan.mjs';
 import { rerun } from './rerun.mjs';
-import { loadInventory } from './results.mjs';
+import { loadInventory, reachedResults } from './results.mjs';
 import { printStatus } from './status.mjs';
 
 const put = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); return file; };
@@ -25,6 +26,11 @@ const op = (id, call, over = {}) => ({ id, kind: 'operation', name: id, call, ..
 /** A saved case: the operation answers 1. */
 const one = (id, operation, covers, over = {}) => ({ id, title: id, kind: 'read', target: { adapter: 'app', operation, input: {} }, expect: { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: 1 } }, covers: [covers], ...over });
 
+const scene = (id, view, clauses) => ({ id, kind: 'scenario', name: `condition ${id}`, view, expect: 'a is 1', ...(clauses && { clauses }) });
+/** An inventory with a scenario plan: the statements `ids`, the operation OP-A and `scenes`; a view with no scenario has a reason, unless a caller replaces them. */
+const plan = (scenes, ids = ['R1']) => ({ basis: [{ id: 'R', source: 'doc', numbered: false, clauses: ids.map((id) => ({ id, text: `statement ${id}` })) }], items: [op('OP-A', 'a', { basis: 'R' }), ...scenes],
+  notApplicable: Object.fromEntries(['flow', 'input', 'rule', 'state', 'failure', 'impact'].filter((v) => !scenes.some((s) => s.view === v)).map((v) => [v, 'nothing here'])) });
+
 /** A project whose feature `feat` has an inventory, a case table and an adapter. */
 function project({ inventory, cases, answers }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'status-')), ws = path.join(root, '.stepwitness');
@@ -39,9 +45,9 @@ function project({ inventory, cases, answers }) {
 }
 const TEST = { environment: 'test', entry: 'http', shared: true };
 /** Run the project's table once in runs/feat/{name} and, unless told otherwise, deliver it. */
-async function run(p, name, { target = TEST, grep, deliver = true } = {}) {
+async function run(p, name, { target = TEST, grep, deliver = true, exclusions } = {}) {
   const dir = path.join(p.ws, 'runs', 'feat', name), id = `feat/${name}`;
-  put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify it', mode: 'run' }, scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json' }, targets: [target] });
+  put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify it', mode: 'run' }, scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json', exclusions }, targets: [target] });
   await runTable({ cases: p.cases, adapters: p.adapters, inventory: p.inventory, out: path.join(dir, 'interface'), 'run-id': id, target: target.environment, grep, log: quiet });
   if (deliver) closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
   return dir;
@@ -85,6 +91,7 @@ test('status: a target of its own that does not say what is real is told apart; 
   const s = status(p);
   assert.deepEqual(s.states, { 'OP-A': 'unstated' });
   assert.match(s.text, /Items with no basis: 1 in total by the inventory alone/);
+  assert.match(s.text, /^- no source is on record for this scope: the list was chosen by whoever wrote it/m);
   await run(p, '20261202-0900', { target: { environment: 'local', entry: 'http', shared: false, simulated: [] } });
   assert.deepEqual(status(p).states, { 'OP-A': 'passed' });
 });
@@ -110,6 +117,78 @@ test('status: a later run of some cases does not hide an earlier failure of anot
   s = status(p);
   assert.deepEqual(s.states, { 'OP-A': 'untested' });
   assert.match(s.text, /not counted, .*20261202-0900\/interface\/results\.json \(no receipt\)/);
+});
+
+test('status: a run that passed all of its own short list is not done; the missing source and what the run left out stay open', async () => {
+  const p = project({ answers: { a: 1 }, cases: [one('A', 'a', 'OP-A')], inventory: { items: [op('OP-A', 'a')] } });
+  await run(p, '20261201-0900', { exclusions: [{ what: 'writes', reason: 'not authorized' }] });
+  const { text, states } = status(p);
+  assert.deepEqual(states, { 'OP-A': 'passed' });
+  assert.match(text, /^- left out of the last run: writes -- not authorized$/m);
+  assert.doesNotMatch(text, /Open: nothing/);
+  // A sourced count of operations is still no statement of the conditions; a complete plan whose scenario passed is.
+  put(p.inventory, { basis: [{ id: 'R', source: 'the request', total: 1 }], items: [op('OP-A', 'a', { basis: 'R' })] });
+  await run(p, '20261202-0900');
+  assert.match(status(p).text, /^- no scenario plan: /m);
+  put(p.inventory, plan([scene('S1', 'flow', ['R1'])]));
+  put(p.cases, { cases: [one('A', 'a', 'OP-A', { covers: ['OP-A', 'S1'] })] });
+  await run(p, '20261203-0900');
+  assert.match(status(p).text, /^Open: nothing$/m);
+});
+
+test('plan: a scenario names its view, its expected result and what it shows', () => {
+  const load = (x) => loadInventory(put(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'inv-')), 'i.json'), x));
+  assert.equal(load(plan([scene('S1', 'flow', ['R1'])])).items.at(-1).basis, 'R');
+  assert.throws(() => load(plan([scene('S1', 'happy', ['R1'])])), /view is one of flow, input/);
+  assert.throws(() => load(plan([{ ...scene('S1', 'flow', ['R1']), expect: ' ' }])), /needs expect/);
+  assert.throws(() => load(plan([scene('S1', 'flow', ['R9'])])), /no basis holds the clause "R9"/);
+  assert.throws(() => load(plan([scene('S1', 'flow')])), /name the clauses that it shows, or its basis/);
+  assert.throws(() => load({ basis: [{ id: 'R', source: 'doc', numbered: false, clauses: [{ id: 'R1' }] }], items: [] }), /needs id and text/);
+  assert.throws(() => load({ items: [], notApplicable: { flow: '' } }), /gives a reason/);
+});
+
+test('plan: the numbers of the source that the plan does not hold are named, and two results of one number do not hide another', () => {
+  const numbered = (clauses, over = {}) => ({ ...plan([scene('S1', 'flow', clauses.map((c) => c.id))]), basis: [{ id: 'R', source: 'doc', total: 3, clauses, ...over }], items: [scene('S1', 'flow', clauses.map((c) => c.id))] });
+  const open = (inv) => { const p = project({ answers: {}, cases: [], inventory: inv }); return { p, open: writePlan({ workspace: p.root, feature: 'feat', log: quiet }).open }; };
+  const c = (id, no) => ({ id, text: id, no });
+  const { p, open: gaps } = open(numbered([c('1a', 1), c('1b', 1), c('3', 3)]));
+  assert.deepEqual(gaps, ['R: the plan does not hold number 2 of its source, doc']);
+  assert.match(status(p).text, /^- R: the plan does not hold number 2 of its source, doc$/m);
+  assert.deepEqual(open(numbered([c('1', 1), c('2', 2), c('3', 3)])).open, []);
+  assert.throws(() => open(numbered([c('1', 1), { id: '2', text: 'two' }])), /clause 2 needs no, its number in the source, from 1 to 3/);
+  assert.throws(() => open(numbered([c('1', 1)], { total: undefined })), /give total, the highest number of the source's own list, or "numbered": false/);
+});
+
+test('plan: a statement or a view with no scenario is open, and the page for the user shows it', () => {
+  const p = project({ answers: { a: 1 }, cases: [], inventory: { ...plan([{ ...scene('S1', 'flow', ['R1']), first: true }, { ...scene('S2', 'rule', ['R1']), expect: 'NEEDS-DECISION: a | b' }], ['R1', 'R2']), notApplicable: { input: 'no input' } } });
+  const lines = [], r = writePlan({ workspace: p.root, feature: 'feat', log: (l) => lines.push(l) });
+  assert.equal(r.exitCode, 1);
+  assert.match(lines[0], /^feat: 2 scenarios \(flow 1, input 0, rule 1, /);
+  assert.equal(lines[1], 'Run first: S1');
+  assert.ok(r.open.includes('no scenario shows R2: statement R2'));
+  assert.ok(r.open.includes('no scenario of the view "state", and no reason'));
+  assert.ok(!r.open.some((o) => o.includes('"input"')));
+  assert.ok(r.open.some((o) => o.startsWith('S2 waits for a decision')));
+  const page = fs.readFileSync(r.file, 'utf8');
+  assert.match(page, /\| R2 \| statement R2 \| none \|/);
+  assert.match(page, /NEEDS-DECISION: a \\\| b/);
+  assert.match(page, /None: no input/);
+  assert.equal(writePlan({ workspace: put(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plan-')), '.stepwitness', 'scenarios', 'feat', 'inventory.json'), plan([scene('S1', 'flow', ['R1'])])).split('.stepwitness')[0], feature: 'feat', log: quiet }).exitCode, 0);
+});
+
+test('plan: every operation reached and passed is not the end while a scenario has no result', async () => {
+  const p = project({ answers: { a: 1 }, cases: [one('A', 'a', 'OP-A', { covers: ['OP-A', 'S1'] })], inventory: plan([scene('S1', 'flow', ['R1']), scene('S2', 'failure', ['R1'])]) });
+  const dir = await run(p, '20261201-0900'), { text, states } = status(p);
+  const summary = JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8'));
+  assert.deepEqual(summary.coverage.operation.untested, []);
+  assert.ok(summary.unfinished.some((u) => u.startsWith('scenario S2: not reached')));
+  assert.deepEqual(states, { S1: 'passed', S2: 'untested', 'OP-A': 'passed' });
+  assert.match(text, /^Scenarios \(the scenario plan\): 2 in total$/m);
+  assert.match(text, /^- not tested: S2$/m);
+});
+
+test('reached: an exploration cannot count a scenario', () => {
+  assert.throws(() => reachedResults({ ids: ['S1'], inventory: plan([scene('S1', 'flow', ['R1'])]) }), /a scenario needs a verdict/);
 });
 
 test('status: a run that did not reach the system takes no earlier verdict away', async () => {

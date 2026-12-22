@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Entry point over results.mjs: `merge` combines scenario-results/1 files from any layer; `reached` turns
 // the inventory items an exploration reached into one results record; `close` reconciles a run directory for delivery;
-// `status` says where each feature stands, and `rerun` runs a delivered run's saved checks again.
+// `plan` checks a feature's scenario plan and writes its page; `status` says where each feature stands, and `rerun` runs a delivered run's saved checks again.
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
@@ -9,10 +9,12 @@ import { mergeFiles, writeReached } from './results.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { printStatus } from './status.mjs';
 import { rerun } from './rerun.mjs';
+import { writePlan } from './plan.mjs';
 import { RECORD_TYPES, createScope, effectsText, openBoundary } from './boundary.mjs';
 
 const USAGE = `usage:
   node cli.mjs status [--workspace DIR] [--feature NAME]
+  node cli.mjs plan --feature NAME [--workspace DIR]
   node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
@@ -148,6 +150,7 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     if (cmd === 'status') { process.exitCode = printStatus(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
+    if (cmd === 'plan') { process.exitCode = writePlan(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
     if (cmd === 'rerun') { process.exitCode = (await rerun(parseNamed(rest, ['workspace', 'feature', 'text', 'from']))).exitCode; return; }
     if (cmd === 'effects') { process.exitCode = effects(rest); return; }
     if (cmd === 'scope') { process.exitCode = scope(rest); return; }

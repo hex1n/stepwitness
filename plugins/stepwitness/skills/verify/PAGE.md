@@ -52,6 +52,8 @@ query from its entry to the data layer to answer one question: does it write?
 
   Record each mismatch for exploration to confirm. Both arms of a comparison
   missed a documented field that had no control. This check found it.
+- If the request covers a whole feature, write its scenario plan too. Exploration
+  adds the scenarios that nobody wrote down.
 - Record an operation with no reachable control, or a planned control that the
   page lacks, as a finding.
 

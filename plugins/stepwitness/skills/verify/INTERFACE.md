@@ -51,6 +51,8 @@ writes.
 
 ## Scope and cases
 
+- If the request covers a whole feature, the scenario plan comes first. Each case
+  names the scenarios that it shows in `covers`, next to its operation.
 - Write the inventory: one item per operation in scope, with a stable ID. Give
   its `basis`: the source of the scope and the total that the source gives. Give
   each item its `call`, the operation name that the adapter receives. An operation

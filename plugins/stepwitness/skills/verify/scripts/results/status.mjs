@@ -7,7 +7,7 @@ import { loadAdapters } from '../interface-check/core.mjs';
 import { runSync } from './child.mjs';
 import { attemptsOf, loadResults, loadRun, OUT_DIR, posix, walk } from './close.mjs';
 import { deliveredBy, sha256File } from './receipt.mjs';
-import { basisCounts, loadInventory, reaches } from './results.mjs';
+import { basisCounts, loadInventory, planGaps, reaches, scenariosOf } from './results.mjs';
 
 export const VERSIONS_FILE = path.join('harness', 'versions.json');
 const CLI = posix(path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs'));
@@ -124,14 +124,16 @@ export function featureStatus(workspace, feature) {
   let inventory = null, inventoryProblem = null;
   if (fs.existsSync(file)) { try { inventory = loadInventory(file); } catch (e) { inventoryProblem = e.message; } }
   const runs = runsOf(workspace, feature), { records, refused } = newestRecords(runs);
-  const items = (inventory?.items ?? []).map((i) => stateOf(i, records));
+  const items = (inventory?.items ?? []).map((i) => stateOf(i, records)), planned = new Set(scenariosOf(inventory).map((i) => i.id));
   const bases = basisCounts(inventory), based = new Set(bases.flatMap((b) => b.listed));
-  const groups = bases.map((b) => ({ ...b, items: items.filter((i) => b.listed.includes(i.id)) }));
+  // The scenario plan counts as one group; operations and controls are counted by their own source.
+  const groups = bases.map((b) => ({ ...b, items: items.filter((i) => b.listed.includes(i.id) && !planned.has(i.id)) })).filter((g) => g.items.length || (g.missing && !g.numbers));
+  if (planned.size) groups.unshift({ id: 'Scenarios', source: 'the scenario plan', plan: true, total: null, missing: 0, items: items.filter((i) => planned.has(i.id)) });
   const rest = items.filter((i) => !based.has(i.id));
   if (rest.length) groups.push({ id: null, source: null, total: null, listed: rest.map((i) => i.id), missing: 0, items: rest });
   const tables = new Set(runs.flatMap((r) => r.results.flatMap((x) => inputOf(x, 'cases')?.file ?? []))), judged = new Set(records.map((s) => s.id));
   const neverRun = [...tables].flatMap((t) => [...(caseIds(t) ?? [])]).filter((id) => !judged.has(id));
-  return { feature, neverRun, inventory: inventory && file, inventoryProblem, groups, records, refused, runs, last: runs.at(-1) ?? null };
+  return { feature, neverRun, inventory: inventory && file, inventoryProblem, planned: planned.size, planOpen: planGaps(inventory), groups, records, refused, runs, last: runs.at(-1) ?? null };
 }
 
 const some = (list, n = 12) => `${list.slice(0, n).join(', ')}${list.length > n ? ` and ${list.length - n} more` : ''}`;
@@ -142,16 +144,19 @@ function featureLines(f, now, workspace) {
   else if (!f.inventory) open.push(`no inventory (scenarios/${f.feature}/inventory.json): how much there is to verify is not on record, so nothing shows that the feature is covered`);
   for (const g of f.groups) {
     const of = (s) => g.items.filter((i) => i.state === s), n = (s) => of(s).length, all = g.total ?? g.items.length;
-    lines.push(`${g.id ? `${g.id} (${g.source})` : 'Items with no basis'}: ${all} in total${g.id && g.total === null ? ' by the inventory; the source\'s own total is not on record' : ''}${g.id ? '' : ' by the inventory alone; nothing states which source gives this scope'}`);
+    lines.push(`${g.id ? `${g.id} (${g.source})` : 'Items with no basis'}: ${all} in total${g.id && !g.plan && g.total === null ? ' by the inventory; the source\'s own total is not on record' : ''}${g.id ? '' : ' by the inventory alone'}`);
+    if (!g.id && !f.planned) open.push(`no source is on record for ${g.items.length === f.groups.flatMap((x) => x.items).length ? 'this scope' : some(g.items.map((i) => i.id))}: the list was chosen by whoever wrote it, so it does not show that the feature is covered; name its basis`);
     lines.push(`  passed ${n('passed')}, passed only with stand-ins ${n('stand-in')}, passed only on a target that does not say what is real ${n('unstated')}, failed ${n('failed')}, not verified ${n('open')}, not tested ${n('untested') + g.missing}${g.missing ? ` (${g.missing} of them not even listed)` : ''}`);
-    if (g.total !== null && g.items.length > g.total) open.push(`${g.id}: the inventory lists ${g.items.length} items, more than the ${g.total} its source counts`);
-    if (g.missing) open.push(`${g.id}: ${g.missing} of ${g.total} not listed; get the full list from the source or from the user`);
+    if (g.total !== null && !f.planned && g.items.length > g.total) open.push(`${g.id}: the inventory lists ${g.items.length} items, more than the ${g.total} its source counts`);
+    if (g.missing && !g.numbers) open.push(`${g.id}: ${g.missing} of ${g.total} not listed; get the full list from the source or from the user`);
     if (n('untested')) open.push(`not tested: ${some(of('untested').map((i) => i.id))}`);
     if (n('failed')) open.push(`failed: ${some(of('failed').map((i) => `${i.id} (${some(i.cases.filter((c) => c.status === 'failed').map((c) => `${c.id} on ${c.environment}`), 4)})`))}`);
     if (n('open')) open.push(`not verified: ${some(of('open').map((i) => i.id))}`);
     if (n('stand-in')) open.push(`passed only with stand-ins for ${some([...new Set(of('stand-in').flatMap((i) => i.cases.flatMap((c) => c.simulated)))])}: ${some(of('stand-in').map((i) => i.id))}`);
     if (n('unstated')) open.push(`passed only on ${some([...new Set(of('unstated').flatMap((i) => i.cases.map((c) => c.environment)))])}, where run.json does not say which dependencies were stand-ins: ${some(of('unstated').map((i) => i.id))}`);
   }
+  if (f.inventory && !f.planned) open.push('no scenario plan: the inventory lists operations or controls, and does not say which conditions of the feature must hold');
+  open.push(...f.planOpen);
   // A failure that a verdict on another target outweighs, and a saved case that no run has judged, still show.
   const shown = new Set(f.groups.flatMap((g) => g.items.filter((i) => i.state === 'failed').flatMap((i) => i.cases)));
   const hidden = f.records.filter((s) => s.status === 'failed' && !shown.has(s));
@@ -167,6 +172,7 @@ function featureLines(f, now, workspace) {
   }
   if (f.refused.length) open.push(`not counted, because the verdicts do not follow from kept evidence: ${some(f.refused.map((r) => `${r.run}/${r.file} (${r.why})`), 6)}`);
   if (f.last) {
+    for (const x of f.last.run?.scope.exclusions ?? []) open.push(`left out of the last run: ${x.what} -- ${x.reason}`);
     lines.push(`Last run: ${f.last.name}, ${f.last.delivered ? `delivered${f.last.completeness ? `, ${f.last.completeness}` : ''}` : 'not delivered'}`);
     if (!f.last.delivered) open.push(`run ${f.last.name} stopped before its delivery: go on in its directory`);
   } else open.push('no run is on record');

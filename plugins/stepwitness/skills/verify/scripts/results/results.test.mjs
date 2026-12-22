@@ -774,7 +774,7 @@ test('close: passes are counted by the kind of expectation behind them, and a de
   runFile(w);
   await runIds(w, 'interface', ['A', 'B']);
   const plain = close(w);
-  assert.deepEqual([plain.summary.passedBySource, plain.summary.items.filter((i) => i.kind === 'judgment').length], [{ specified: 2 }, 0]);
+  assert.deepEqual([plain.summary.passedBySource, plain.summary.items.filter((i) => i.kind === 'judgment' && i.topic === 'verdicts').length], [{ specified: 2 }, 0]);
   await runIds(w, 'derived', ['C'], { derived: true });
   const d = close(w);
   assert.deepEqual([d.exitCode, d.summary.passedBySource], [0, { specified: 2, derived: 1 }]);

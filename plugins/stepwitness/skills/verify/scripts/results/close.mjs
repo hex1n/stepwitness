@@ -8,7 +8,7 @@ import { recheckResults } from '../interface-check/recheck.mjs';
 import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { writeFacts } from './boundary.mjs';
 import { runSync } from './child.mjs';
-import { FORMAT, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory } from './results.mjs';
+import { FORMAT, KINDS, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory, planGaps, scenariosOf } from './results.mjs';
 import { checkReceipt, checkRunId, deliveredBy, sha256File, toolIdentity } from './receipt.mjs';
 import { changeLine, compareExpectations, expectationsOfRun } from './expectation.mjs';
 
@@ -463,6 +463,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
     if (isText(run.scope.noInventory)) add('judgment', 'scope', `no inventory: ${run.scope.noInventory}; the totals count only what the scenarios declare`);
     else add('gap', 'scope', 'no inventory is on record, and no reason for running without one; the totals count only what the scenarios declare');
   }
+  if (inventory && !scenariosOf(inventory).length) add('judgment', 'scope', 'the inventory holds no scenario: the counts show which operations and controls were reached, not that the feature is covered');
   const declared = [...new Set(runs.flatMap((r) => r.results.run?.declaredCovers ?? []))];
   const cov = records.length || inventory ? coverage(records, inventory, declared) : null;
   const perOperation = (inventory?.items ?? []).filter((i) => i.kind === 'operation').map((i) => {
@@ -725,8 +726,9 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
   // Work the request called for that is not done, stated as such.
   const unfinished = [
     ...STATUSES.filter((s) => s !== 'passed' && s !== 'failed').flatMap((st) => judged.filter((s) => s.status === st).map((s) => `${s.id}: ${st}${s.reason ? ` -- ${s.reason}` : ''}`)),
-    ...['operation', 'control'].flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached${k === 'control' && control.skipped.has(id) ? ` -- ${control.skipped.get(id)}` : ''}`)),
-    ...basisCounts(inventory).filter((b) => b.missing).map((b) => `${b.id}: ${b.missing} of ${b.total} not listed in the inventory -- the source is ${b.source}`),
+    ...KINDS.flatMap((k) => (cov?.[k]?.untested ?? []).map((id) => `${k} ${id}: not reached${k === 'control' && control.skipped.has(id) ? ` -- ${control.skipped.get(id)}` : ''}`)),
+    ...basisCounts(inventory).filter((b) => b.missing && !b.numbers).map((b) => `${b.id}: ${b.missing} of ${b.total} not listed in the inventory -- the source is ${b.source}`),
+    ...planGaps(inventory),
     ...(run?.scope.exclusions ?? []).map((x) => `${x.what}: left out -- ${x.reason}`),
     ...(run?.plan?.notRun ?? []).map((x) => `${x.id}: not run -- ${x.reason}`),
     ...writes.unfinished,
@@ -797,7 +799,7 @@ function factsText(r) {
   if (r.priorFacts) lines.push(`- Continues ${r.priorFacts.run} (${r.priorFacts.intent}): ${r.priorFacts.judgedAgain} earlier verdict(s) judged again in this run, ${r.priorFacts.standing} standing as they were`);
   if (r.expectationFacts) { const e = r.expectationFacts; lines.push(`- Expectations against delivered run ${e.baseline}: ${e.compared} compared, ${e.changed} changed (${e.explained} with a reason, ${e.unexplained} without)${e.copied ? `, ${e.copied} moved to a result they had contradicted` : ''}`); }
   if (r.planFacts) lines.push(`- Plan (${r.planFacts.kind ?? 'receipt not usable'}${r.planFacts.sha256 ? ` ${r.planFacts.sha256.slice(0, 12)}` : ''}): ${r.planFacts.selected} of ${r.planFacts.ids} ID(s) selected; ${r.planFacts.withRecord} with a record, ${r.planFacts.withReason} with a stated reason for not running`);
-  for (const kind of ['operation', 'control']) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
+  for (const kind of KINDS) if (r.cov?.[kind]) lines.push(`- Reached, ${kind}s: ${r.cov[kind].tested}/${r.cov[kind].total}${r.cov[kind].untested.length ? `; not reached: ${r.cov[kind].untested.join(', ')}` : ''}`);
   for (const o of r.perOperation) lines.push(`  - ${o.id}: ${o.reached ? `reached${o.layers.length ? ` (${o.layers.join(', ')})` : ''}` : 'not reached'}; cases judged ${o.cases.judged}/${o.cases.total}${o.cases.total ? '' : o.declared ? ' (a case covers it and did not run)' : ' (no case covers it)'}`);
   for (const o of r.writes?.operations ?? []) {
     lines.push(`- Writes, ${o.id} ${o.operation} via ${o.entry} on ${o.target}: ${o.attempts} of at most ${o.maxAttempts} attempt(s)${o.notSent ? `, ${o.notSent} more not sent` : ''}`

@@ -37,35 +37,74 @@ export function hiddenTotals(scenarios) {
   return [...t.values()].sort((x, y) => x.rule.localeCompare(y.rule) || x.path.localeCompare(y.path));
 }
 
+/** The kinds of inventory items, and the views a scenario plan goes through. */
+export const KINDS = ['operation', 'control', 'scenario'];
+export const VIEWS = ['flow', 'input', 'rule', 'state', 'failure', 'impact'];
+
 /**
- * Load and validate an inventory file: { items: [{ id, kind: operation|control, name, triggers?, basis? }], basis?: [{ id, source, total? }] }.
- * `basis` names what the scope was taken from and how many items that source counts; an item names its basis by ID.
+ * Load and validate an inventory file: { items: [{ id, kind: operation|control|scenario, name, triggers?, basis?, view?, expect?, clauses? }],
+ * basis?: [{ id, source, total?, numbered?, clauses?: [{ id, text, no? }] }], notApplicable?: { view: reason } }.
+ * `basis` names what the scope was taken from and how many items that source counts; an item names its basis by ID, a scenario also the clauses it shows.
  */
 export function loadInventory(file) {
   const inv = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const seen = new Set(), bases = new Set();
+  const seen = new Set(), bases = new Set(), clauseBasis = new Map(), text = (x) => typeof x === 'string' && x.trim() !== '';
   if (inv.basis !== undefined && !Array.isArray(inv.basis)) throw new Error('inventory: basis is a list of { id, source, total? }');
   for (const b of inv.basis ?? []) {
     if (typeof b?.id !== 'string' || !b.id || typeof b.source !== 'string' || !b.source.trim()) throw new Error(`inventory basis ${JSON.stringify(b)}: needs id and source`);
     if (b.total !== undefined && !(Number.isInteger(b.total) && b.total > 0)) throw new Error(`inventory basis ${b.id}: total is the number of items the source counts`);
     if (bases.has(b.id)) throw new Error(`inventory: duplicate basis ${b.id}`);
     bases.add(b.id);
+    if (b.clauses !== undefined && !Array.isArray(b.clauses)) throw new Error(`inventory basis ${b.id}: clauses is a list of { id, text }`);
+    if (b.clauses && b.total === undefined && b.numbered !== false) throw new Error(`inventory basis ${b.id}: give total, the highest number of the source's own list, or "numbered": false when the source numbers nothing`);
+    for (const c of b.clauses ?? []) {
+      if (!text(c?.id) || !text(c.text)) throw new Error(`inventory basis ${b.id}: clause ${JSON.stringify(c)} needs id and text`);
+      if (b.total !== undefined && !(Number.isInteger(c.no) && c.no >= 1 && c.no <= b.total)) throw new Error(`inventory basis ${b.id}: clause ${c.id} needs no, its number in the source, from 1 to ${b.total}`);
+      if (clauseBasis.has(c.id)) throw new Error(`inventory: duplicate clause ${c.id}`);
+      clauseBasis.set(c.id, b.id);
+    }
   }
   for (const it of inv.items ?? []) {
-    if (!it.id || !it.name || !['operation', 'control'].includes(it.kind)) throw new Error(`inventory item ${JSON.stringify(it)}: needs id, name and kind operation|control`);
+    if (!it.id || !it.name || !KINDS.includes(it.kind)) throw new Error(`inventory item ${JSON.stringify(it)}: needs id, name and kind ${KINDS.join('|')}`);
     if (seen.has(it.id)) throw new Error(`inventory: duplicate id ${it.id}`);
     if ('call' in it && ![].concat(it.call).every((c) => typeof c === 'string' && c)) throw new Error(`inventory item ${it.id}: call is an operation name or a list of them`);
     if (it.basis !== undefined && !bases.has(it.basis)) throw new Error(`inventory item ${it.id}: basis ${JSON.stringify(it.basis)} is not in the inventory's basis list`);
+    if (it.kind === 'scenario') {
+      if (!VIEWS.includes(it.view)) throw new Error(`inventory scenario ${it.id}: view is one of ${VIEWS.join(', ')}`);
+      if (!text(it.expect)) throw new Error(`inventory scenario ${it.id}: needs expect, the result that is read and its value, or NEEDS-DECISION`);
+      if (it.first !== undefined && typeof it.first !== 'boolean') throw new Error(`inventory scenario ${it.id}: first is true or false`);
+      if (it.clauses !== undefined && !(Array.isArray(it.clauses) && it.clauses.length)) throw new Error(`inventory scenario ${it.id}: clauses is a list of clause IDs`);
+      for (const c of it.clauses ?? []) if (!clauseBasis.has(c)) throw new Error(`inventory scenario ${it.id}: no basis holds the clause ${JSON.stringify(c)}`);
+      if (it.basis === undefined && !it.clauses) throw new Error(`inventory scenario ${it.id}: name the clauses that it shows, or its basis`);
+      it.basis ??= clauseBasis.get(it.clauses[0]);
+    }
     seen.add(it.id);
   }
+  for (const [v, reason] of Object.entries(inv.notApplicable ?? {})) if (!VIEWS.includes(v) || !text(reason)) throw new Error(`inventory: notApplicable gives a reason for one of ${VIEWS.join(', ')}`);
   return inv;
 }
 
-/** Each basis of an inventory with what it counts: [{ id, source, total | null, listed: [item IDs], missing }]; `missing` is how many the source counts and the inventory does not list. */
+export const scenariosOf = (inventory) => (inventory?.items ?? []).filter((i) => i.kind === 'scenario');
+
+/** What the scenario plan of an inventory leaves open: clauses and views with no scenario, and expectations with no source. Empty when the inventory holds no plan. */
+export function planGaps(inventory) {
+  const all = scenariosOf(inventory), clauses = (inventory?.basis ?? []).flatMap((b) => b.clauses ?? []);
+  if (!all.length && !clauses.length) return [];
+  const shown = new Set(all.flatMap((s) => s.clauses ?? []));
+  return [
+    ...basisCounts(inventory).filter((b) => b.numbers).map((b) => `${b.id}: the plan does not hold number ${b.numbers.join(', ')} of its source, ${b.source}`),
+    ...clauses.filter((c) => !shown.has(c.id)).map((c) => `no scenario shows ${c.id}: ${c.text}`),
+    ...VIEWS.filter((v) => !all.some((s) => s.view === v) && !inventory.notApplicable?.[v]).map((v) => `no scenario of the view "${v}", and no reason`),
+    ...all.filter((s) => /NEEDS-DECISION/.test(s.expect)).map((s) => `${s.id} waits for a decision on its expected result: ${s.name}`),
+  ];
+}
+
+/** Each basis of an inventory with what it counts: [{ id, source, total | null, listed: [item IDs], missing }]; `missing` is how many the source counts and the inventory does not list, by the source's own numbers where the basis has clauses. */
 export function basisCounts(inventory) {
   return (inventory?.basis ?? []).map((b) => {
     const listed = inventory.items.filter((i) => i.basis === b.id).map((i) => i.id);
-    return { id: b.id, source: b.source, total: b.total ?? null, listed, missing: Math.max(0, (b.total ?? 0) - listed.length) };
+    const numbers = b.clauses && b.total !== undefined ? Array.from({ length: b.total }, (_, i) => i + 1).filter((n) => !b.clauses.some((c) => c.no === n)) : null;
+    return { id: b.id, source: b.source, total: b.total ?? null, listed, missing: numbers ? numbers.length : b.clauses ? 0 : Math.max(0, (b.total ?? 0) - listed.length), ...(numbers?.length && { numbers }) };
   });
 }
 
@@ -88,7 +127,7 @@ export function coverage(scenarios, inventory, declared = []) {
   const byDeclaration = items.filter((i) => i.kind === 'operation' && !callsOf(i).length && scenarios.some((s) => s.called && reaches(s, i))).map((i) => i.id);
   const tally = (list) => {
     const out = {};
-    for (const kind of ['operation', 'control']) {
+    for (const kind of KINDS) {
       const ofKind = items.filter((i) => i.kind === kind);
       if (!ofKind.length) continue;
       const tested = ofKind.filter((i) => list.some((s) => reaches(s, i)));
@@ -114,7 +153,7 @@ export function coverage(scenarios, inventory, declared = []) {
 export function summaryLines(results) {
   const c = results.counts, cov = results.coverage;
   const lines = [`selected ${c.selected}: ${STATUSES.map((s) => `${s} ${c[s]}`).join(', ')}${c.passedBothFailed ? ` (passed includes ${c.passedBothFailed} where target and reference both failed the business operation)` : ''}`];
-  const fmt = (t) => ['operation', 'control'].filter((k) => t[k]).map((k) => `${k}s ${t[k].tested}/${t[k].total}${t[k].untested.length ? ` untested: ${t[k].untested.join(', ')}` : ''}`).join('; ');
+  const fmt = (t) => KINDS.filter((k) => t[k]).map((k) => `${k}s ${t[k].tested}/${t[k].total}${t[k].untested.length ? ` untested: ${t[k].untested.join(', ')}` : ''}`).join('; ');
   lines.push(`coverage (${cov.basis}): ${fmt(cov) || 'no items'}`);
   for (const [layer, t] of Object.entries(cov.byLayer)) if (Object.keys(cov.byLayer).length > 1) lines.push(`  ${layer}: ${fmt(t)}`);
   if (cov.uncovered.length) lines.push(`no scenario covers: ${cov.uncovered.join(', ')}`);
@@ -215,6 +254,8 @@ export function reachedResults({ ids = [], actions = null, inventory, id, layer 
     const named = [...listed, ...done, ...(actions?.rejected ?? []).map((x) => x.id), ...(actions?.skipped ?? []).map((x) => x.id)];
     const unknown = [...new Set(named.filter((c) => !kindOf.has(c)))];
     if (unknown.length) throw new Error(`reached: not in the inventory: ${unknown.join(', ')}`);
+    const judged = [...new Set(named.filter((c) => kindOf.get(c) === 'scenario'))];
+    if (judged.length) throw new Error(`reached: a scenario needs a verdict, and reaching it gives none: ${judged.join(', ')}`);
   }
   const listedOnly = listed.filter((c) => kindOf.get(c) === 'control' && !done.includes(c));
   const covers = [...new Set([...listed.filter((c) => !listedOnly.includes(c)), ...done])];
