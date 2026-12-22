@@ -28,10 +28,17 @@ jobs:
       - name: Ignore-rule regression
         run: bash ci/check_ignore_rules.sh
       - name: Interface-check runner tests
-        run: node --test plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
       - name: Plan-check tests
-        run: node --test plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs
       - name: Results format and merge tests
-        run: node --test plugins/stepwitness/skills/verify/scripts/results/results.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/results.test.mjs
+      - name: Feature status and rerun tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/status.test.mjs
       - name: Capture-check tests
-        run: node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
