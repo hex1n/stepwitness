@@ -512,6 +512,9 @@ export function fileTakenBy(taken, name) {
 }
 
 /** Remarks given up front (basis, pending decision, sample change) must be an array of strings. */
+/** A value as evidence will hold it, taken now: scenario code may change its own objects before the file is written. */
+const asRecorded = (v) => { const text = JSON.stringify(v); return text === undefined ? undefined : JSON.parse(text); };
+
 export function checkRemarks(remarks, where) {
   if (remarks !== undefined && !(Array.isArray(remarks) && remarks.every((r) => typeof r === 'string'))) throw new Error(`${where}: remarks must be an array of strings`);
 }
@@ -627,14 +630,15 @@ export function openRun(options) {
     }
 
     function notSent(adapterName, operation, input, reason) {
-      return { usable: false, category: 'authorization', reason: `not sent: ${reason}`, stdout: '', exitCode: null, durationMs: 0, notSent: true, request: { adapter: adapterName, operation, input } };
+      return { usable: false, category: 'authorization', reason: `not sent: ${reason}`, stdout: '', exitCode: null, durationMs: 0, notSent: true, request: { adapter: adapterName, operation, input: asRecorded(input) } };
     }
 
     async function invoke(adapter, adapterName, operation, input, opts = {}) {
       const pass = decide(adapterName, operation, input, opts);
       if (pass && !pass.ok) return notSent(adapterName, operation, input, pass.reason);
+      const sent = asRecorded(input);
       const obs = await callAdapter(adapter, { caseId: id, operation, input });
-      obs.request = { adapter: adapterName, operation, input };
+      obs.request = { adapter: adapterName, operation, input: sent };
       if (pass?.callId) {
         obs.callId = pass.callId;
         // A business result settles the attempt. Anything else leaves it unknown: a timeout does not show that nothing happened.
@@ -667,9 +671,9 @@ export function openRun(options) {
 
     // `kept` is what only the evidence file needs: the expectation, the rules and what was judged.
     function record(name, v, kept = {}) {
-      const c = { name, ...v };
+      const c = asRecorded({ name, ...v });
       checks.push(c);
-      evidence.checks.push({ ...c, ...kept });
+      evidence.checks.push({ ...c, ...asRecorded(kept) });
       return c;
     }
 

@@ -429,7 +429,7 @@ one call's observation, has empty `calls` and keeps the value as `actual`.
 The evidence file is written again after each call. A scenario that dies midway
 therefore leaves the calls that went out. A record in `results.json` lists
 `called`: the operations, as `{ adapter, operation }`, that the scenario called and
-the system answered. An entry also holds `target` when the adapter config names one. `covers` states which inventory items the scenario is meant
+the system answered. Inputs, expectations and differences are recorded as they were at the call and at the check. Scenario code can reuse its objects afterwards. An entry also holds `target` when the adapter config names one. `covers` states which inventory items the scenario is meant
 to exercise. `called` states what it reached.
 
 ## Receipt and recheck

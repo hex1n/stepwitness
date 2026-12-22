@@ -203,41 +203,89 @@ function workspaceOf(dir) {
   return i < 0 ? null : parts.slice(0, i + 1).join(path.sep);
 }
 
-function ignoreState(workspace) {
-  const file = path.join(workspace, '.gitignore');
-  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/).map((l) => l.trim()) : null;
-  if (!lines?.includes('*')) return { ok: false, detail: '.stepwitness/.gitignore is missing or does not hold the line *' };
-  const root = path.dirname(workspace);
-  if (spawnSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).status !== 0) return { ok: true, detail: '.stepwitness/.gitignore holds *; the workspace is not in a Git work tree' };
-  const add = spawnSync('git', ['-C', root, 'add', '--dry-run', '-A', '--', '.stepwitness'], { encoding: 'utf8' });
-  const would = (add.stdout ?? '').split('\n').filter((l) => l.trim());
-  if (would.length) return { ok: false, detail: `git add --dry-run -A -- .stepwitness would add ${would.length} path(s)` };
-  return { ok: true, detail: '.stepwitness/.gitignore holds *, and Git would add nothing from the workspace' };
+const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+// In the C locale, because placeOf and ignoreState read what Git says.
+const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+/** What a failed Git command said: its first line, or why it did not start. */
+const gitSaid = (r) => (r.error ? r.error.message : (r.stderr ?? '').trim().split(/\r?\n/)[0]) || `exit code ${r.status}`;
+
+/** Whether `dir` or a directory above it holds a `.git` entry. */
+function underGit(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+    if (path.dirname(d) === d) return false;
+  }
 }
 
-const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
-const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-
-/** Where the workspace lies in its repository: null outside Git, else { top, nested } with `nested` the workspace's path from the top when it is not `.stepwitness` at the top. */
+/**
+ * Where the workspace lies: null outside a Git work tree, { failed } with what Git said when it could not tell, else
+ * { top, nested } with `nested` the workspace's path from the top when it is not `.stepwitness` at the top.
+ * Only Git's own statement that no repository is there means "outside". A link to a missing repository says "not a git
+ * repository: <path>", and that is a failure.
+ */
 function placeOf(workspace) {
-  const r = git(path.dirname(workspace), 'rev-parse', '--show-toplevel');
-  if (r.status !== 0 || !r.stdout.trim()) return null;
+  const dir = path.dirname(workspace);
+  const r = git(dir, 'rev-parse', '--show-toplevel');
+  if (r.status !== 0 || !r.stdout.trim()) {
+    const outside = r.error ? !underGit(dir) : /not a git repository \(or any|must be run in a work tree/.test(r.stderr ?? '');
+    return outside ? null : { failed: gitSaid(r) };
+  }
   let top = path.resolve(r.stdout.trim());
   try { top = fs.realpathSync(top); } catch { /* keep the path Git gave */ }
   const rel = posix(path.relative(top, workspace));
   return { top, nested: fold(rel) === '.stepwitness' ? null : rel };
 }
 
-/** Paths outside the workspace that Git neither tracks nor ignores and that were created since `since` (ms). Git lists an untracked directory as one path. */
+function ignoreState(workspace, place) {
+  const file = path.join(workspace, '.gitignore');
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/).map((l) => l.trim()) : null;
+  if (!lines?.includes('*')) return { ok: false, detail: '.stepwitness/.gitignore is missing or does not hold the line *' };
+  if (!place) return { ok: true, detail: '.stepwitness/.gitignore holds *; the workspace is not in a Git work tree' };
+  if (place.failed) return { ok: false, detail: `Git failed, so neither the place of the workspace nor what Git would add is checked: ${place.failed}` };
+  const add = git(path.dirname(workspace), 'add', '--dry-run', '-A', '--', '.stepwitness');
+  const would = (add.stdout ?? '').split('\n').filter((l) => l.trim());
+  if (would.length) return { ok: false, detail: `git add --dry-run -A -- .stepwitness would add ${would.length} path(s)` };
+  // Git exits 1 when an ignore file of the project names the workspace itself: nothing would be added.
+  if (add.status !== 0 && !/ignored by one of your \.gitignore files/.test(add.stderr ?? '')) return { ok: false, detail: `Git failed, so what it would add from the workspace is not checked: ${gitSaid(add)}` };
+  return { ok: true, detail: '.stepwitness/.gitignore holds *, and Git would add nothing from the workspace' };
+}
+
+/** Paths outside the workspace that Git neither tracks nor ignores and that were created since `since` (ms); null when Git failed. Git lists an untracked directory as one path. */
 function strays(top, workspace, since) {
   // Without optional locks, so that the status does not rewrite the project's index.
   const r = git(top, '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=normal');
-  if (r.status !== 0) return [];
+  if (r.status !== 0) return null;
   return r.stdout.split('\0').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3)).filter((rel) => {
     const abs = path.resolve(top, rel);
     if (inside(workspace, abs) || inside(abs, workspace)) return false;
     try { return fs.statSync(abs).birthtimeMs >= since; } catch { return false; }
   });
+}
+
+// ---------- repeatable checks ----------
+
+const CODE = /\.(?:[cm]?[jt]s|py|sh|ps1|rb)$/i;
+/** A run directory's name starts with its time; code can also hold the time as digits only, as in a run marker. */
+const STAMP = /^(\d{8})-(\d{4})/;
+
+/**
+ * Lines of scenario code that hold the ID or the time of a run of this workspace, as `path:line` from scenarios/.
+ * Such code runs once: another run cannot pass its own ID. Comments may name a run. `files` are what this run used
+ * under scenarios/; the code of their features is read.
+ */
+function boundToRun(workspace, runId, files) {
+  const base = path.join(workspace, 'scenarios'), runsDir = path.join(workspace, 'runs');
+  const features = [...new Set(files.filter((f) => inside(base, f)).map((f) => path.relative(base, f).split(path.sep)[0]))].map((n) => path.join(base, n)).filter((d) => fs.existsSync(d) && fs.statSync(d).isDirectory());
+  if (!features.length) return [];
+  const dirs = (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  const names = new Set([...(fs.existsSync(runsDir) ? dirs(runsDir).flatMap((f) => dirs(path.join(runsDir, f))) : []), ...(runId ? [runId.split('/').at(-1)] : [])]);
+  const marks = [...names].flatMap((n) => { const m = STAMP.exec(n); return m ? [m[0], m[1] + m[2]] : []; });
+  if (runId) marks.push(runId);
+  const code = features.flatMap((d) => walk(d, (f) => path.basename(f) === 'node_modules')).filter((f) => CODE.test(f) && fs.statSync(f).size <= SCAN_MAX);
+  return code.flatMap((f) => fs.readFileSync(f, 'utf8').split('\n').flatMap((line, i) => {
+    const text = /^\s*\/?\*/.test(line) ? '' : line.replace(/(^|\s)(\/\/|#).*$/, '');
+    return marks.some((m) => text.includes(m)) ? [`${posix(path.relative(base, f))}:${i + 1}`] : [];
+  })).sort();
 }
 
 // ---------- harness recipes ----------
@@ -474,12 +522,18 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
     const inRun = cases.filter((f) => inside(dir, f)).map((f) => posix(path.relative(dir, f)));
     if (inRun.length) add('gap', 'repeatable checks', 'a case table lies in the run directory; checks to run again belong under scenarios/', inRun);
     else if (cases.length) add('verified', 'repeatable checks', `the case table(s) are kept outside the run directory, as required: ${cases.map((f) => posix(path.relative(workspace, f))).join(', ')}`);
-    const ig = ignoreState(workspace);
+    // The scenarios go on changing after a delivery, so a sealed run is not judged by them.
+    const used = runs.flatMap((r) => (r.results.receipt?.inputs ?? []).map((i) => path.resolve(path.dirname(r.file), i.path)));
+    if (run?.scope.inventory !== undefined) used.push(path.resolve(dir, run.scope.inventory));
+    const bound = sealedAt ? [] : boundToRun(workspace, run?.id, used);
+    if (bound.length) add('gap', 'repeatable checks', 'scenario code holds the ID or the time of a run, so another run cannot use it; pass the target, the sample and the run marker as arguments', bound);
+    const ig = ignoreState(workspace, place);
     add(ig.ok ? 'verified' : 'gap', 'workspace', ig.detail);
     // The run starts when its directory is made.
     const began = fs.statSync(dir).birthtimeMs;
-    const stray = place && began > 0 ? strays(place.top, workspace, began) : [];
-    if (stray.length) add('judgment', 'workspace', 'created in the repository since the run directory was made, outside the workspace, and not ignored by Git; the report states which of them the run made', stray);
+    const stray = place?.top && began > 0 ? strays(place.top, workspace, began) : [];
+    if (!stray) add('gap', 'workspace', 'Git failed, so what was created beside the workspace is not checked');
+    else if (stray.length) add('judgment', 'workspace', 'created in the repository since the run directory was made, outside the workspace, and not ignored by Git; the report states which of them the run made', stray);
   } else add('n-a', 'workspace', 'the run directory is outside a .stepwitness workspace; its ignore rules are not checked here');
 
   // Each target the run file names has results behind it, and each results file ran on a target the run file names.

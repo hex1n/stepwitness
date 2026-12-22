@@ -89,5 +89,11 @@ only in the report. Do not create issues on a remote tracker.
 
 ## The reply
 
-Link the report. State every nonzero status count, each finding, each difference
+Start with the status of the final close, as the first line of `delivery/facts.md`
+gives it. If it is `unverifiable`, say so in the first sentence, and name each gap.
+A check outside the close, such as an offline recheck that passed, does not replace
+that status. One reply gave only such a check: 94 of 94 passed. Its run was
+`unverifiable`, and the user did not learn it.
+
+Then link the report. State every nonzero status count, each finding, each difference
 that was normalized or excluded, each blocker, and the data left.

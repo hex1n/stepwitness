@@ -601,6 +601,68 @@ test('close: the workspace is .stepwitness at the root of the repository; a nest
   assert.deepEqual([s.exitCode, items(s, 'workspace', 'judgment').map((i) => i.ids)], [0, [['notes/']]]);
 });
 
+test('close: only Git saying that there is no repository skips the Git checks; a Git that fails is a gap that quotes it', async () => {
+  const init = (dir) => spawnSync('git', ['-C', dir, 'init', '-q'], { encoding: 'utf8' }).status === 0;
+  const of = async (prepare) => {
+    const w = workspace();
+    runFile(w);
+    await attempt(w, 'interface', { one: OK });
+    prepare(path.dirname(w.ws), w);
+    return w;
+  };
+  const outside = await of(() => {});
+  assert.deepEqual([topics(close(outside)), items(close(outside), 'workspace', 'verified').length], [[], 1]);
+  assert.match(items(close(outside), 'workspace', 'verified')[0].detail, /not in a Git work tree/);
+  // The work tree's link to its repository is dead: Git fails, and the files may still enter a repository later.
+  const broken = await of((root) => fs.writeFileSync(path.join(root, '.git'), 'gitdir: ./no-such-repository'));
+  const b = close(broken);
+  assert.deepEqual([b.exitCode, b.summary.completeness, topics(b), items(b, 'workspace', 'gap').length], [1, 'unverifiable', ['workspace'], 1]);
+  assert.match(items(b, 'workspace', 'gap')[0].detail, /Git failed.*not a git repository/);
+  if (!init(tmp())) return;
+  // A project whose own ignore file names the workspace: `git add` exits 1 and says so, and nothing would be added.
+  const byParent = await of((root) => { init(root); fs.writeFileSync(path.join(root, '.gitignore'), '.stepwitness/\n'); });
+  assert.deepEqual(topics(close(byParent)), []);
+  // The repository is found, and the dry run fails on a damaged index.
+  const damaged = await of((root) => { init(root); fs.writeFileSync(path.join(root, '.git', 'index'), 'not an index'); });
+  const d = close(damaged);
+  assert.deepEqual([d.exitCode, topics(d)], [1, ['workspace']]);
+  assert.match(items(d, 'workspace', 'gap')[0].detail, /Git failed.*index/);
+  // Git cannot be started: a gap in a repository, and nothing to check where no directory above is one.
+  const repo = await of((root) => init(root)), bare = await of(() => {});
+  const saved = process.env.PATH;
+  process.env.PATH = '';
+  try {
+    assert.match(items(close(repo), 'workspace', 'gap')[0].detail, /Git failed.*ENOENT/);
+    assert.deepEqual(topics(close(bare)), []);
+  } finally { process.env.PATH = saved; }
+});
+
+test('close: scenario code that holds the ID of a run can judge only that run, and is a gap; a comment, a run marker passed in and another feature are not', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: OK });
+  const code = (name, text, dir = w.scen) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); };
+  const found = () => items(close(w), 'repeatable checks', 'gap').flatMap((i) => i.ids);
+  code('run.mjs', "// first seen in run feat/20261214-0100\nconst runId = process.argv[2]; // such as feat/20261214-0100\n");
+  code('check.py', '# reads the evidence of 20261214-0100\nimport sys\nprint(sys.argv[1])\n');
+  code('README.md', 'Last run: feat/20261214-0100\n');
+  code('run.mjs', "const runId = 'other/20261214-0100';\n", path.join(w.ws, 'scenarios', 'other'));
+  assert.deepEqual([found(), close(w).exitCode], [[], 0]);
+  code('run.mjs', "import x from './x.mjs';\nconst runId = 'feat/20261214-0100';\n");
+  code('adapter.py', "PREFIX = 'e2e-P202612140100/'\n", path.join(w.scen, 'lib'));
+  assert.deepEqual([found(), close(w).exitCode, close(w).summary.completeness], [['feat/lib/adapter.py:1', 'feat/run.mjs:2'], 1, 'unverifiable']);
+  // Code left from an earlier run of the workspace is no more repeatable than code of this one.
+  fs.mkdirSync(path.join(w.ws, 'runs', 'feat', '20261213-0900'), { recursive: true });
+  code('run.mjs', "const evidence = '../../runs/feat/20261213-0900/interface';\n");
+  code('adapter.py', 'import sys\nPREFIX = sys.argv[1]\n', path.join(w.scen, 'lib'));
+  assert.deepEqual(found(), ['feat/run.mjs:1']);
+  // A delivery is judged by what it sealed: code that a later run wrote does not reopen it.
+  code('run.mjs', 'const runId = process.argv[2];\n');
+  assert.equal(close(w, { mode: 'final', report: report(w) }).exitCode, 0);
+  code('run.mjs', "const runId = 'feat/20261214-0100';\n");
+  assert.equal(close(w, { mode: 'check' }).exitCode, 0);
+});
+
 // ---------- close: plans ----------
 
 const PLAN_TEXT = `# Approved writes

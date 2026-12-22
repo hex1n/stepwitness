@@ -302,8 +302,9 @@ are.
 After you create or extend the workspace, check that Git ignores it:
 
 1. Run `git rev-parse --is-inside-work-tree` in the workspace.
-2. If that command fails, skip the next two steps. Say so in one line of the
-   report. Outside Git, the next command only errors.
+2. If Git answers that this is not a repository, skip the next two steps. Say so in
+   one line of the report. Outside Git, the next command only errors. If Git fails
+   for another reason, the check is not done. Repair the cause and check again.
 3. Run `git add --dry-run -A -- .stepwitness` from the repository root.
 4. If that command would add a path, treat the path as a blocker. Name it in the
    report and the reply.
@@ -315,7 +316,8 @@ Reuse the project's checks and recipes. These include a committed harness such a
 
 Keep a check for a stable business expectation or a defect reproduction in
 `scenarios/{feature}/`. Pass the target, the sample and the run marker as
-arguments. A new session can then rerun the check with new samples. Keep its
+arguments. A new session can then rerun the check with new samples. `results close`
+reports code that holds the ID or the time of a run as a gap. Keep its
 inputs beside it, not in a run directory. A run directory gets deleted, and its
 inputs go with it. The report gives each file written and its invocation. Confirm
 that the project's own test commands do not collect the check. For example, use

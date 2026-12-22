@@ -1237,3 +1237,26 @@ test('invariant: a changed scalar that the comparison does not judge adds at mos
     return more > 1 && `e=${J(e)} rules=${J(plain)} site=${J(site)}: ${more} hidden differences from one change`;
   });
 });
+
+test('run: evidence keeps each input, expectation and difference as it was at the call and the check, whatever the scenario code does with its objects afterwards', async () => {
+  const out = tmp(), runId = 'feat/20261222-0100';
+  const run = openRun({ outDir: out, adapters: { app: { fn: async ({ input }) => { const page = input.page; input.page = 'changed by the adapter'; return { outcome: 'ok', data: { ids: [page] }, raw: String(page) }; } } }, log: quiet, runId });
+  const e = await run.scenario({ id: 's-1', title: 'pages', kind: 'read', covers: [] }, async (s) => {
+    const query = { page: 1 }, want = { outcome: 'ok', data: { ids: [1] } }, wrong = { outcome: 'ok', data: { ids: [{ id: 7 }] } };
+    const first = await s.call('app', 'list', query);
+    s.check('holds', first, { type: 'specified', basis: 'contract', value: want });
+    s.check('differs', first, { type: 'specified', basis: 'contract', value: wrong });
+    // The next step reuses the same objects, as a scenario that walks pages or adds rows does.
+    query.page = 2;
+    want.data.ids.push(2);
+    wrong.data.ids[0].id = 1;
+    await s.call('app', 'list', query);
+  });
+  run.finish();
+  const evidence = JSON.parse(fs.readFileSync(path.join(out, e.evidence), 'utf8'));
+  assert.deepEqual(evidence.calls.map((c) => c.input), [{ page: 1 }, { page: 2 }]);
+  assert.deepEqual(evidence.checks.map((c) => [c.status, c.expected.data.ids]), [['passed', [1]], ['failed', [{ id: 7 }]]]);
+  const results = JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8'));
+  assert.deepEqual(results.scenarios[0].checks[1].diffs.map((d) => [d.path, d.expected, d.actual]), [['ids[0]', { id: 7 }, 1]]);
+  assert.deepEqual(recheckResults(path.join(out, 'results.json'), { runId }).problems, []);
+});
