@@ -617,7 +617,7 @@ test('close: only Git saying that there is no repository skips the Git checks; a
   const broken = await of((root) => fs.writeFileSync(path.join(root, '.git'), 'gitdir: ./no-such-repository'));
   const b = close(broken);
   assert.deepEqual([b.exitCode, b.summary.completeness, topics(b), items(b, 'workspace', 'gap').length], [1, 'unverifiable', ['workspace'], 1]);
-  assert.match(items(b, 'workspace', 'gap')[0].detail, /Git failed.*not a git repository/);
+  assert.match(items(b, 'workspace', 'gap')[0].detail, /Git failed.*: fatal: \S/); // Git's own words, which differ between its versions
   if (!init(tmp())) return;
   // A project whose own ignore file names the workspace: nothing would be added.
   const byParent = await of((root) => { init(root); fs.writeFileSync(path.join(root, '.gitignore'), '.stepwitness/\n'); });

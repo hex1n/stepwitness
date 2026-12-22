@@ -223,7 +223,7 @@ function underGit(dir) {
  * Where the workspace lies: null outside a Git work tree, { failed } with what Git said when it could not tell, else
  * { top, nested } with `nested` the workspace's path from the top when it is not `.stepwitness` at the top.
  * Only Git's own statement that no repository is there means "outside". A link to a missing repository says "not a git
- * repository: <path>", and that is a failure.
+ * repository: <path>", or in later versions "gitfile does not point to a valid repository", and that is a failure.
  */
 function placeOf(workspace) {
   const dir = path.dirname(workspace);
