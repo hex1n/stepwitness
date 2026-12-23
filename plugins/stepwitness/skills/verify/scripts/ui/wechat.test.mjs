@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openSession } from './host.mjs';
 import { examine, fixtureServer } from './doctor.mjs';
+import { withoutBrowser } from '../testing/browser.mjs';
 import wechatPage, { bridgeAnswer } from './drivers/wechat-page.mjs';
 
 const made = [], tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-')); made.push(d); return d; };
@@ -26,7 +27,7 @@ test('what a driver replaces is in the header of the capture beside what the pro
 
 test('the page driver stops a write by every way a page can send it', async (t) => {
   const r = await examine(wechatPage);
-  if (!r.checks[0].ok && /needs/.test(r.checks[0].detail)) return t.skip(r.checks[0].detail);
+  if (!r.checks[0].ok && /needs/.test(r.checks[0].detail)) return withoutBrowser(t, r.checks[0].detail);
   assert.deepEqual(r.checks.filter((c) => !c.ok), []);
 });
 
@@ -42,5 +43,5 @@ test('a page sees the browser of WeChat and the app, and a payment gets the answ
     assert.match(plain.text, /in WeChat, payment get_brand_wcpay_request:cancel/);
     assert.match(plain.notes, /the page called getBrandWCPayRequest/);
     assert.match((await see({ getBrandWCPayRequest: 'get_brand_wcpay_request:ok' })).text, /payment get_brand_wcpay_request:ok/);
-  } catch (e) { if (/needs/.test(e.message)) return t.skip(e.message); throw e; } finally { await server.close(); }
+  } catch (e) { if (/needs/.test(e.message)) return withoutBrowser(t, e.message); throw e; } finally { await server.close(); }
 });

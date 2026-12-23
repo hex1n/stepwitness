@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { clientProblems, createScrubber, loadDriver, openSession, operationsOf, outcomeOf, paramsOf } from './host.mjs';
 import { examine, fixtureServer } from './doctor.mjs';
+import { withoutBrowser } from '../testing/browser.mjs';
 import { parseArgs, prepared, report } from './cli.mjs';
 import { closeRun } from '../results/close.mjs';
 import { readActions } from '../results/results.mjs';
@@ -406,7 +407,7 @@ test('doctor passes a driver that asks the gate, and fails one that does not, or
 
 test('the web driver stops a write by every way a page can send it', async (t) => {
   const driver = await loadDriver({ driver: 'web' }), r = await examine(driver);
-  if (!r.checks[0].ok && /needs/.test(r.checks[0].detail)) return t.skip(r.checks[0].detail);
+  if (!r.checks[0].ok && /needs/.test(r.checks[0].detail)) return withoutBrowser(t, r.checks[0].detail);
   assert.deepEqual(r.checks.filter((c) => !c.ok), []);
 });
 
@@ -415,7 +416,7 @@ test('a new page whose document was stopped does not hold the session; one that 
   const server = await fixtureServer(() => ({ '/start': { type: 'text/html', body: page }, '/help': { type: 'text/html', body: '<h1>help text</h1>' }, '/file.xlsx': { type: 'text/plain', body: 'x' } })), name = (n) => ({ do: 'click', target: { role: 'button', name: n } });
   let s;
   try {
-    try { s = await start(await loadDriver({ driver: 'web' }), { client: { origins: [server.base], reads: ['GET /help'], options: { url: `${server.base}/start`, proxy: 'direct' } } }); } catch (e) { if (/needs/.test(e.message)) return t.skip(e.message); throw e; }
+    try { s = await start(await loadDriver({ driver: 'web' }), { client: { origins: [server.base], reads: ['GET /help'], options: { url: `${server.base}/start`, proxy: 'direct' } } }); } catch (e) { if (/needs/.test(e.message)) return withoutBrowser(t, e.message); throw e; }
     const a = await s.run([name('template'), name('next'), { do: 'closePage' }]);
     assert.deepEqual(a.results.map((x) => x.ok), [true, true, false]);
     assert.match(a.where, /\/start$/);
@@ -450,7 +451,7 @@ test('a page: reconnecting to the same address preserves each handshake and an a
   let s;
   try {
     try { s = await start(await loadDriver({ driver: 'web' }), { client: { origins: [server.base], reads: ['WS /api/live'], outcome: { success: 'success' }, options: { url: server.base + '/start', proxy: 'direct' } } }); }
-    catch (e) { if (/needs/.test(e.message)) return t.skip(e.message); throw e; }
+    catch (e) { if (/needs/.test(e.message)) return withoutBrowser(t, e.message); throw e; }
     const click = (name) => ({ do: 'click', target: { role: 'button', name, exact: true } });
     const first = await s.run([click('connect'), { do: 'snapshot' }]);
     assert.match(first.results[1].snapshot, /closed/);
@@ -474,7 +475,7 @@ test('a page: no record holds a typed password or the login, and a socket that f
   fs.writeFileSync(path.join(dir, 'cookie.txt'), 'sid=login-cookie-1');
   let s;
   try {
-    try { s = await start(await loadDriver({ driver: 'web' }), { client: { dir, origins: [server.base], reads: ['POST /api/login', 'GET /inner', 'WS /api/live', 'WS /api/open'], options: { url: `${server.base}/start`, proxy: 'direct', cookies: { file: 'cookie.txt', url: server.base } } } }); } catch (e) { if (/needs/.test(e.message)) return t.skip(e.message); throw e; }
+    try { s = await start(await loadDriver({ driver: 'web' }), { client: { dir, origins: [server.base], reads: ['POST /api/login', 'GET /inner', 'WS /api/live', 'WS /api/open'], options: { url: `${server.base}/start`, proxy: 'direct', cookies: { file: 'cookie.txt', url: server.base } } } }); } catch (e) { if (/needs/.test(e.message)) return withoutBrowser(t, e.message); throw e; }
     const r = await s.run([{ do: 'fill', target: field('pin'), value: '270615', control: 'C1' }, { do: 'fill', target: field('name'), value: 'Ann', control: 'C2' }, name('sign in'), { do: 'snapshot' }, name('live'), name('open'), name('work')]);
     assert.deepEqual(r.results.map((x) => x.ok), Array(7).fill(true));
     assert.deepEqual([r.results[0], r.results[2]].map((x) => x.requests.map((q) => q.params)), [[{ v: '***' }], [{ p: '***' }]]);
@@ -535,4 +536,11 @@ test('the command line refuses unknown options, and reports a stopped request wi
   const r = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'do', '--run', tmp(), '--client', 'x', '[]'], { encoding: 'utf8' });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /no session of x is open/);
+});
+
+test('a browser test without a browser skips with its reason, and fails in CI', () => {
+  const skipped = [], t = { skip: (why) => skipped.push(why) };
+  for (const env of [{}, { CI: '' }, { CI: 'false' }]) withoutBrowser(t, 'needs Chrome', env);
+  assert.deepEqual(skipped, ['needs Chrome', 'needs Chrome', 'needs Chrome']);
+  assert.throws(() => withoutBrowser(t, 'needs Chrome', { CI: 'true' }), /may not skip in CI: needs Chrome/);
 });

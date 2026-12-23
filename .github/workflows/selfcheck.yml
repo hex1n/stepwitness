@@ -11,7 +11,7 @@ permissions:
 jobs:
   selfcheck:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -44,6 +44,10 @@ jobs:
       - name: Capture-check tests
         if: ${{ !cancelled() }}
         run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
+      # The browser tests fail here instead of skipping: scripts/testing/browser.mjs reads CI.
+      - name: Playwright and its Chromium for the browser tests
+        if: ${{ !cancelled() }}
+        run: npm install --global playwright@1.63.0 && playwright install --with-deps chromium
       - name: User-interface session tests
         if: ${{ !cancelled() }}
         run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs

@@ -106,7 +106,7 @@ codex plugin add stepwitness@stepwitness
 
 ## 维护：脚本自测
 
-技能目录 `plugins/stepwitness/skills/verify/scripts/` 中的五个工具使用 Node 自带的测试运行器。需要 Node 20 或更高版本。浏览器用例需要 Playwright 和浏览器，缺少时会跳过并给出原因。部分不变量测试使用 `scripts/testing/random.mjs` 的固定种子，失败时打印反例。
+技能目录 `plugins/stepwitness/skills/verify/scripts/` 中的五个工具使用 Node 自带的测试运行器。需要 Node 20 或更高版本。浏览器用例需要 Playwright 和浏览器：本机缺少时会跳过并给出原因，CI 会装好浏览器，在那里跳过就算失败（按环境变量 `CI` 判断）。部分不变量测试使用 `scripts/testing/random.mjs` 的固定种子，失败时打印反例。
 
 在仓库根目录运行 `bash ci/run-all.sh`，可以一次执行八个 Node 测试入口以及技能路由、链接、措辞、清单、UI 通用性和 Git 忽略规则检查。要单独验证页面会话，可运行以下命令。
 
