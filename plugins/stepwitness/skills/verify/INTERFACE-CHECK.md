@@ -84,9 +84,51 @@ is `skipped` and its body never runs. `body(s)` receives:
   that the code built, pass `{ ...observation, data: value }`. `expectation` is
   `{ type: 'specified'|'derived', basis, value, compare }` or `{ type: 'observed', compare }`.
   For `observed`, the baseline is `<baselineDir>/<file name of id>/<file name of name>.json`.
+- `s.read(observation, path)` → what an earlier call of this scenario returned at
+  `path` of its data, such as `rows[0].left`; without a path, all of its data. It goes
+  as it is into the `value` of a check or the input of a call. See "A value that the
+  run reads itself".
 - `s.compare(name, target, reference, { compare, expectedErrors })` → calls both
   `{ adapter, operation, input }` concurrently and records an equivalence check (source `derived`).
 - `s.remark(text)` → a remark on the scenario record.
+
+### A value that the run reads itself
+
+A check can compare an answer with what the store, a log or another interface holds at
+that time. That value can differ in each run. Put it in with `s.read`:
+
+```js
+const row = await s.call('store', 'stock.bySku', { sku });
+const page = await s.call('app', 'stock.get', { sku });
+s.check('stock as in the store', page, { type: 'derived', from: 'store-query', basis: 'stock.left of the item',
+  value: { outcome: 'ok', data: { left: s.read(row, 'rows[0].left'), unit: 'piece' } } });
+```
+
+The runner takes the value from its own record of the call. The evidence keeps which
+call it was and where the value stood. `results close` then compares this part of the
+expectation with the last delivered run by its source, not by its value. The source is
+the adapter, its `target` label, the operation, the input, the path, and the calls that
+changed the system before it in the scenario. In a write scenario with no ledger, each
+operation called before it counts as such. A change in one of these is a change of
+the expectation. So is a change in a stated part, such as `unit` here, in a rule or in
+the `basis`. Keep the value itself out of the `basis`.
+
+- Give each source an adapter of its own, and read it through `s.call`. A value that the
+  script gets in another way is a stated value.
+- Use the value as it is. The result of a calculation is a stated value, taken from the
+  answer's `data`. Where only the form differs, project it in the adapter of the source.
+- When the input of the read comes from an earlier answer, put that in with `s.read`
+  too: `s.call('store', 'row.byId', { id: s.read(first, 'items[0].id') })`. An ID on the
+  ledger and the ID of the run are recognised without it.
+- The type is `derived`. The answer that a check judges cannot be read for its own
+  expectation. A path that the answer does not hold blocks the scenario.
+- A value read in another answer of the entry under test shows that two answers agree.
+  The close lists each such pass. When nothing else is expected, the pass counts as
+  `target-code`, unless `from` is `invariant` and `basis` names what links the answers.
+- Such a check does not judge the value in the source. Check that against a stated
+  value: the row holds the amount that was sent.
+- A case table needs none of this: `expect.type` `reference` names the call that gives
+  the expectation.
 
 A scenario's status is the first that applies:
 
@@ -240,7 +282,8 @@ Expectation sources:
   invariant or a calculation. `basis` names the source and how the value follows
   from it. The check records source `derived`.
   - A value that an earlier call of the same run read from the system is `derived`
-    too. `basis` then names that call and the invariant that links the two reads.
+    too. `basis` then names that call and the invariant that links the two reads. Put it
+    in with `s.read`.
 - `{ "type": "observed" }`: the baseline `baselines/<file name of id>/<file name of result>.json`
   beside the case table (file names as under `run.scenario`), holding the scenario ID
   and check name it belongs to, when and against which target it was recorded, the
@@ -459,7 +502,12 @@ Each check also keeps what a second judgment needs: `kind` (`value`, `reference`
 then reference for a comparison), `compare` (its rules), `expectedErrors` for a
 comparison, and `expected` (the stated value, or for `observed` the baseline's result
 when one was compared). A check on a value that the scenario code derived, instead of
-one call's observation, has empty `calls` and keeps the value as `actual`.
+one call's observation, has empty `calls` and keeps the value as `actual`, with
+`builtFrom` for the call it was built from. A check or a call with a value from
+`s.read` keeps `reads`: `[{ at, call, path }]`, the keys of the value in the expected
+value or the input, the index of the call and the keys in its data. `target` of a call
+is the environment of its adapter when that is not the run's. The answer in `stdout` is
+a copy: scenario code that changes the data it was given does not change the record.
 
 The evidence file is written again after each call. A scenario that dies midway
 therefore leaves the calls that went out. A record in `results.json` lists
@@ -493,6 +541,7 @@ codes are those of the evidence receipt. Verdict codes:
 | `evidence-unreadable`, `evidence-id-mismatch` | The record's evidence file cannot be read, or is another scenario's. |
 | `check-not-rejudged` | The evidence lacks what a second judgment needs: a file from an earlier version, or a hand-made one. |
 | `check-status-mismatch` | The evidence file states one status, and its own observation and expectation give another. |
+| `read-mismatch` | A value kept as read in the run is not what the record of that call holds. |
 | `record-check-mismatch`, `record-status-mismatch` | The record in `results.json` disagrees with its evidence on a check, or on the scenario status. |
 | `no-observation` | A record says `passed` or `failed` and its evidence holds no call. |
 | `triggered-mismatch`, `called-mismatch`, `counts-mismatch`, `coverage-mismatch` | `triggered`, the called operations, the status counts or the coverage section differ from what the records and evidence give. |

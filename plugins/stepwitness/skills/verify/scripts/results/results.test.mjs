@@ -2011,10 +2011,10 @@ test('close: what a run reads is another expectation when the question, the sour
 });
 
 test('close: a value cannot be called read when the record of the run does not hold it, and a read does not hide a result that was moved to', async () => {
-  // A lending desk of a library: the due day is worked out, and the shelf keeps it.
+  // The desk of a library: the due day is worked out, and the shelf keeps it.
   const desk = (due, shelf = due) => ({ app: () => ({ due }), shelf: () => ({ due: shelf }) });
-  const read = async (s) => { const card = await s.call('shelf', 'card.get', {}); s.check('due', await s.call('app', 'loan.get', {}), derived({ due: s.read(card, 'due') })); };
-  const said = (n) => async (s) => { await s.call('shelf', 'card.get', {}); s.check('due', await s.call('app', 'loan.get', {}), { ...derived({ due: n }), reads: [{ at: ['data', 'due'], call: 0, path: ['due'] }] }); };
+  const read = async (s) => { const card = await s.call('shelf', 'card.get', {}); s.check('due', await s.call('app', 'book.get', {}), derived({ due: s.read(card, 'due') })); };
+  const said = (n) => async (s) => { await s.call('shelf', 'card.get', {}); s.check('due', await s.call('app', 'book.get', {}), { ...derived({ due: n }), reads: [{ at: ['data', 'due'], call: 0, path: ['due'] }] }); };
   assert.deepEqual((await secondRun([desk(9), said(9)], [desk(12), said(12)])).said, [1, 0, 0], 'a label of the script is no record');
   // A label written into the evidence counts only where the record bears it out, and the evidence no longer matches its pin.
   const w = oneOp();
@@ -2027,7 +2027,7 @@ test('close: a value cannot be called read when the record of the run does not h
   assert.deepEqual([r.summary.expectations.unexplained, r.summary.expectations.read], [1, 0]);
   assert.match(JSON.stringify(gaps(r)), /evidence-changed.*read-mismatch R \/ due/);
   // An expectation that moves to the result it contradicted needs the user, whether it was stated, turned into a read or read all along.
-  const state = (n) => async (s) => s.check('due', await s.call('app', 'loan.get', {}), derived({ due: n }));
+  const state = (n) => async (s) => s.check('due', await s.call('app', 'book.get', {}), derived({ due: n }));
   assert.deepEqual((await secondRun([desk(9), state(10)], [desk(9), read])).said, [1, 0, 1]);
   const moved = await secondRun([desk(9, 10), read], [desk(9), read]);
   assert.deepEqual([moved.said, gaps(moved.r).some((g) => /now equal what the target returned/.test(g.detail))], [[0, 1, 1], true]);

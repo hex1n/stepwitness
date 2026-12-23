@@ -35,7 +35,9 @@ that part, in the same run directory.
 
 3. For a scenario plan, read the scenario rows in `comparison.md`. An
    edit to the scenario or its dependencies can make the earlier verdict
-   unavailable. Unselected scenarios have no new verdict. When the entries or dependencies differ, the two results
+   unavailable. A case that was edited, or that expects something else, stands under
+   "Case or expectation changed" with its earlier status. Its new verdict can come
+   from that change. Say so in the report. Unselected scenarios have no new verdict. When the entries or dependencies differ, the two results
    do not show that a defect was fixed. Check the evidence of each case
    that did not pass. Name the cause.
 4. Run each check that the output lists under "Not run in this run directory yet",

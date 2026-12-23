@@ -126,6 +126,10 @@ runner writes the shared `scenario-results/1` format. Give the run its ID with
 - The ID of a record that the run created needs no entry when the ledger holds it:
   register the record, then expect its ID. The close compares such IDs by what created
   them. An expectation that also changes in another part still needs its entry.
+- A value that each run reads afresh needs no entry when the script puts it in with
+  `s.read`. INTERFACE-CHECK.md, "A value that the run reads itself", says how. The first
+  run after that change needs one entry for each check, because the form of the
+  expectation changed.
 - A new expectation that equals what the target returned where the check failed
   before needs `approvedBy`, naming where the user approved it. Moving an
   expectation to the result it contradicted hides a defect unless the user
