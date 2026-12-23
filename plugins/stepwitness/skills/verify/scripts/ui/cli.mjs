@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isEntry } from '../results/entry.mjs';
-import { assertNotSealed, withRunLock } from '../results/receipt.mjs';
+import { assertNotSealed, running, uiSession, withRunLock } from '../results/receipt.mjs';
 import { examine } from './doctor.mjs';
 import { loadClient, loadDriver, openSession } from './host.mjs';
 
@@ -56,8 +56,8 @@ async function open(opts) {
   const client = loadClient(opts.clients, opts.client), driver = await loadDriver(client), out = outOf(opts), steps = path.join(out, 'steps');
   const minutes = Number(opts.minutes ?? 30);
   if (!(minutes > 0)) throw new Error('--minutes is a positive number');
-  const alive = path.join(out, 'open.json'), before = fs.existsSync(alive) ? JSON.parse(fs.readFileSync(alive, 'utf8')) : null;
-  if (before && running(before.pid)) throw new Error(`a session of ${opts.client} is open in this run (process ${before.pid}); close it first`);
+  const alive = path.join(out, 'open.json'), before = uiSession(path.resolve(opts.run), opts.client);
+  if (before?.live) throw new Error(before.detail);
   const guardsFile = opts.guards && path.resolve(opts.guards), guards = guardsFile ? (await import(pathToFileURL(guardsFile).href)).default : {};
   const session = await openSession({ client, driver, out, runDir: path.resolve(opts.run), allowWrites: !!opts['allow-writes'], guards, guardsFile, minutes, scenario: opts.scenario });
   let reason, closeAnswer;
@@ -103,13 +103,13 @@ async function open(opts) {
   console.log('closed');
 }
 
-const running = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-
 /** Hand one request to the open session through its folder, and wait for the answer. */
 async function ask(opts, request) {
   need(opts, 'run', 'client');
   const out = outOf(opts), steps = path.join(out, 'steps'), alive = path.join(out, 'open.json');
   assertNotSealed(out);
+  const left = uiSession(path.resolve(opts.run), opts.client);
+  if (left && !left.live) throw new Error(left.detail);
   if (!fs.existsSync(alive)) throw new Error(`no session of ${opts.client} is open in ${opts.run}`);
   const { pid, name } = withRunLock(opts.run, () => {
     assertNotSealed(out);

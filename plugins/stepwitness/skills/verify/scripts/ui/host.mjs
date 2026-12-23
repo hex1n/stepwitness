@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assertNotSealed, withRunLock } from '../results/receipt.mjs';
+import { assertNotSealed, uiSession, withRunLock } from '../results/receipt.mjs';
 import { openBoundary } from '../results/boundary.mjs';
 
 export const CLIENTS_FILE = 'clients.json';
@@ -25,7 +25,7 @@ const at = (value, dotted) => dotted.split('.').reduce((v, k) => (v === null || 
 const HIDDEN = '***';
 const STATIC = /\.(m?js|css|map|wasm|png|jpe?g|gif|svg|ico|webp|avif|bmp|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav)$/i;
 const SECRET_NAME = /^(.*[-_.])?(\w*token|\w*password|\w*passwd|\w*pwd|\w*secret|(set-)?cookies?|authorization|credentials?|session[-_]?(id|key)?|api[-_]?key|access[-_]?key|private[-_]?key|ticket)$/i;
-const BODY_MAX = 200_000;
+const BODY_MAX = 200_000, HEAD_MAX = 2000;
 
 // ---------- what a request is ----------
 
@@ -171,7 +171,7 @@ export async function openSession(options) {
   withRunLock(runDir, () => {
     assertNotSealed(runDir);
     fs.mkdirSync(path.dirname(active), { recursive: true });
-    fs.writeFileSync(active, JSON.stringify({ pid: process.pid }), { flag: 'ax' });
+    try { fs.writeFileSync(active, JSON.stringify({ pid: process.pid }), { flag: 'ax' }); } catch (e) { throw e.code === 'EEXIST' ? new Error(uiSession(runDir, client.name).detail) : e; }
   });
   try {
     const session = await startSession(options);
@@ -237,6 +237,15 @@ async function startSession({ client, driver, out, runDir, allowWrites = false, 
     return (client.reads ?? []).some((r) => matches(r, operation)) ? { send: true } : { send: false, reason: 'not listed as a read' };
   }
 
+  /** The answer as the record holds it. Secrets go by the name of their field, so they go out before a long answer is cut, and an answer with no fields to read is kept by its length alone. */
+  function recorded(body) {
+    if (!body) return undefined;
+    const json = parse(body);
+    if (json === undefined || typeof json === 'string' || typeof json === 'number') return { omitted: 'not JSON with named fields, so a secret in it cannot be told apart', length: body.length };
+    const clean = scrub.value(json);
+    return body.length <= BODY_MAX ? clean : { head: JSON.stringify(clean).slice(0, HEAD_MAX), truncated: true, length: body.length };
+  }
+
   function keep(entry, extra = {}) {
     const line = ++count.requests, { params, response, turn: sentIn, label: its, late, matched, ...rest } = entry;
     const raw = { seq: line, ...rest, params: scrub.value(params), ...(response !== undefined && { response: scrub.value(response) }) };
@@ -294,8 +303,7 @@ async function startSession({ client, driver, out, runDir, allowWrites = false, 
         }
       }
       if (opening && o.outcome === 'ok') return;
-      const body = result.body ?? '', json = body.length <= BODY_MAX ? parse(body) : undefined;
-      keep({ ...base, late: sending.late, status: result.status, ...o, ms: Date.now() - sent, ...(callId && { callId }), ...(ledgerError && { ledgerError }), response: json ?? (body ? { head: body.slice(0, 2000), truncated: body.length > 2000 } : undefined) });
+      keep({ ...base, late: sending.late, status: result.status, ...o, ms: Date.now() - sent, ...(callId && { callId }), ...(ledgerError && { ledgerError }), response: recorded(result.body) });
     }
   }
   const hooks = {

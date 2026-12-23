@@ -128,6 +128,24 @@ export function withRunLock(dir, change) {
   }
 }
 
+/** Whether the process of a marker still runs. A number that was given to another process reads as running. */
+export const running = (pid) => { if (!(Number.isInteger(pid) && pid > 0)) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+/**
+ * What the markers of a client's UI session in a run say: null when there is none, else { live, detail }. When the owner is
+ * gone the detail names the files. Nothing removes them by itself: a write that the session sent may have no known outcome.
+ */
+export function uiSession(runDir, client) {
+  const files = ['active.json', 'open.json'].map((f) => path.join(runDir, 'ui', client, f)).filter((f) => fs.existsSync(f));
+  if (!files.length) return null;
+  const pids = files.map((f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')).pid; } catch { return null; } });
+  const live = pids.find(running), names = files.map((f) => f.split(path.sep).join('/')).join(' and '), pid = pids.find(Number.isInteger);
+  if (live !== undefined) return { live: true, detail: `a session of ${client} is open in this run (process ${live}); close it first` };
+  const ledger = path.join(runDir, 'ledger.jsonl');
+  return { live: false, detail: `the session of ${client} (${pid === undefined ? 'its marker names no process' : `process ${pid}`}) ended without closing and left ${names}. `
+    + `${fs.existsSync(ledger) ? `First reconcile ${ledger.split(path.sep).join('/')}: a write that it sent may have no known outcome, so read the actual state back and record it` : 'The run holds no write ledger, so no write of the session passed the gate'}. Then remove ${names}` };
+}
+
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 /** The tool that wrote a receipt: its name, the plugin version (null in a copy outside a plugin) and the hash of its core source file. */

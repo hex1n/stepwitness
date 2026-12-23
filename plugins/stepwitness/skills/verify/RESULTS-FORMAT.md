@@ -541,9 +541,11 @@ edit the file. A sealed run takes no more records.
 
 The local tools take a short exclusive lock beside the run for a change to the
 ledger, scope, UI session registration or delivery. A busy run refuses a second
-writer. If an owner died, inspect the PID in `<run>.stepwitness-lock` and the UI
-markers `ui/<client>/active.json` and `open.json`. Confirm the owner has stopped
-before removing a stale marker. Reconcile the ledger before resuming. These
+writer. If an owner died, inspect the PID in `<run>.stepwitness-lock`. A UI session
+leaves the markers `ui/<client>/active.json` and `open.json`. When its process is
+gone, `ui open`, `ui do` and `close --final` name the files that are left. First
+reconcile the ledger: a write that the session sent may have no known outcome.
+Then remove the named files. No tool removes them. These
 checks coordinate one local run. They cannot deduplicate calls across projects,
 machines or run directories. Close the UI sessions before the final delivery.
 

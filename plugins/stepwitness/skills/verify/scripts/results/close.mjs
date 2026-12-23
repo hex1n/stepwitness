@@ -11,7 +11,7 @@ import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { writeFacts } from './boundary.mjs';
 import { runSync } from './child.mjs';
 import { FORMAT, KINDS, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory, planGaps, scenariosOf } from './results.mjs';
-import { caseHashes, checkReceipt, checkRunId, deliveredBy, inventoryPin, sha256File, toolIdentity, withRunLock } from './receipt.mjs';
+import { caseHashes, checkReceipt, checkRunId, deliveredBy, inventoryPin, sha256File, toolIdentity, uiSession, withRunLock } from './receipt.mjs';
 import { changeLine, compareExpectations, expectationsOfRun } from './expectation.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
@@ -889,9 +889,8 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
   let reportFile = null;
   if (mode === 'final') {
     const ui = path.join(dir, 'ui');
-    if (fs.existsSync(ui) && fs.readdirSync(ui).some((c) => ['active.json', 'open.json'].some((f) => fs.existsSync(path.join(ui, c, f))))) {
-      throw new Error('an active UI session must close before delivery; reconcile interrupted calls first');
-    }
+    const open = (fs.existsSync(ui) ? fs.readdirSync(ui) : []).map((c) => uiSession(dir, c)).filter(Boolean);
+    if (open.length) throw new Error(`${open.some((s) => s.live) ? 'an active UI session must close before delivery' : 'a UI session was interrupted, and the run cannot be delivered yet'}: ${open.map((s) => s.detail).join('; ')}`);
     if (report === undefined) throw new Error('--final needs --report: the report that is delivered');
     reportFile = path.resolve(report);
     if (!fs.existsSync(reportFile) || !fs.statSync(reportFile).isFile()) throw new Error(`report ${report} is not a file`);

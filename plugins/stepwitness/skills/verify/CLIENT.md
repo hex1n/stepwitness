@@ -184,7 +184,7 @@ They lie in `RUN_DIR/ui/{client}/`:
 |---|---|
 | `capture.jsonl` | `request-capture/1`, for capture-check. Its header carries the target and the stand-ins. |
 | `actions.jsonl` | `control-actions/1`, for `results reached`. |
-| `requests.jsonl` | Each request with its parameters and its answer, without headers. |
+| `requests.jsonl` | Each request with its parameters and its answer, without headers. Secrets go out by field name before a JSON answer over 200,000 characters is cut to its head. An answer without named fields, such as XML or plain text, is kept by its length only. |
 | `snapshots/`, `shots/` | What the actions returned. |
 | `session.json` | The times, the timebox, the driver and its limits. |
 
@@ -194,6 +194,9 @@ A combined check of that operation cannot attribute the result to either client.
 A session that you open again in the same run directory adds to the same files. If
 `target` or the stand-ins changed, it does not open: the header of the capture speaks
 for every line. Give it another client name.
+
+If the process of a session was killed, the next `open` names the files that it left.
+Reconcile the write ledger first. Then remove those files and open the session again.
 
 ## WeChat
 

@@ -130,6 +130,20 @@ test('no record holds a secret: by field name, by a header seen, by a value the 
   assert.match(all, /list of orders for \*\*\*/);
 });
 
+test('an answer keeps no secret when it is cut, and one without named fields keeps only its length', async () => {
+  const secret = { phone: '555-0100', accessToken: 'token-in-answer' }, xml = '<user><phone>555-0100</phone><token>token-in-answer</token></user>';
+  const long = JSON.stringify({ rows: [secret], pad: 'x'.repeat(210_000), end: 1 }), bodies = [long, xml, 'phone 555-0100', '"token-in-answer"', '5550100', 'true', '[]', `${xml}${' '.repeat(210_000)}`];
+  const d = fake({ answer: (r) => ({ status: 200, body: bodies[JSON.parse(r.body).n] }) }), s = await start(d, { client: { redact: ['phone'] } });
+  await s.run(bodies.map((_, n) => ({ do: 'click', request: post(`${APP}/orders/query`, { n }) })));
+  await s.close();
+  for (const v of ['555-0100', '5550100', 'token-in-answer']) assert.ok(!recordsOf(s.out).includes(v), v);
+  const kept = lines(path.join(s.out, 'requests.jsonl')).map((l) => l.response);
+  assert.match(kept[0].head, /^\{"rows":\[\{"phone":"\*\*\*","accessToken":"\*\*\*"\}\],"pad":"xxx/);
+  assert.deepEqual([kept[0].truncated, kept[0].head.length, kept[0].length], [true, 2000, long.length]);
+  for (const n of [1, 2, 3, 4, 7]) assert.deepEqual(Object.keys(kept[n]), ['omitted', 'length'], bodies[n].slice(0, 40));
+  assert.deepEqual([kept[1].length, kept[5], kept[6]], [xml.length, true, []]);
+});
+
 test('the names of secrets cover a session key and a new password, and a flag about one stays readable', () => {
   const s = createScrubber();
   assert.deepEqual(s.value({ session_key: 'k1', sessionId: 'i1', newPassword: 'p1', user_pwd: 'p2', needPassword: true, session: { page: 1 }, passwordless: 'yes' }),
@@ -371,6 +385,32 @@ test('a live session prevents sealing and a delivered run takes no UI files', as
   await assert.rejects(open(), /sealed/);
   await assert.rejects(s.run([{ do: 'snapshot' }]), /closed/);
   assert.equal(recordsOf(runDir), before);
+});
+
+test('a session whose process was killed is named with its files, the ledger comes first, and nothing is removed', () => {
+  const runDir = writable(), dir = tmp(), cli = path.join(here, 'cli.mjs'), report = path.join(runDir, 'report.md'), at = (f) => path.join(runDir, 'ui', 'c', f);
+  fs.writeFileSync(report, 'local');
+  fs.writeFileSync(path.join(dir, 'mine.mjs'), `export default { describe: () => ({ name: 'mine', needs: [] }), open: async () => ({ where: () => 'x', snapshot: async () => 'x', close: async () => {}, act: async () => {} }) };`);
+  fs.writeFileSync(path.join(dir, 'clients.json'), JSON.stringify({ c: { driver: './mine.mjs', target: 't', shared: false, simulated: [] } }));
+  const call = (cmd, ...a) => spawnSync(process.execPath, [cli, cmd, '--run', runDir, '--client', 'c', ...a], { encoding: 'utf8' }), open = () => call('open', '--clients', path.join(dir, 'clients.json'));
+  // A process that has ended stands for the killed session: its number answers no signal.
+  const { pid } = spawnSync(process.execPath, ['-e', '']);
+  fs.mkdirSync(path.join(runDir, 'ui', 'c'), { recursive: true });
+  for (const f of ['active.json', 'open.json']) fs.writeFileSync(at(f), JSON.stringify({ pid }));
+  const said = (text) => { for (const f of ['active.json', 'open.json']) assert.ok(text.includes(at(f).split(path.sep).join('/')), text); assert.match(text, new RegExp(`process ${pid}`)); };
+  for (const r of [open(), call('do', '[]'), call('close')]) { assert.equal(r.status, 2); said(r.stderr); assert.match(r.stderr, /no write ledger.*Then remove/); }
+  createScope({ runDir, operations: ['E-02'], basis: 'local' });
+  const r = open();
+  said(r.stderr);
+  assert.match(r.stderr, /First reconcile \S+ledger\.jsonl: a write that it sent may have no known outcome.*Then remove/);
+  assert.throws(() => closeRun({ run: runDir, mode: 'final', report, log: () => {} }), (e) => { said(e.message); return /interrupted.*First reconcile/.test(e.message); });
+  assert.ok(fs.existsSync(at('active.json')) && fs.existsSync(at('open.json')));
+  // A marker cut short names no process, and the files are named all the same.
+  for (const f of ['active.json', 'open.json']) fs.writeFileSync(at(f), '');
+  assert.match(open().stderr, /names no process.*active\.json/);
+  // A live owner is told apart: the session is to be closed, and no file is to be removed.
+  fs.writeFileSync(at('active.json'), JSON.stringify({ pid: process.pid }));
+  assert.match(open().stderr, new RegExp(`is open in this run \\(process ${process.pid}\\); close it first`));
 });
 
 test('writes need a run directory with effect facts', async () => {
