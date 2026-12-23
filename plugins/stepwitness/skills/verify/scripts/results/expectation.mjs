@@ -82,6 +82,54 @@ export function expectationsOfRun(dir, records) {
   return out;
 }
 
+// ---------- what a check asserted, for a reader ----------
+
+const SHOWN_MAX = 160;
+/** A value as text, cut at SHOWN_MAX with a note that says so and where the whole of it is. */
+export function shown(value, where) {
+  const t = typeof value === 'string' ? value : canonical(value);
+  return t.length <= SHOWN_MAX ? t : `${t.slice(0, SHOWN_MAX)}……（共 ${t.length} 字，全文见 ${where}）`;
+}
+
+/** The part of a stated result that the rules judge, where plain paths name it; else all of its data. */
+function judgedPart({ value, rules }) {
+  if (value?.outcome === 'error') return `业务错误 ${value.code}${value.message === undefined ? '' : `：${value.message}`}`;
+  const paths = rules?.paths, at = (p) => p.split('.').reduce((v, k) => v?.[k], value?.data);
+  if (!paths?.length || paths.some((p) => p.includes('[') || at(p) === undefined)) return value?.data;
+  return Object.fromEntries(paths.map((p) => [p, at(p)]));
+}
+
+/** One check in words: what it held the answer to, and where that came from. `a` is an entry of a record's `asserted`. */
+export function assertedText(a, where) {
+  const e = a.expectation, source = [a.basis, a.from && `（${a.from}）`].filter(Boolean).join('');
+  if (e?.kind === 'reference') return `与参照 ${e.reference.adapter} ${e.reference.operation} 的答复一致`;
+  if (e?.kind === 'observed') return `与先前记录的答复一致 ${shown(judgedPart(e), where)}`;
+  return `${e ? shown(judgedPart(e), where) : a.check} ← ${source || '没有写出处'}`;
+}
+
+const NUMBER = /(?<![\w:-]|\d\.|第\s?)\d+(?:,\d{3})*(?:\.\d+)?(?![\w:-]|\.\d)(%?)/g;
+const numbersIn = (text) => [...String(text).matchAll(NUMBER)].map((m) => ({ text: m[0], n: Number(m[0].replace(/[,%]/g, '')), percent: m[1] === '%' }));
+/** Every number a value holds: numbers, those inside its texts, and the length of each list. */
+function numbersOf(v, out = new Set()) {
+  if (typeof v === 'number') out.add(v);
+  else if (typeof v === 'string') { if (v.trim() !== '' && Number.isFinite(Number(v))) out.add(Number(v)); for (const x of numbersIn(v)) out.add(x.n); }
+  else if (Array.isArray(v)) { out.add(v.length); v.forEach((x) => numbersOf(x, out)); }
+  else if (v && typeof v === 'object') Object.values(v).forEach((x) => numbersOf(x, out));
+  return out;
+}
+
+/**
+ * The numbers that a planned result names and that no asserted value holds, as they stand in the text. A cue for the
+ * reader and no verdict: it compares digits, so another unit, a duration or a count in words shows up or slips by. Empty
+ * when a check states no value of its own, such as a comparison with a reference: then there is nothing to look in.
+ */
+export function numbersNotAsserted(text, asserted) {
+  if (!asserted.length || asserted.some((a) => a.expectation && a.expectation.kind !== 'value')) return [];
+  const held = new Set();
+  for (const a of asserted) numbersOf(a.expectation ? a.expectation.value : a.check, held);
+  return [...new Set(numbersIn(text).filter((x) => !held.has(x.n) && !(x.percent && held.has(x.n / 100))).map((x) => x.text))];
+}
+
 const brief = (v) => { const t = canonical(v); return t.length > 80 ? `${t.slice(0, 77)}...` : t; };
 
 /**

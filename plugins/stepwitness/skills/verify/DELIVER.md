@@ -19,6 +19,8 @@ table one line: its conclusion and its path. Such tables are:
 - the read-only confirmation of the automatic queries;
 - the scenario table in `delivery/facts.md` when the inventory has scenarios.
   Link the table and explain missing links, missing evidence and limited checks.
+  Read each row first: does the asserted value say what the expected result says? If
+  not, correct the case from its source and run it again.
   Keep this run separate from the feature's history.
 - the verdict of each scenario or comparison ID;
 - the coverage of each inventory item;

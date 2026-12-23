@@ -1,5 +1,6 @@
 // A planned relationship is never evidence of a click, a call or a business result.
 import path from 'node:path';
+import { assertedText, numbersNotAsserted } from './expectation.mjs';
 import { matchesItem } from './receipt.mjs';
 import { callsOf, outcomeLinks, reaches, readActions, scenariosOf } from './results.mjs';
 
@@ -57,10 +58,46 @@ function expectationOf(scene) {
     `${id} ${text} → ${names(checks) || '未关联检查'}`)].join(' · ');
 }
 
+/** Where the whole evidence of a record lies, from the run directory; with the run in front when several runs are shown. */
+const evidenceOf = (r) => path.posix.join(r.run ?? '', path.posix.dirname(r.file ?? ''), r.evidence ?? '');
+
+/**
+ * What the checks behind a scenario really asserted: [{ record, a }]. The plan states the expected result and a case
+ * states its value, in two files; nothing but a reader can tell whether they say the same.
+ */
+export function assertionsOf(scene, records) {
+  const wanted = scene.requiredChecks && new Set(scene.requiredChecks.map((p) => JSON.stringify([p.case, p.check]))), seen = new Set();
+  return records.flatMap((record) => (record.asserted ?? []).filter((a) => !wanted || wanted.has(JSON.stringify([record.id, a.check]))).map((a) => ({ record, a })))
+    .filter(({ record, a }) => { const k = JSON.stringify([record.run, record.file, record.id, a.check]); return !seen.has(k) && seen.add(k); });
+}
+
+/** The records that a scenario's verdict rests on, or those that name it when it has none. */
+const recordsBehind = (scene, verdict, records) => (verdict?.cases?.length ? verdict.cases : records ?? []);
+
+/** The numbers of the planned result that no asserted value holds, for a scenario that counts as passed. */
+export function missingNumbers(scene, verdict) {
+  if (!['passed', 'stand-in', 'unstated'].includes(verdict?.state)) return [];
+  return numbersNotAsserted([scene.expect, ...(scene.outcomes ?? []).map((o) => o.text)].join('\n'), assertionsOf(scene, verdict.cases).map((x) => x.a));
+}
+
+/** The checks of one record or of several, as one text: each names its case, and its check when the case has several. */
+export function assertionText(list) {
+  const several = new Set(list.filter((x) => list.some((y) => y !== x && y.record === x.record)).map((x) => x.record));
+  return list.map(({ record, a }) => {
+    const d = a.status === 'failed' && a.diff, value = (v) => (v === undefined ? '没有这一项' : JSON.stringify(v));
+    return `${record.id}${several.has(record) ? `/${a.check}` : ''}：${assertedText(a, evidenceOf(record))}${d ? `，实际 ${d.path} 为 ${value(d.actual).slice(0, 80)}` : ''}`;
+  }).join('；');
+}
+
 function statusText(scene, verdict) {
   if (scene.expect.includes('NEEDS-DECISION')) return '预期待定';
   if (!verdict) return '计划';
   return labels[verdict.state] + (verdict.missing.length ? `（${verdict.missing.join('、')}）` : '');
+}
+
+function asserts(scene, verdict, records) {
+  const text = assertionText(assertionsOf(scene, recordsBehind(scene, verdict, records))), numbers = missingNumbers(scene, verdict);
+  return `${text || '—'}${numbers.length ? `（预期里的 ${numbers.join('、')} 不在断言的值里，请核对）` : ''}`;
 }
 
 /** Each row is one inventory scenario. With no execution records this is a plan only. */
@@ -69,8 +106,10 @@ export function scenarioTable(items = [], { scope, scenarios = scenariosOf({ ite
   const byId = new Map(items.map((i) => [i.id, i]));
   const operated = operatedControls(runs, scopePin);
   const lines = scope ? ['', `## 场景验收表 · ${scope}`, '',
-    '控件操作按本表范围统计。接口到达需要只覆盖该场景且明确点名接口的调用记录。两者都不能单独证明业务通过。', ''] : [];
-  lines.push('| 场景 | 页面控件 | 关联接口 | 预期结果 | 验证状态 | 对应要求 |', '|---|---|---|---|---|---|');
+    '控件操作按本表范围统计。接口到达需要只覆盖该场景且明确点名接口的调用记录。两者都不能单独证明业务通过。',
+    '“通过”表示系统的答复与“用例断言”一致。断言与“预期结果”是不是一个意思，工具不判断，请逐行对照。', ''] : [];
+  const head = ['场景', '页面控件', '关联接口', '预期结果', ...(records ? ['用例断言 ← 出处'] : []), '验证状态', '对应要求'];
+  lines.push(`| ${head.join(' | ')} |`, `|${head.map(() => '---|').join('')}`);
   for (const scene of scenarios) {
     const historical = records?.filter((r) => r.covers?.includes(scene.id) && !r.limits.includes('unverified evidence'));
     const mine = historical?.filter((r) => matchesItem(scopePin, r.pinnedInventory, scene.id, r.covers));
@@ -94,7 +133,7 @@ export function scenarioTable(items = [], { scope, scenarios = scenariosOf({ ite
       const proof = !records ? '' : observed.length ? '（已到达）' : '（未证实）';
       operationNames.push(title(op) + detail + proof);
     }
-    const row = [title(scene), join(controlNames, scene.controls), join(operationNames, scene.operations), expectationOf(scene), statusText(scene, states?.get(scene.id)), (scene.clauses ?? [scene.basis]).join(', ')];
+    const row = [title(scene), join(controlNames, scene.controls), join(operationNames, scene.operations), expectationOf(scene), ...(records ? [asserts(scene, states?.get(scene.id), mine)] : []), statusText(scene, states?.get(scene.id)), (scene.clauses ?? [scene.basis]).join(', ')];
     lines.push(`| ${row.map(cell).join(' | ')} |`);
   }
   return lines;

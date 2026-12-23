@@ -9,6 +9,7 @@ import { runCheck } from '../capture-check/core.mjs';
 import { openRun } from '../interface-check/core.mjs';
 import { runTable } from '../interface-check/cli.mjs';
 import { closeRun } from './close.mjs';
+import { numbersNotAsserted } from './expectation.mjs';
 import { writePlan } from './plan.mjs';
 import { rerun } from './rerun.mjs';
 import { loadInventory, reachedResults } from './results.mjs';
@@ -447,6 +448,63 @@ test('scenario table links planned controls to operations without borrowing anot
   put(p.inventory, inventory);
   put(capture, '{"format":"control-actions/1"}');
   assert.match(row(status(p, { feature: 'feat' }).text, 'S1'), /无动作证据/);
+});
+
+test('scenario table: the planned result, what the cases asserted and where the value came from stand side by side, and a number that no assertion holds is pointed out', async () => {
+  const fee = (id, data, over = {}) => one(id, id, over.covers ?? 'S1', { expect: { type: 'specified', from: 'document', basis: 'docs/req.md §3', value: { outcome: 'ok', data } }, ...over.case });
+  const go = async (expect, cases, answers, over = {}) => {
+    const p = project({ inventory: plan([{ ...scene('S1', 'rule', ['R1']), expect, ...over.scene }]), cases, answers });
+    put(p.adapters, { app: { command: [process.execPath, 'app.mjs'], simulated: [] }, old: { command: [process.execPath, 'app.mjs'], simulated: [] } });
+    const dir = await run(p, '20261201-0900', { target: REAL }), { items } = JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8'));
+    const row = (text) => text.split('\n').find((l) => l.startsWith('| S1 '));
+    const inRun = row(fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8')), cells = inRun.split(' | ');
+    return { expected: cells[3], asserted: cells[4], state: cells[5], pointed: items.filter((i) => i.topic === 'assertions').map((i) => [i.kind, ...i.ids]), across: row(status(p, { feature: 'feat' }).text).split(' | ')[4] };
+  };
+  // The case asserts 7 where the plan says 5, and the system wrongly answers 7: the check passes, and the row shows both.
+  const wrong = await go('the fee is 5', [fee('a', { fee: 7 })], { a: { fee: 7 } });
+  assert.deepEqual([wrong.expected, wrong.state], ['the fee is 5', '通过']);
+  assert.equal(wrong.asserted, 'a：{"fee":7} ← docs/req.md §3（document）（预期里的 5 不在断言的值里，请核对）');
+  assert.equal(wrong.across, wrong.asserted);
+  assert.deepEqual(wrong.pointed, [['judgment', 'S1: 5 of "the fee is 5"; asserted a：{"fee":7} ← docs/req.md §3（document）']]);
+  const right = await go('the fee is 5', [fee('a', { fee: 5 })], { a: { fee: 5 } });
+  assert.deepEqual([right.asserted, right.pointed], ['a：{"fee":5} ← docs/req.md §3（document）', []]);
+  // A long value is cut, and says so; the number is looked for in the whole of it.
+  const rows = Array.from({ length: 80 }, (_, i) => ({ row: `r${i}` })).concat({ fee: 5 }), long = await go('the fee is 5', [fee('a', rows)], { a: rows });
+  assert.match(long.asserted, /^a：\[\{"row":"r0"\}.*……（共 \d+ 字，全文见 interface\/evidence\/a-[0-9a-f]{16}\.json） ← docs/);
+  assert.match(long.across, /全文见 20261201-0900\/interface\/evidence\/a-/);
+  assert.deepEqual(long.pointed, []);
+  // Only the parts that the rules judge, where they are named by plain paths.
+  const part = await go('the fee is 5', [fee('a', { fee: 5, note: 'x' }, { case: { compare: { paths: ['fee'] } } })], { a: { fee: 5, note: 'y' } });
+  assert.match(part.asserted, /^a：\{"fee":5\} ← /);
+  // A comparison states no value, so there is no number to look for.
+  const reference = await go('the fee is 5', [one('a', 'a', 'S1', { expect: { type: 'reference', adapter: 'old' } })], { a: { fee: 7 } });
+  assert.deepEqual([reference.asserted, reference.pointed], ['a：与参照 old a 的答复一致', []]);
+  // A failure gives what came instead, and a scenario that did not pass is not pointed at twice.
+  const failed = await go('the fee is 5', [fee('a', { fee: 5 })], { a: { fee: 7 } });
+  assert.deepEqual([failed.asserted, failed.state, failed.pointed], ['a：{"fee":5} ← docs/req.md §3（document），实际 fee 为 7', '失败', []]);
+  // Named checks only: another case of the scenario proves nothing for it.
+  const named = await go('the fee is 5', [fee('a', { fee: 5 }), fee('b', { fee: 7 })], { a: { fee: 5 }, b: { fee: 7 } }, { scene: { requiredChecks: [{ case: 'a', check: 'result' }] } });
+  assert.equal(named.asserted, 'a：{"fee":5} ← docs/req.md §3（document）');
+});
+
+test('assertions: digits are looked for as values, and what is no stated number is left alone', () => {
+  const of = (text, value, kind = 'value') => numbersNotAsserted(text, [{ check: 'result', expectation: { kind, value: { outcome: 'ok', data: value } } }]);
+  assert.deepEqual(of('手续费为 5 元', { fee: 7 }), ['5']);
+  for (const [text, value] of [['手续费为 5 元', { fee: '5.00' }], ['返回 2 条', [{}, {}]], ['费率 5%', { rate: 0.05 }], ['余额 1,000', { left: 1000 }], ['见第 3 条、R3、2026-12-23 10:00 和 v2', {}], ['状态变为已完成', { state: 'DONE' }]]) assert.deepEqual(of(text, value), [], text);
+  assert.deepEqual(of('先扣 5 元，再退 3 元', { note: '退 3 元' }), ['5']);
+  assert.deepEqual([of('手续费为 5 元', { fee: 7 }, 'reference'), of('手续费为 5 元', { fee: 7 }, 'observed'), numbersNotAsserted('5', [])], [[], [], []]);
+  // A page rule is its own statement.
+  assert.deepEqual(numbersNotAsserted('at most 100 per page, never 200', [{ check: 'params.size: integer 1..100', expectation: null }]), ['200']);
+});
+
+test('close: a case that no scenario names is listed with its title and what it asserted, in facts.md and not in the output', async () => {
+  const p = project({ answers: { a: { fee: 7 } }, cases: [one('A', 'a', 'OP-A', { title: 'the fee is 5', expect: { type: 'specified', basis: 'docs/req.md §3', value: { outcome: 'ok', data: { fee: 7 } } } })], inventory: { items: [op('OP-A', 'a')] } });
+  const dir = await run(p, '20261201-0900', { target: REAL, deliver: false }), lines = [];
+  closeRun({ run: dir, mode: 'preview', log: (l) => lines.push(l) });
+  const listed = '- passed · the fee is 5 · A：{"fee":7} ← docs/req.md §3';
+  assert.ok(fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8').endsWith(`${listed}\n`));
+  assert.ok(!lines.includes(listed));
+  assert.match(lines.at(-1), /^What the 1 case\(s\) outside the scenario table asserted/);
 });
 
 test('scenario table keeps limited evidence, shared cases and pending decisions distinct', async () => {

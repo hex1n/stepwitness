@@ -2,7 +2,7 @@
 // delivery summary and the facts a report quotes. Preview, final and check share one reconciliation.
 import fs from 'node:fs';
 import { assessed, comparableStatus, declaredCases, dependenciesOf, scenarioComparison, scenarioCounts, scenarioStates } from './assessment.mjs';
-import { scenarioSummary, scenarioTable } from './scenario-view.mjs';
+import { assertionText, assertionsOf, missingNumbers, scenarioSummary, scenarioTable } from './scenario-view.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recheckCapture } from '../capture-check/core.mjs';
@@ -774,6 +774,14 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
   if (limited.length) add('judgment', 'limits', 'these comparisons do not establish all business expectations', limited.map((s) => `${s.id}: ${s.limits.join(', ')}`));
   if (bySource.derived) add('judgment', 'verdicts', `${bySource.derived} scenario(s) passed on a derived expectation: the report names what each value was derived from, and that it does not come from the response under test`);
 
+  // What a case asserts and what the plan expects stand in two files. Whether they mean the same is for a reader; a number
+  // of the plan that no asserted value holds is a fact that the tool can point at.
+  const unlike = scenariosOf(inventory).flatMap((scene) => {
+    const verdict = states.get(scene.id), numbers = missingNumbers(scene, verdict);
+    return numbers.length ? [`${scene.id}: ${numbers.join(', ')} of "${scene.expect}"; asserted ${assertionText(assertionsOf(scene, verdict.cases))}`] : [];
+  });
+  if (unlike.length) add('judgment', 'assertions', `${unlike.length} scenario(s) passed while a number of the planned result stands in no value that their checks assert. This compares digits and not meaning: read each row of the scenario table, correct a case that asserts the wrong value and run it again`, unlike);
+
   // Work the request called for that is not done, stated as such.
   const unfinished = [
     ...[...states.values()].filter((s) => s.missing.length).map((s) => `scenario ${s.id}: ${s.missing.join(', ')}`),
@@ -870,6 +878,11 @@ function factsText(r) {
   return lines.join('\n') + '\n';
 }
 
+/** What each case asserted that no scenario of the table shows, one line per case. */
+const looseAssertions = (r) => r.judged.filter((s) => s.layer === 'interface' && s.triggered && !s.covers?.some((id) => r.states.has(id)))
+  .map((s) => `- ${s.status} · ${s.title} · ${assertionText(s.asserted.map((a) => ({ record: s, a }))) || `${s.id}：没有断言`}`);
+const LOOSE = ['', '## 用例断言了什么 · 不属于场景表的用例', '', '“passed”表示系统的答复与断言一致。标题和断言是不是一个意思，工具不判断，请逐行对照。', ''];
+
 const pin = (dir, files) => files.map((f) => ({ path: posix(path.relative(dir, f)), sha256: sha256File(f) })).sort((a, b) => a.path.localeCompare(b.path));
 
 /**
@@ -930,10 +943,10 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     ...(r.states.size && { scenarioCounts: r.scenarioCounts, scenarioVerdicts: [...r.states.values()].map(({ id, name, state, missing }) => ({ id, name, state, missing })) }),
     items: r.items, unfinished: r.unfinished,
   };
-  const text = factsText(r);
+  const text = factsText(r), loose = looseAssertions(r);
   if (mode !== 'check') {
     fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'facts.md'), text);
+    fs.writeFileSync(path.join(outDir, 'facts.md'), loose.length ? `${text}${[...LOOSE, ...loose].join('\n')}\n` : text);
     if (mode === 'final') {
       summary.report = { path: posix(path.relative(dir, reportFile)), sha256: sha256File(reportFile) };
       summary.files = pin(dir, walk(dir, (f) => f === outDir));
@@ -941,6 +954,7 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     fs.writeFileSync(summaryFile, JSON.stringify(summary, null, 1) + '\n');
   }
   for (const line of text.trimEnd().split('\n')) log(line);
+  if (loose.length && mode !== 'check') log(`What the ${loose.length} case(s) outside the scenario table asserted, with the source of each value: ${posix(path.join(outDir, 'facts.md'))}, last section`);
   if (mode === 'final') log(`delivered: ${summary.report.path}; the run directory is sealed`);
   return { summary, exitCode: r.gaps.length ? 1 : 0 };
 }

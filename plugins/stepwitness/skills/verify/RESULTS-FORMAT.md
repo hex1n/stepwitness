@@ -151,6 +151,16 @@ An explicit empty list means that kind does not apply. `close` shows this run
 in `delivery/facts.md`. `status --feature NAME` prints the table across runs
 without changing the plan. All three keep the source column.
 
+The tables of `close` and `status` put three things side by side: the expected
+result of the plan, the value that each check behind the verdict asserted, and the
+`basis` and `from` of that value. `passed` means that the answer agrees with the
+assertion. It does not mean that the assertion says what the plan says: a case that
+asserts 7 where the plan says 5 passes when the system wrongly returns 7. The tool
+does not compare the two texts. It points out one fact, a number of the plan that no
+asserted value holds, in the row and under the topic `assertions`. A unit, a
+duration or a count in words can cause that, and a wrong word never does. Read each
+row. A case under no scenario is listed below the table with its title.
+
 An action shows that a control was operated within the displayed scope. It
 does not assign the click to a scenario. Only a case covering one scenario
 can supply a missing link through `covers`. An operation needs that case to
@@ -672,6 +682,7 @@ nothing judged cannot.
 | `workspace` | Git ignores the workspace. The workspace is `.stepwitness` at the root of its repository. Outside a repository, neither applies. A Git command that fails for another reason is a gap that quotes Git. A path that Git neither tracks nor ignores, created outside the workspace since the run directory was made, is listed for the report to state. Git lists a new directory as one path, and a file added to an older untracked directory is not seen. |
 | `credentials` | No text file of the run holds a credential pattern. The scan covers files, not what a session printed. |
 | `origins` | Only for passed interface checks on a stated value. A value read from the code under test, and a value that does not say where it came from, are each listed for the report to state. |
+| `assertions` | Only for passed scenarios with a number in the planned result that no asserted value holds: each is listed for the report to state. See "Scenario table". |
 | `expectations` | Only for interface checks. The baseline is the run of `prior.run`, or else the newest delivered run beside this directory, delivered before it, that judged a scenario this run judged; a delivered run that differs from what it pinned is not used. Each check's expectation (source, basis, value, baseline or reference call, rules and expected errors), read from the evidence, is compared with the baseline's. A change, or a check gone from a scenario that passed or failed here, needs its entry in `expectationChanges`; without one it is a gap. A changed value that equals what the target returned in the baseline run, where the check failed, is a gap unless its entry has `approvedBy`. A check new in this run has nothing to compare. A baseline delivered by an earlier version keeps only its report, so it is listed for the report to state. The summary's `expectations` gives the baseline and the counts. |
 | `delivery` | In `--check`: the directory is sealed and unchanged. |
 

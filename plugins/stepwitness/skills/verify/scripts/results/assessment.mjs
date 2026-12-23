@@ -53,7 +53,12 @@ export function assess(record, result, run) {
     else if (flags.some((f) => ['unjudged-expectation', 'rule-matches-nothing'].includes(f))) limit('partial');
   }
   if (!record.expectationSources?.length && record.status === 'passed') limits.add('no source');
-  return { ...record, environment, mixed, class: kind, simulated, caseKey, pathKey, limits: [...limits], limitedChecks, versions, version: versions[environment] ?? null };
+  // What each check held the answer to, for the tables that a reader judges by.
+  const asserted = checks.map((c) => {
+    const ev = result.expectations.get(`${record.id}\u0000${c.name}`)?.expectation;
+    return { check: c.name, status: c.status, basis: ev?.basis ?? c.basis ?? null, from: ev?.from ?? c.from ?? null, expectation: ev ?? null, diff: c.diffs?.[0] ?? null };
+  });
+  return { ...record, environment, mixed, class: kind, simulated, caseKey, pathKey, limits: [...limits], limitedChecks, asserted, versions, version: versions[environment] ?? null };
 }
 
 export function assessed(result, run) {
