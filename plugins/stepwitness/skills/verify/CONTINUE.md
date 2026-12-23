@@ -93,16 +93,16 @@ its own directory:
 1. Read `run.json`, the files that it names and the newest files of the directory.
 2. Run `results close --preview`. It lists what is missing.
 3. Read again the files of the routing rows that match.
-4. Check the ledger before any other write. Find each write attempt with no known
-   outcome and each created record that is not cleaned. Read the actual state
-   back, and record the read on the ledger.
+4. List unresolved attempts and uncleaned records first. Apply “Resume before
+   sending” in WRITE.md before any further write. A count alone never authorizes
+   a retry. Keep each remaining obligation in the report.
 5. Add the interruption to `run.json`, under `interruptions`. Give the time of the
    stop, the time of the resumption and the reason.
 6. Keep the steps that are done. A case can have a `passed` or `failed` verdict
    on record. Do not run it again, unless its script or expectation changed. The
    diagnostic retry in "Failures" of SKILL.md is the other exception.
-7. Do not send again a write that succeeded, unless its script and its input
-   changed.
+7. Never replay a confirmed write. A changed script and input need a separate
+   assessment of the new operation and its remaining scope.
 8. Run the cases that remain. Give the runner a new `--out` directory inside the
    run directory.
 

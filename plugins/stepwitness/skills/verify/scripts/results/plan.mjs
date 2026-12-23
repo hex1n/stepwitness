@@ -2,11 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { posix } from './close.mjs';
+import { scenarioTable, cell } from './scenario-view.mjs';
 import { VIEWS, loadInventory, planGaps, scenariosOf } from './results.mjs';
 import { findWorkspace } from './status.mjs';
 
 export const PLAN_FILE = 'scenario-plan.md';
-const cell = (t) => String(t ?? '').replace(/\s+/g, ' ').replace(/\|/g, '\\|');
 
 /** The plan as Markdown lines: one table per view, then the statements with the scenarios that show each. */
 function planPage(feature, inventory, open) {
@@ -17,7 +17,7 @@ function planPage(feature, inventory, open) {
   for (const v of VIEWS) {
     const mine = all.filter((s) => s.view === v);
     out.push('', `## ${v} (${mine.length})`, '');
-    if (mine.length) out.push('| ID | Condition | Expected | Shows |', '|---|---|---|---|', ...mine.map((s) => `| ${s.id} | ${cell(s.name)} | ${cell(s.expect)} | ${(s.clauses ?? [s.basis]).join(', ')} |`));
+    if (mine.length) out.push(...scenarioTable(inventory.items, { scenarios: mine }));
     else out.push(inventory.notApplicable?.[v] ? `None: ${cell(inventory.notApplicable[v])}` : 'None, and no reason is on record.');
   }
   for (const b of (inventory.basis ?? []).filter((x) => x.clauses)) {

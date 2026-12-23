@@ -14,7 +14,21 @@ that part, in the same run directory.
 2. Run the `rerun` command that `results status` prints. Give it the request as
    the user put it. It makes the run directory, runs the saved case tables, writes
    `comparison.md` and prints the preview of the close.
-3. Read the evidence of each case that did not pass. Name the cause.
+
+   For an incremental request, add `--affected`. Check that the saved
+   assertions still express the current expectations. The command selects
+   read cases for changed or unresolved scenarios within the saved scope.
+   Review newly added IDs separately, even when the old filter matches.
+   It includes linked checks that need to run together. If no read case
+   qualifies, report what remains open and stop the repeat. For a fresh
+   verification after a fix or an unconfirmed deployment, run the full
+   saved selection. A change in the system alone can escape detection.
+
+3. For a scenario plan, read the scenario rows in `comparison.md`. An
+   edit to the scenario or its dependencies can make the earlier verdict
+   unavailable. Unselected scenarios have no new verdict. When the entries or dependencies differ, the two results
+   do not show that a defect was fixed. Check the evidence of each case
+   that did not pass. Name the cause.
 4. Run each check that the output lists under "Not run by this command". The
    harness gives its call. If you leave one out, give the reason under
    `prior.notJudged` in `run.json`. A check under "Left out" stays out. Offer it to
@@ -30,8 +44,9 @@ that part, in the same run directory.
   case on a shared environment without its approval.
 - Do not change an expectation to make a case pass. The comparison names a case
   table that changed since the earlier run.
-- A fix is shown by a case that failed before and passes now on the deployed
-  system. If the version that runs is not on record, say so.
+- A fix needs a comparable pass of the failed case on the deployed system.
+  Keep the entry and its dependencies the same. A different entry is a new
+  observation. List limited checks as such, even when the comparison passed. If the version that runs is not on record, say so.
 
 ## The report
 
@@ -41,7 +56,7 @@ Write it in the user's language, in at most 40 lines. Do not copy the tables of
 - the first line of `delivery/facts.md`, and what it means for the user
 - what is fixed, what still fails and what fails for the first time, by cause and
   not by case, each with one evidence path
-- the counts of the statuses
+- the business scenario counts for this repeat and the separate case counts
 - what stays untested, unlisted or tested only with stand-ins, from
   `results status`
 - the environment and its version, and the data left

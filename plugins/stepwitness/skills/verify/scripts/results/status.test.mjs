@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { runCheck } from '../capture-check/core.mjs';
+import { openRun } from '../interface-check/core.mjs';
 import { runTable } from '../interface-check/cli.mjs';
 import { closeRun } from './close.mjs';
 import { writePlan } from './plan.mjs';
@@ -47,9 +48,9 @@ function project({ inventory, cases, answers }) {
 }
 const TEST = { environment: 'test', entry: 'http', shared: true };
 /** Run the project's table once in runs/feat/{name} and, unless told otherwise, deliver it. */
-async function run(p, name, { target = TEST, grep, deliver = true, exclusions } = {}) {
+async function run(p, name, { target = TEST, targets = [target], grep, deliver = true, exclusions } = {}) {
   const dir = path.join(p.ws, 'runs', 'feat', name), id = `feat/${name}`;
-  put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify it', mode: 'run' }, scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json', exclusions }, targets: [target] });
+  put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify it', mode: 'run' }, scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json', exclusions }, targets });
   await runTable({ cases: p.cases, adapters: p.adapters, inventory: p.inventory, out: path.join(dir, 'interface'), 'run-id': id, target: target.environment, grep, log: quiet });
   if (deliver) closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
   return dir;
@@ -113,6 +114,52 @@ test('status and close: the entry that a case used says whether a stand-in took 
   assert.match(summary, /does not state whether a stand-in takes part[^\]]*quiet/);
   put(p.adapters, { app: { command, simulated: 'login' } });
   await assert.rejects(run(p, '20261202-0900'), /"simulated" lists what a stand-in replaces/);
+});
+
+test('multi-target cases inherit dependencies per call in either order and track each deployment', async () => {
+  const scenarios = ['inherit', 'override', 'silent', 'same', 'both'];
+  const p = project({ inventory: plan(scenarios.map((id) => scene(id, 'flow', ['R1']))), cases: [], answers: {} });
+  const targets = [{ ...TEST, version: '1' }, { ...TEST, environment: 'service', simulated: ['login'], version: '1' },
+    { environment: 'local', entry: 'file', shared: false }];
+  const fn = async () => ({ outcome: 'ok', data: 1, raw: '1' });
+  const adapters = { app: { fn }, api: { fn, target: 'service' }, real: { fn, simulated: [] }, file: { fn }, stub: { fn, simulated: ['clock'] } };
+  const routes = { inherit: ['app', 'api'], override: ['real', 'app'], silent: ['app', 'file'], same: ['real', 'api'], both: ['stub', 'api'] };
+  for (const reverse of [false, true]) {
+    const id = 'feat/' + (reverse ? '20261202-0900' : '20261201-0900'), dir = path.join(p.ws, 'runs', id);
+    put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify', mode: 'run' },
+      scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json' }, targets });
+    const runner = openRun({ runId: id, outDir: path.join(dir, 'interface'), adapters, target: 'test', log: quiet,
+      targets: { real: 'service', file: 'local' }, inputs: [{ role: 'inventory', path: p.inventory }] });
+    for (const [name, calls] of Object.entries(routes)) {
+      await runner.scenario({ id: name, title: name, kind: 'read', covers: [name] }, async (s) => {
+        for (const entry of reverse ? [...calls].reverse() : calls) {
+          s.check(entry, await s.call(entry, 'a', {}), { type: 'specified', basis: 'contract', from: 'document', value: { outcome: 'ok', data: 1 } });
+        }
+      });
+    }
+    runner.finish(loadInventory(p.inventory));
+    const current = status(p, { feature: 'feat' });
+    assert.deepEqual(current.states, { inherit: 'stand-in', override: 'passed', silent: 'unstated', same: 'stand-in', both: 'stand-in', 'OP-A': 'untested' });
+    assert.deepEqual(current.feature.records.find((s) => s.id === 'both').simulated, ['clock', 'login']);
+    assert.equal(current.feature.records.length, scenarios.length);
+    const summary = closeRun({ run: dir, mode: 'preview', log: quiet }).summary;
+    assert.ok(summary.items.some((i) => i.topic === 'stand-ins' && i.ids.includes('api: login on service')));
+  }
+  put(path.join(p.ws, 'harness', 'versions.json'), { service: { command: [process.execPath, '-e', 'console.log("2")'] } });
+  assert.equal(status(p).states.override, 'open');
+});
+
+test('read-only table and rerun keep the reference adapter target and its simulated dependencies', async () => {
+  const p = project({ inventory: { items: [op('A', 'a')] }, answers: { a: 1 },
+    cases: [one('A', 'a', 'A', { expect: { type: 'reference', adapter: 'ref' } })] });
+  const command = [process.execPath, 'app.mjs'];
+  put(p.adapters, { app: { command }, ref: { command, target: 'reference' }, unused: { command, target: 'elsewhere' } });
+  await run(p, '20261201-0900', { targets: [TEST, { ...TEST, environment: 'reference', simulated: ['clock'] }] });
+  assert.equal(status(p).states.A, 'stand-in');
+  const r = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', log: quiet });
+  assert.equal(r.exitCode, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.run, 'run.json'))).targets.map((t) => t.environment), ['test', 'reference']);
+  assert.match(fs.readFileSync(path.join(r.run, 'comparison.md'), 'utf8'), /limited \(stand-in\) -> limited \(stand-in\)/);
 });
 
 test('status: a page verdict takes the target and the stand-ins from the client that recorded the capture', () => {
@@ -222,6 +269,208 @@ test('plan: every operation reached and passed is not the end while a scenario h
   assert.match(text, /^- not tested: S2$/m);
 });
 
+test('required checks: an accepted job cannot pass without completion, with or without explicit links', async () => {
+  for (const explicit of [false, true]) {
+    const requiredChecks = ['accept', 'finish'].map((id) => ({ case: id, check: 'result' }));
+    const inventory = plan([{ ...scene('JOB', 'flow', ['R1']), expect: 'accepted and finished', ...(explicit && { requiredChecks }) }]);
+    const p = project({ inventory, answers: { a: 1, b: 'down' }, cases: [
+      one('accept', 'a', 'JOB', { covers: ['OP-A', 'JOB'] }), one('finish', 'b', 'JOB'),
+    ] });
+    const dir = await run(p, '20261201-1120');
+    const current = () => status(p, { feature: 'feat' });
+    assert.deepEqual(current().states, { JOB: 'open', 'OP-A': 'passed' });
+    for (const text of [current().text, fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8')]) {
+      assert.match(text, /^\| JOB .*未验证.*finish.*blocked/m);
+    }
+    p.answer({ a: 1, b: 0 });
+    await run(p, '20261202-1120');
+    assert.equal(current().states.JOB, 'failed');
+    p.answer({ a: 1, b: 1 });
+    await run(p, '20261203-1120');
+    assert.equal(current().states.JOB, 'passed');
+  }
+});
+
+test('required checks: a skipped step does not disappear from a scenario when status is computed', async () => {
+  const p = project({ inventory: plan([scene('S', 'flow', ['R1'])]), answers: { a: 1 },
+    cases: [one('read', 'a', 'S', { covers: ['S', 'OP-A'] }), one('save', 'b', 'S', { kind: 'write' })] });
+  const dir = await run(p, '20261201-1120');
+  assert.deepEqual(p.calls(), ['a']);
+  const summary = JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json')));
+  assert.equal(summary.scenarioVerdicts[0].state, 'open');
+  assert.match(status(p, { feature: 'feat' }).text, /^\| S .*未验证.*save.*skipped/m);
+});
+
+test('required checks: a verdict on a prior inventory cannot hide a newly blocked step', async () => {
+  const job = scene('JOB', 'flow', ['R1']);
+  const p = project({ inventory: plan([job]), answers: { a: 1, b: 1 },
+    cases: [one('accept', 'a', 'JOB'), one('finish', 'b', 'JOB')] });
+  await run(p, '20261201-1120');
+  assert.equal(status(p).states.JOB, 'passed');
+  job.expect = 'accepted and finished within the new deadline';
+  put(p.inventory, plan([job]));
+  p.answer({ a: 1, b: 'down' });
+  const dir = await run(p, '20261202-1120');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'))).scenarioVerdicts[0].state, 'open');
+  assert.match(status(p, { feature: 'feat' }).text, /^\| JOB .*未验证.*finish blocked/m);
+});
+
+test('required checks: selection, separate runs and a changed inventory cannot manufacture a complete result', async () => {
+  const requiredChecks = [{ case: 'accept', check: 'result' }, { case: 'finish', check: 'result' }];
+  const job = { ...scene('JOB', 'flow', ['R1']), requiredChecks };
+  const p = project({ inventory: plan([job]), answers: { a: 1, b: 1 },
+    cases: [one('accept', 'a', 'JOB', { covers: ['OP-A', 'JOB'] }), one('finish', 'b', 'JOB')] });
+  const page = writePlan({ workspace: p.root, feature: 'feat', log: quiet });
+  assert.match(fs.readFileSync(page.file, 'utf8'), /accept\/result.*finish\/result/);
+  put(path.join(p.ws, 'harness', 'HARNESS.md'), 'verified 2026-12-01 [proof](../runs/feat/20261201-1120/interface/results.json)');
+  const partial = await run(p, '20261201-1120', { grep: '^accept$' });
+  const summary = JSON.parse(fs.readFileSync(path.join(partial, 'delivery', 'summary.json')));
+  assert.equal(summary.counts.passed, 1);
+  assert.equal(summary.completeness, 'verified-with-unfinished');
+  assert.ok(summary.unfinished.some((u) => u.includes('JOB') && u.includes('finish/result')));
+  await run(p, '20261202-1120', { grep: '^finish$' });
+  assert.equal(status(p).states.JOB, 'open');
+  await run(p, '20261203-1120');
+  assert.equal(status(p).states.JOB, 'passed');
+  job.requiredChecks.push({ case: 'finish', check: 'archived' });
+  put(p.inventory, plan([job]));
+  assert.equal(status(p).states.JOB, 'open');
+  await run(p, '20261204-1120');
+  assert.match(status(p, { feature: 'feat' }).text, /^\| JOB .*未验证.*finish\/archived/m);
+});
+
+test('required checks: shared coverage alone proves no outcome and explicit names separate the verdicts', async () => {
+  const check = (name) => ({ case: 'pair', check: name });
+  const named = (id, ...names) => ({ ...scene(id, 'flow', ['R1']), requiredChecks: names.map(check) });
+  const inventory = plan([named('accepted', 'first'), named('archived', 'last'), named('both', 'first', 'last'), named('limited', 'self'), named('duplicate', 'repeat'), scene('other', 'flow', ['R1'])]);
+  const p = project({ inventory, cases: [], answers: {} });
+  const id = 'feat/20261201-1120', dir = path.join(p.ws, 'runs', id);
+  put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify', mode: 'run' },
+    scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json' }, targets: [TEST] });
+  const runner = openRun({ runId: id, outDir: path.join(dir, 'interface'), target: 'test', log: quiet,
+    inputs: [{ role: 'inventory', path: p.inventory }], adapters: { app: { fn: async () => ({ outcome: 'ok', data: 1, raw: '1' }) } } });
+  await runner.scenario({ id: 'pair', title: 'pair', kind: 'read', covers: inventory.items.map((i) => i.id) }, async (s) => {
+    const obs = await s.call('app', 'a', {});
+    s.check('first', obs, { type: 'specified', from: 'document', basis: 'contract', value: { outcome: 'ok', data: 1 } });
+    s.check('self', obs, { type: 'specified', from: 'target-code', basis: 'implementation', value: { outcome: 'ok', data: 1 } });
+    for (const data of [1, 2]) s.check('repeat', obs, { type: 'specified', from: 'document', basis: 'contract', value: { outcome: 'ok', data } });
+    s.check('last', obs, { type: 'specified', from: 'document', basis: 'contract', value: { outcome: 'ok', data: 2 } });
+  });
+  runner.finish(loadInventory(p.inventory));
+  assert.deepEqual(status(p).states, { accepted: 'passed', archived: 'failed', both: 'failed', limited: 'open', duplicate: 'open', other: 'open', 'OP-A': 'failed' });
+  const { summary } = closeRun({ run: dir, mode: 'preview', log: quiet });
+  assert.equal(summary.counts.failed, 1);
+  assert.ok(summary.unfinished.some((u) => u.includes('pair/repeat') && u.includes('重名')));
+  assert.ok(summary.unfinished.some((u) => u.includes('other') && u.includes('pair')));
+});
+
+test('required checks: reject malformed or repeated bindings', () => {
+  const p = project({ inventory: plan([]), cases: [], answers: {} });
+  const pair = { case: 'a', check: 'result' };
+  for (const requiredChecks of [[], {}, [null], [{ case: ' ' }], [{ case: 'a', check: 1 }], [pair, pair]]) {
+    put(p.inventory, plan([{ ...scene('S1', 'rule', ['R1']), requiredChecks }]));
+    assert.throws(() => loadInventory(p.inventory), /inventory scenario S1.*requiredChecks/);
+  }
+});
+
+test('scenario table links planned controls to operations without borrowing another scenario’s verdict', async () => {
+  const inventory = plan([
+    { ...scene('S1', 'flow', ['R1']), controls: ['C1'], name: 'search | orders', expect: 'first\nrow' },
+    { ...scene('S2', 'input', ['R1']), controls: ['C1'], operations: ['OP-A'] },
+    scene('S3', 'rule', ['R1']),
+    scene('S4', 'failure', ['R1']),
+  ]);
+  inventory.items.push({ id: 'C1', kind: 'control', name: 'Search', triggers: ['OP-A'] });
+  const p = project({ inventory, answers: { a: 1, b: 2 }, cases: [
+    one('read', 'a', 'OP-A', { covers: ['OP-A', 'S1'] }),
+    one('other', 'b', 'OP-A', { covers: ['S4', 'OP-A'] }),
+  ] });
+  const row = (t, id) => t.split('\n').find((line) => line.startsWith('| ' + id + ' '));
+  const sheet = writePlan({ workspace: p.root, feature: 'feat', log: quiet });
+  const planned = fs.readFileSync(sheet.file, 'utf8');
+  assert.match(planned, /场景 \| 页面控件 \| 关联接口 \| 预期结果 \| 验证状态/);
+  assert.ok(row(planned, 'S1').includes('search \\| orders'));
+  assert.match(row(planned, 'S1'), /C1 Search.*OP-A.*a.*first row.*计划/);
+  assert.match(row(planned, 'S3'), /未关联.*未关联/);
+  assert.deepEqual(p.calls(), []);
+  const dir = await run(p, '20261201-1120', { deliver: false });
+  const capture = put(path.join(dir, 'ui', 'actions.jsonl'), [
+    { format: 'control-actions/1' }, { control: 'C1', action: 'click', evidence: 'shot.txt' },
+  ].map((x) => JSON.stringify(x)).join('\n'));
+  put(path.join(dir, 'ui', 'shot.txt'), 'Search');
+  assert.equal(spawnReached(capture, p.inventory, path.join(dir, 'reached-results.json'), 'feat/20261201-1120'), 0);
+  closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), 'test'), log: quiet });
+  const facts = fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8');
+  for (const output of [facts, status(p, { feature: 'feat' }).text]) {
+    assert.match(row(output, 'S1'), /C1 Search.*已操作.*OP-A.*a.*已到达.*first row.*通过/);
+    assert.match(row(output, 'S2'), /C1 Search.*OP-A.*未证实.*未执行/);
+    assert.doesNotMatch(row(output, 'S2'), /已到达|通过/);
+    assert.match(row(output, 'S3'), /未关联.*未关联.*未执行/);
+    assert.match(row(output, 'S4'), /OP-A.*未证实.*失败/);
+  }
+  assert.doesNotMatch(status(p).text, /场景 \| 页面控件/);
+  assert.deepEqual(p.calls(), ['a', 'b']);
+  assert.equal(fs.readFileSync(sheet.file, 'utf8'), planned);
+  assert.equal(fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8'), facts);
+  inventory.items.find((i) => i.id === 'S1').expect = 'a different result';
+  put(p.inventory, inventory);
+  const stale = row(status(p, { feature: 'feat' }).text, 'S1');
+  assert.match(stale, /a different result.*清单已变更/);
+  assert.doesNotMatch(stale, /通过|已到达/);
+  assert.equal(status(p).states.C1, 'operated');
+  inventory.items[0].call = 'another';
+  put(p.inventory, inventory);
+  const changed = status(p, { feature: 'feat' });
+  assert.equal(changed.states.C1, 'untested');
+  assert.match(row(changed.text, 'S1'), /无动作证据/);
+  inventory.items[0].call = 'a';
+  put(p.inventory, inventory);
+  put(capture, '{"format":"control-actions/1"}');
+  assert.match(row(status(p, { feature: 'feat' }).text, 'S1'), /无动作证据/);
+});
+
+test('scenario table keeps limited evidence, shared cases and pending decisions distinct', async () => {
+  const inventory = plan([
+    { ...scene('S1', 'flow', ['R1']), controls: [], operations: ['OP-A'], requiredChecks: [{ case: 'both', check: 'result' }] },
+    { ...scene('S2', 'rule', ['R1']), operations: ['OP-A'] },
+    { ...scene('S3', 'failure', ['R1']), expect: 'NEEDS-DECISION' },
+  ]);
+  const p = project({ inventory, answers: { a: 1 }, cases: [one('both', 'a', 'OP-A', { covers: ['S1', 'S2', 'OP-A'] })] });
+  const dir = await run(p, '20261201-1120', { target: { ...TEST, simulated: ['login'] } });
+  const current = () => status(p, { feature: 'feat' }).text;
+  assert.match(current(), /^\| S1 .*不适用.*OP-A.*未证实.*仅替身通过/m);
+  assert.match(current(), /^\| S2 .*未关联.*OP-A.*未证实.*未验证.*both/m);
+  assert.match(current(), /^\| S3 .*预期待定/m);
+  inventory.items = inventory.items.filter((i) => i.id !== 'S2');
+  put(p.inventory, inventory);
+  assert.match(current(), /^\| S1 .*OP-A.*未证实/m);
+  const result = path.join(dir, 'interface', 'results.json');
+  const untrusted = JSON.parse(fs.readFileSync(result));
+  delete untrusted.receipt;
+  put(result, untrusted);
+  assert.match(current(), /^\| S1 .*未验证.*证据复核失败/m);
+  assert.doesNotMatch(current(), /^\| S1 .*通过/m);
+});
+
+test('scenario table respects an explicitly inapplicable operation and a missing control record', async () => {
+  const inventory = plan([{ ...scene('S1', 'flow', ['R1']), operations: [], controls: ['C1'] }]);
+  inventory.items.push({ id: 'C1', kind: 'control', name: 'Search', triggers: ['OP-A'] });
+  const p = project({ inventory, answers: { a: 1 }, cases: [one('read', 'a', 'OP-A', { covers: ['OP-A', 'S1'] })] });
+  const dir = await run(p, '20261201-1120');
+  const facts = fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8');
+  assert.match(facts, /^\| S1 .*无动作证据.*\| 不适用 \|/m);
+});
+
+test('scenario table checks reference kinds and keeps old inventories usable', () => {
+  const inventory = plan([scene('S1', 'flow', ['R1'])]);
+  const p = project({ inventory, cases: [], answers: {} });
+  assert.equal(loadInventory(p.inventory).items.length, 2);
+  for (const links of [{ controls: ['OP-A'] }, { operations: ['S1'] }, { controls: 'C1' }, { operations: ['missing'] }]) {
+    put(p.inventory, plan([{ ...scene('S1', 'flow', ['R1']), ...links }]));
+    assert.throws(() => loadInventory(p.inventory), /inventory scenario S1/);
+  }
+});
+
 test('reached: an exploration cannot count a scenario', () => {
   assert.throws(() => reachedResults({ ids: ['S1'], inventory: plan([scene('S1', 'flow', ['R1'])]) }), /a scenario needs a verdict/);
 });
@@ -255,7 +504,9 @@ test('status and rerun: a deployment after the verdicts makes them old; a rerun 
   assert.match(status(p).text, /Version of test: verdicts rest on build 7\. A newer deployment cannot be ruled out here/);
   put(path.join(p.ws, 'harness', 'versions.json'), { test: { command: [process.execPath, '-e', 'console.log("build 8")'] } });
   assert.match(status(p).text, /- test now runs build 8; verdicts rest on build 7: run again/);
+  assert.deepEqual(status(p).states, { 'OP-A': 'open' });
   await rerun({ workspace: p.root, feature: 'feat', text: 'again', log: quiet });
+  assert.deepEqual(status(p).states, { 'OP-A': 'passed' });
   assert.match(status(p).text, /^Version of test: build 8, the one the verdicts rest on$/m);
   put(path.join(p.ws, 'harness', 'versions.json'), { test: { command: [process.execPath, '-e', 'process.exit(3)'] } });
   assert.match(status(p).text, /now unknown: the command ended with exit code 3 and printed no version/);
@@ -353,4 +604,423 @@ test('rerun: where a process with pipes is refused, the adapters, Git and the ve
     assert.ok(refusals >= 3);
     assert.equal(left(), before);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
+test('scenario verdicts: delivery, status and rerun count outcomes separately from the checks that produced them', async () => {
+  const requiredChecks = ['accept', 'finish'].map((id) => ({ case: id, check: 'result' }));
+  const p = project({ inventory: plan([{ ...scene('JOB', 'flow', ['R1']), requiredChecks, expect: 'accepted and finished' },
+    scene('LATER', 'flow', ['R1'])]), answers: { a: 1, b: 0 }, cases: [
+    one('accept', 'a', 'JOB', { covers: ['OP-A', 'JOB'] }), one('finish', 'b', 'JOB'),
+  ] });
+  put(path.join(p.ws, 'harness', 'HARNESS.md'), 'verified 2026-12-01 [proof](../runs/feat/20261201-1120/interface/results.json)');
+  const first = await run(p, '20261201-1120');
+  const read = (dir, file) => fs.readFileSync(path.join(dir, file), 'utf8');
+  const previous = read(first, 'delivery/summary.json');
+  assert.equal(JSON.parse(previous).scenarioCounts.failed, 1);
+  p.answer({ a: 1, b: 1 });
+  const next = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', now: new Date(2026, 11, 2), log: quiet });
+  const summary = JSON.parse(read(next.run, 'delivery/summary.json')), current = status(p, { feature: 'feat' });
+  const expected = { total: 2, passed: 1, failed: 0, 'stand-in': 0, unstated: 0, open: 0, untested: 1 };
+  assert.deepEqual(summary.scenarioCounts, expected);
+  assert.deepEqual(current.feature.scenarioCounts, expected);
+  assert.equal(summary.counts.passed, 2);
+  const compared = read(next.run, 'comparison.md'), facts = read(next.run, 'delivery/facts.md');
+  for (const text of [facts, current.text, compared]) assert.match(text, /业务场景共 2 项，通过 1，失败 0，仅替身通过 0，依赖未声明 0，未验证 0，未执行 1/);
+  assert.match(facts, /^- Cases .*selected 2: passed 2/m);
+  assert.match(compared, /^\| JOB .*\| 失败 \| 通过 \|/m);
+  assert.match(compared, /^\| LATER .*\| 未执行 \| 未执行 \|/m);
+  assert.match(compared, /^- finish: failed -> passed$/m);
+  assert.equal(read(first, 'delivery/summary.json'), previous);
+});
+
+test('scenario verdicts: a rerun reports missing evidence and a changed inventory never inherits a pass', async () => {
+  const job = { ...scene('JOB', 'flow', ['R1']), requiredChecks: [{ case: 'read', check: 'result' }] };
+  const p = project({ inventory: plan([job]), answers: { a: 1 }, cases: [one('read', 'a', 'JOB', { covers: ['JOB', 'OP-A'] })] });
+  const first = await run(p, '20261201-1120');
+  job.requiredChecks.push({ case: 'publish', check: 'result' });
+  put(p.inventory, plan([job, scene('NEW', 'rule', ['R1'])]));
+  const next = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', from: first, log: quiet });
+  const text = fs.readFileSync(path.join(next.run, 'comparison.md'), 'utf8');
+  assert.match(text, /^\| JOB .*\| 不可比 \| 未验证 \|.*publish\/result/m);
+  assert.match(text, /清单已变更/);
+  assert.match(text, /^\| NEW .*\| 不可比 \| 未执行 \|/m);
+  assert.equal(status(p).states.JOB, 'open');
+});
+
+test('scenario verdicts: a removed case leaves its required result open without crediting the operation', async () => {
+  const job = { ...scene('JOB', 'flow', ['R1']), requiredChecks: [{ case: 'read', check: 'result' }] };
+  const p = project({ inventory: plan([job]), answers: { a: 1 }, cases: [one('read', 'a', 'JOB', { covers: ['JOB', 'OP-A'] })] });
+  const first = await run(p, '20261201-1120');
+  put(p.cases, { cases: [] });
+  const checked = closeRun({ run: first, mode: 'check', log: quiet }).summary;
+  const current = status(p, { feature: 'feat' });
+  assert.equal(checked.scenarioCounts.open, 1);
+  assert.deepEqual(current.feature.scenarioCounts, checked.scenarioCounts);
+  assert.deepEqual(current.states, { JOB: 'open', 'OP-A': 'untested' });
+  assert.match(current.text, /^\| JOB .*未验证.*case changed/m);
+});
+
+test('scenario verdicts: an invalid receipt is an evidence gap, not a missing execution or a comparable pass', async () => {
+  const p = project({ inventory: plan([scene('JOB', 'flow', ['R1'])]), answers: { a: 1 },
+    cases: [one('read', 'a', 'JOB', { covers: ['JOB', 'OP-A'] })] });
+  const first = await run(p, '20261201-1120');
+  const file = path.join(first, 'interface', 'results.json');
+  const bad = JSON.parse(fs.readFileSync(file));
+  delete bad.receipt;
+  put(file, bad);
+  const old = closeRun({ run: first, mode: 'check', log: quiet }).summary;
+  assert.equal(old.scenarioCounts.open, 1);
+  assert.equal(status(p).feature.scenarioCounts.open, 1);
+  assert.equal(status(p).states['OP-A'], 'untested');
+});
+
+test('scenario verdicts: losing one receipt cannot strengthen a split outcome', async () => {
+  const p = project({ inventory: plan([scene('JOB', 'flow', ['R1'])]), answers: { a: 1, b: 0 },
+    cases: [one('accept', 'a', 'JOB', { covers: ['JOB', 'OP-A'] }), one('finish', 'b', 'JOB')] });
+  const dir = await run(p, '20261201-1120', { grep: '^accept$', deliver: false });
+  const out = path.join(dir, 'second');
+  await runTable({ cases: p.cases, adapters: p.adapters, inventory: p.inventory, out, 'run-id': 'feat/20261201-1120',
+    target: TEST.environment, grep: '^finish$', log: quiet });
+  assert.equal(status(p).states.JOB, 'failed');
+  const file = path.join(out, 'results.json'), bad = JSON.parse(fs.readFileSync(file));
+  delete bad.receipt;
+  put(file, bad);
+  const { summary } = closeRun({ run: dir, mode: 'preview', log: quiet });
+  assert.equal(summary.scenarioCounts.open, 1);
+  assert.deepEqual(status(p).states, { JOB: 'open', 'OP-A': 'passed' });
+  assert.ok(summary.unfinished.some((u) => /JOB.*finish.*证据复核失败/.test(u)));
+});
+
+test('scenario verdicts: the real failure remains current when the rerun used a stand-in', async () => {
+  const p = project({ inventory: plan([scene('JOB', 'flow', ['R1'])]), answers: { a: 2 },
+    cases: [one('read', 'a', 'JOB', { covers: ['JOB', 'OP-A'] })] });
+  await run(p, '20261201-1120');
+  put(p.adapters, { app: { command: [process.execPath, 'app.mjs'], simulated: ['login'] } });
+  p.answer({ a: 1 });
+  const next = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', log: quiet });
+  const summary = JSON.parse(fs.readFileSync(path.join(next.run, 'delivery', 'summary.json')));
+  assert.equal(summary.scenarioCounts['stand-in'], 1);
+  assert.equal(status(p).feature.scenarioCounts.failed, 1);
+  assert.match(fs.readFileSync(path.join(next.run, 'comparison.md'), 'utf8'), /^\| JOB .*\| 失败 \| 仅替身通过 \|.*不可比/m);
+});
+
+test('real failure survives a stand-in rerun, and only a comparable real pass settles it', async () => {
+  const p = project({ answers: { a: 2 }, cases: [one('A', 'a', 'OP-A')], inventory: { items: [op('OP-A', 'a')] } });
+  const entry = (simulated) => put(p.adapters, { app: { command: [process.execPath, 'app.mjs'], simulated } });
+  entry([]);
+  await run(p, '20261201-0900');
+  p.answer({ a: 1 });
+  entry(['login']);
+  const r = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', now: new Date(2026, 11, 2), log: quiet });
+  assert.deepEqual(status(p).states, { 'OP-A': 'failed' });
+  const comparison = fs.readFileSync(path.join(r.run, 'comparison.md'), 'utf8');
+  assert.doesNotMatch(comparison, /failed -> passed/);
+  assert.match(comparison, /stand-in/);
+  assert.match(fs.readFileSync(path.join(r.run, 'delivery', 'facts.md'), 'utf8'), /A: failed in the prior run, not judged/);
+  entry([]);
+  await run(p, '20261203-0900');
+  assert.deepEqual(status(p).states, { 'OP-A': 'passed' });
+});
+
+test('target-code is a regression check in the delivery, status and comparison', async () => {
+  const c = one('A', 'a', 'OP-A');
+  c.expect.from = 'target-code';
+  const p = project({ answers: { a: 1 }, cases: [c], inventory: { items: [op('OP-A', 'a')] } });
+  const dir = await run(p, '20261201-0900');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'))).passedBySource, { 'target-code': 1 });
+  assert.deepEqual(status(p).states, { 'OP-A': 'open' });
+  assert.match(status(p).text, /target-code/);
+  const r = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', log: quiet });
+  assert.match(fs.readFileSync(path.join(r.run, 'comparison.md'), 'utf8'), /target-code/);
+});
+
+test('each operation uses only its own capture headers in either file order', () => {
+  for (const reverse of [false, true]) {
+    const p = project({ answers: {}, cases: [], inventory: { items: [op('A', 'a'), op('B', 'b')] } });
+    const id = 'feat/20261201-0900', dir = path.join(p.ws, 'runs', id);
+    put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify', mode: 'run' }, scope: { layers: ['page'], inventory: '../../../scenarios/feat/inventory.json' }, targets: [TEST] });
+    const capture = ['a', 'b'].map((op) => put(path.join(dir, op, 'capture.jsonl'), [
+      { format: 'request-capture/1', client: op, target: 'test', simulated: op === 'a' ? [] : ['bridge'] },
+      { op, params: { page: 1 }, ts: '2026-12-01T09:00:00Z', ref: { file: 'requests.jsonl', line: 1 }, outcome: 'ok' },
+    ].map((x) => JSON.stringify(x)).join('\n')));
+    const rule = { source: 'specified', basis: 'doc', fields: { page: { type: 'number' } } };
+    const rules = put(path.join(p.ws, 'scenarios', 'feat', 'rules.json'), { format: 'request-rules/1', operations: { a: rule, b: rule } });
+    assert.equal(runCheck({ capture: reverse ? capture.reverse() : capture, rules, inventory: p.inventory, out: path.join(dir, 'check'), runId: id, log: quiet }), 0);
+    assert.deepEqual(status(p).states, { A: 'passed', B: 'stand-in' });
+    const sameName = put(path.join(dir, 'repeat', 'capture.jsonl'), [
+      { format: 'request-capture/1', client: 'b', target: 'test', simulated: [] },
+      { op: 'b', params: { page: 3 }, ts: '2026-12-01T09:00:00Z', ref: { file: 'requests.jsonl', line: 1 }, outcome: 'ok' },
+    ].map((x) => JSON.stringify(x)).join('\n'));
+    const out = path.join(dir, reverse ? 'first' : 'after');
+    runCheck({ capture: [sameName], rules, inventory: p.inventory, out, runId: id, log: quiet });
+    const delivery = closeRun({ run: dir, log: quiet }).summary;
+    assert.ok(delivery.items.some((i) => i.topic === 'stand-ins' && i.ids.includes('b: bridge on test')));
+    fs.rmSync(out, { recursive: true });
+    const another = put(path.join(dir, 'extra', 'capture.jsonl'), [
+      { format: 'request-capture/1', client: 'mobile', target: 'other', simulated: ['bridge'] },
+      { op: 'a', params: { page: 2 }, ts: '2026-12-01T09:00:00Z', ref: { file: 'requests.jsonl', line: 1 }, outcome: 'ok' },
+    ].map((x) => JSON.stringify(x)).join('\n'));
+    runCheck({ capture: reverse ? [another, ...capture] : [...capture, another], rules, inventory: p.inventory, out: path.join(dir, 'check'), runId: id, log: quiet });
+    assert.deepEqual(status(p).states, { A: 'open', B: 'stand-in' });
+    assert.match(status(p).text, /mixed entries/);
+  }
+});
+
+test('scenario revisions: a display edit keeps evidence, a changed expectation, clause or linked call affects only its dependents', async () => {
+  const a = { ...scene('S1', 'flow', ['R1']), operations: ['OP-A'] }, b = scene('S2', 'rule', ['R2']);
+  const inventory = plan([a, b], ['R1', 'R2']);
+  const p = project({ inventory, answers: { a: 1, b: 1 }, cases: [
+    one('first', 'a', 'S1', { covers: ['S1', 'OP-A'] }), one('second', 'b', 'S2'),
+  ] });
+  const first = await run(p, '20261201-0900');
+  const snapshot = fs.readFileSync(path.join(first, 'interface', 'results.json'), 'utf8');
+  const verdicts = () => {
+    put(p.inventory, inventory);
+    const { states } = status(p, { feature: 'feat' });
+    return [states.S1, states.S2];
+  };
+  inventory.items[0].name = 'new label';
+  a.first = true;
+  inventory.items.reverse();
+  assert.deepEqual(verdicts(), ['passed', 'passed']);
+  assert.match(status(p, { feature: 'feat' }).text, /^\| S1 .*new label.*已到达.*通过/m);
+  a.expect = 'a is 2';
+  assert.deepEqual(verdicts(), ['open', 'passed']);
+  a.expect = 'a is 1';
+  inventory.basis[0].clauses[1].text = 'new business rule';
+  assert.deepEqual(verdicts(), ['passed', 'open']);
+  inventory.basis[0].clauses[1].text = 'statement R2';
+  inventory.items.find((i) => i.id === 'OP-A').call = 'another';
+  assert.deepEqual(verdicts(), ['open', 'passed']);
+  assert.equal(fs.readFileSync(path.join(first, 'interface', 'results.json'), 'utf8'), snapshot);
+});
+
+test('scenario revisions: old receipts cannot carry a pass across a changed inventory', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1'])]);
+  const p = project({ inventory, answers: { a: 1 }, cases: [one('first', 'a', 'S1')] });
+  const dir = await run(p, '20261201-0900', { deliver: false });
+  const file = path.join(dir, 'interface', 'results.json'), data = JSON.parse(fs.readFileSync(file));
+  delete data.receipt.inputs.find((i) => i.role === 'inventory').itemHashes;
+  put(file, data);
+  assert.equal(status(p).states.S1, 'passed');
+  inventory.items[0].name = 'reworded';
+  put(p.inventory, inventory);
+  assert.equal(status(p).states.S1, 'open');
+});
+
+test('affected rerun: only the changed scenario runs, with all its checks and without narrowing the next repeat', async () => {
+  const a = { ...scene('S1', 'flow', ['R1']), requiredChecks: ['go.1', 'done'].map((id) => ({ case: id, check: 'result' })) };
+  const b = scene('S2', 'rule', ['R2']), inventory = plan([a, b], ['R1', 'R2']);
+  const p = project({ inventory, answers: { a: 1, b: 1, z: 1 }, cases: [
+    one('go.1', 'a', 'S1', { covers: ['S1', 'OP-A'] }), one('done', 'b', 'S1'), one('goX1', 'z', 'S2'),
+  ] });
+  put(path.join(p.ws, 'harness', 'HARNESS.md'), 'verified 2026-12-01 [proof](../runs/feat/20261201-0900/interface/results.json)');
+  const first = await run(p, '20261201-0900');
+  const options = { workspace: p.root, feature: 'feat', text: 'repeat', now: new Date(2026, 11, 2), log: quiet };
+  const again = () => rerun({ ...options, affected: true });
+  assert.equal((await again()).run, null);
+  assert.deepEqual(p.calls(), ['a', 'b', 'z']);
+  assert.equal(fs.readdirSync(path.dirname(first)).length, 1);
+  a.expect = 'check submission and completion';
+  put(p.inventory, inventory);
+  const r = await again();
+  assert.deepEqual(p.calls(), ['a', 'b', 'z', 'a', 'b']);
+  const summary = JSON.parse(fs.readFileSync(path.join(r.run, 'delivery', 'summary.json')));
+  assert.equal(summary.scenarioCounts.passed, 1);
+  assert.equal(summary.scenarioCounts.untested, 1);
+  const comparison = fs.readFileSync(path.join(r.run, 'comparison.md'), 'utf8');
+  assert.match(comparison, /^\| S1 .*不可比.*清单已变更/m);
+  assert.match(comparison, /^\| S2 .*\| 通过 \| 未执行 \|/m);
+  assert.equal(status(p).feature.scenarioCounts.passed, 2);
+  closeRun({ run: r.run, mode: 'final', report: put(path.join(r.run, 'report.md'), '# Report'), log: quiet });
+  assert.equal((await again()).run, null);
+  b.expect = 'changed second';
+  put(p.inventory, inventory);
+  await again();
+  assert.deepEqual(p.calls().slice(3), ['a', 'b', 'z']);
+  await rerun(options);
+  assert.deepEqual(p.calls().slice(6), ['a', 'b', 'z']);
+});
+
+test('affected rerun: the saved selection and write boundary still apply when a deployment changes', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), scene('S2', 'input', ['R1'])]);
+  const p = project({ inventory, answers: { a: 1, b: 1, w: 1 }, cases: [
+    one('A', 'a', 'S1'), one('B', 'b', 'S2'), one('W', 'w', 'S2', { kind: 'write' }),
+  ] });
+  await run(p, '20261201-0900', { grep: '^(A|W)', target: { ...TEST, version: '1' } });
+  const table = JSON.parse(fs.readFileSync(p.cases));
+  table.cases.push(one('A2', 'b', 'S1'));
+  put(p.cases, table);
+  put(path.join(p.ws, 'harness', 'versions.json'), { test: { command: [process.execPath, '-e', 'console.log("2")'] } });
+  const cmd = childProcess.spawnSync(process.execPath, [path.join(import.meta.dirname, 'cli.mjs'), 'rerun', '--affected', '--workspace', p.root,
+    '--feature', 'feat', '--text', 'new deployment'], { encoding: 'utf8' });
+  assert.equal(cmd.status, 0, cmd.stderr + cmd.stdout);
+  assert.deepEqual(p.calls(), ['a', 'a']);
+  assert.match(cmd.stdout, /S2/);
+  assert.match(cmd.stdout, /outside .*A2/i);
+});
+
+test('only the case whose expected result changed needs new evidence', async () => {
+  const a = one('A', 'a', 'A'), b = one('B', 'b', 'B');
+  const p = project({ answers: { a: 1, b: 1 }, inventory: { items: [op('A', 'a'), op('B', 'b')] }, cases: [a, b] });
+  await run(p, '20261201-0900');
+  a.expect.value.data = 2;
+  put(p.cases, { cases: [a, b] });
+  assert.deepEqual(status(p).states, { A: 'open', B: 'passed' });
+  assert.match(status(p).text, /case changed/);
+  p.answer({ a: 2, b: 1 });
+  await run(p, '20261202-0900');
+  assert.deepEqual(status(p).states, { A: 'passed', B: 'passed' });
+  assert.doesNotMatch(status(p).text, /case changed/);
+  p.answer({ a: 3, b: 1 });
+  await run(p, '20261203-0900');
+  assert.equal(status(p).states.A, 'failed');
+  a.expect.value.data = 3;
+  put(p.cases, { cases: [a, b] });
+  assert.equal(status(p).states.A, 'open');
+  await run(p, '20261204-0900');
+  assert.equal(status(p).states.A, 'passed');
+  assert.doesNotMatch(status(p).text, /case changed|also failed/);
+});
+
+test('scenario revisions: an inferred operation change leaves the other step insufficient, a basis alone depends on every clause', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), { ...scene('S2', 'rule'), basis: 'R' }], ['R1', 'R2']);
+  const p = project({ inventory, answers: { a: 1, b: 1, z: 1 }, cases: [
+    one('start', 'a', 'S1', { covers: ['S1', 'OP-A'] }), one('end', 'b', 'S1'), one('other', 'z', 'S2'),
+  ] });
+  await run(p, '20261201-0900');
+  inventory.items[0].call = 'new';
+  put(p.inventory, inventory);
+  assert.equal(status(p).states.S1, 'open');
+  inventory.items[0].call = 'a';
+  inventory.basis[0].clauses[1].text = 'changed';
+  put(p.inventory, inventory);
+  const { states } = status(p);
+  assert.equal(states.S1, 'passed');
+  assert.equal(states.S2, 'open');
+});
+
+test('affected rerun: no saved read for a pending scenario leaves it open without creating a run', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1'])]);
+  const p = project({ inventory, answers: { a: 1 }, cases: [one('write', 'a', 'S1', { kind: 'write' })] });
+  const first = await run(p, '20261201-0900');
+  const options = { workspace: p.root, feature: 'feat', text: 'repeat', affected: true, log: quiet };
+  assert.deepEqual(await rerun(options), { exitCode: 1, run: null });
+  put(path.join(first, 'report.md'), '# Different');
+  await assert.rejects(rerun(options), /differs from its delivery/);
+  assert.equal(fs.readdirSync(path.dirname(first)).length, 1);
+  assert.deepEqual(p.calls(), []);
+});
+
+test('affected rerun: a shared case brings along all checks needed by the second scenario', async () => {
+  const a = { ...scene('S1', 'flow', ['R1']), requiredChecks: [{ case: 'both', check: 'result' }] };
+  const b = { ...scene('S2', 'rule', ['R1']), requiredChecks: ['both', 'finish'].map((id) => ({ case: id, check: 'result' })) };
+  const c = { ...scene('S3', 'input', ['R1']), requiredChecks: [{ case: 'third', check: 'result' }] };
+  const inventory = plan([a, b, c]);
+  const p = project({ inventory, answers: { a: 1, b: 1, z: 1 }, cases: [
+    one('both', 'a', 'S1', { covers: ['S1', 'S2', 'S3'] }), one('finish', 'b', 'S2'), one('third', 'z', 'S3'),
+  ] });
+  await run(p, '20261201-0900');
+  a.name = 'different condition';
+  put(p.inventory, inventory);
+  assert.equal(status(p).states.S2, 'passed');
+  const repeat = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', affected: true, log: quiet });
+  assert.deepEqual(p.calls(), ['a', 'b', 'z', 'a', 'b']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repeat.run, 'delivery', 'summary.json'))).scenarioCounts.passed, 2);
+});
+
+const compound = () => ({
+  ...scene('S1', 'flow', ['R1']), expect: 'the requested items arrive in order',
+  outcomes: [{ id: 'set', text: 'all items arrive' }, { id: 'order', text: 'original order' }],
+  requiredChecks: [{ case: 'items', check: 'result', outcome: 'set' }, { case: 'sort', check: 'result', outcome: 'order' }],
+});
+
+test('outcomes: each result needs a check even when every clause and view is covered', () => {
+  const s = compound(), p = project({ inventory: plan([s]), cases: [], answers: {} });
+  const check = () => {
+    put(p.inventory, plan([s]));
+    return writePlan({ workspace: p.root, feature: 'feat', log: quiet });
+  };
+  const full = check();
+  assert.equal(full.exitCode, 0);
+  assert.match(fs.readFileSync(full.file, 'utf8'), /order.*original order.*sort\/result/);
+  s.requiredChecks.pop();
+  const partial = check();
+  assert.equal(partial.exitCode, 1);
+  assert.equal(partial.open.length, 1);
+  assert.match(partial.open[0], /S1.*order.*original order.*未关联检查/);
+  assert.match(status(p).text, /S1.*order.*未关联检查/);
+  s.requiredChecks = [];
+  assert.equal(check().open.length, 2);
+  delete s.requiredChecks;
+  assert.equal(check().open.length, 2);
+});
+
+test('outcomes: reject ambiguous or dangling mappings without loosening legacy validation', () => {
+  const load = (over) => loadInventory(project({ inventory: plan([{ ...compound(), ...over }]), cases: [], answers: {} }).inventory);
+  for (const outcomes of [[], 'single', [null], [{ id: 'x', text: '' }], [...compound().outcomes, ...compound().outcomes]]) {
+    assert.throws(() => load({ outcomes }), /outcomes/);
+  }
+  for (const outcome of [undefined, 'typo']) {
+    assert.throws(() => load({ requiredChecks: [{ case: 'items', check: 'result', outcome }] }), /outcome/);
+  }
+  assert.throws(() => load({ outcomes: undefined }), /outcome/);
+  assert.throws(() => load({ outcomes: undefined, requiredChecks: [] }), /requiredChecks/);
+  assert.throws(() => load({ requiredChecks: compound().requiredChecks.map((r) => ({ ...r, case: 'items' })) }), /distinct/);
+});
+
+test('outcomes: a missing binding leaves a partial pass open in delivery and status but keeps a proven failure', async () => {
+  const s = compound();
+  s.requiredChecks.pop();
+  const p = project({ inventory: plan([s]), cases: [one('items', 'a', 'S1')], answers: { a: 1 } });
+  const dir = await run(p, '20261201-0900');
+  const summary = JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json')));
+  assert.equal(summary.scenarioCounts.open, 1);
+  assert.match(summary.scenarioVerdicts[0].missing.join(), /order.*未关联检查/);
+  assert.equal(summary.unfinished.filter((x) => x.includes('order') && x.includes('未关联检查')).length, 1);
+  assert.equal(status(p).states.S1, 'open');
+  p.answer({ a: 2 });
+  await run(p, '20261201-1000');
+  assert.equal(status(p).states.S1, 'failed');
+  delete s.requiredChecks;
+  put(p.inventory, plan([s]));
+  await run(p, '20261201-1100');
+  assert.equal(status(p).states.S1, 'open');
+});
+
+test('outcomes: reordering keeps the proof, a changed result or reassigned check invalidates it', async () => {
+  const s = compound(), p = project({ inventory: plan([s]), cases: [one('items', 'a', 'S1'), one('sort', 'b', 'S1')], answers: { a: 1, b: 1 } });
+  await run(p, '20261201-0900');
+  const current = () => { put(p.inventory, plan([s])); return status(p).states.S1; };
+  assert.equal(current(), 'passed');
+  s.outcomes.reverse();
+  s.requiredChecks.reverse();
+  assert.equal(current(), 'passed');
+  s.outcomes[0].text = 'reverse order';
+  assert.equal(current(), 'open');
+  s.outcomes[0].text = 'original order';
+  [s.requiredChecks[0].outcome, s.requiredChecks[1].outcome] = ['set', 'order'];
+  assert.equal(current(), 'open');
+});
+
+test('outcomes: affected rerun keeps an unbound result open without dispatching unrelated reads', async () => {
+  const s = compound(), p = project({ inventory: plan([s]), cases: [one('items', 'a', 'S1'), one('sort', 'b', 'S1')], answers: { a: 1, b: 1 } });
+  await run(p, '20261201-0900');
+  delete s.requiredChecks;
+  put(p.inventory, plan([s]));
+  const repeat = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', affected: true, log: quiet });
+  assert.deepEqual(repeat, { exitCode: 1, run: null });
+  assert.deepEqual(p.calls(), ['a', 'b']);
+  assert.equal(status(p).states.S1, 'open');
+});
+
+test('outcomes: a pending result stays visible even with every check bound and passing', async () => {
+  const s = compound();
+  s.outcomes[1].text = 'NEEDS-DECISION which order?';
+  const p = project({ inventory: plan([s]), cases: [one('items', 'a', 'S1'), one('sort', 'b', 'S1')], answers: { a: 1, b: 1 } });
+  const full = writePlan({ workspace: p.root, feature: 'feat', log: quiet });
+  assert.equal(full.exitCode, 1);
+  assert.match(full.open.join(), /S1.*order.*预期待定/);
+  await run(p, '20261201-0900');
+  assert.equal(status(p).states.S1, 'open');
 });

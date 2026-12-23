@@ -1,14 +1,16 @@
 // Run a delivered run's saved checks again: a new run directory, the same case tables, a comparison ID by ID, and the close preview.
 import fs from 'node:fs';
+import { comparisonTable } from './scenario-view.mjs';
+import { assessed, comparableStatus } from './assessment.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases, runTable } from '../interface-check/cli.mjs';
 import { loadAdapters } from '../interface-check/core.mjs';
 import { EFFECTS_FILE, writeFacts } from './boundary.mjs';
-import { attemptsOf, closeRun, loadResults, posix, RUN_FILE, RUN_FORMAT } from './close.mjs';
+import { attemptsOf, closeRun, intactDelivery, loadResults, posix, RUN_FILE, RUN_FORMAT } from './close.mjs';
 import { sha256File } from './receipt.mjs';
 import { loadInventory } from './results.mjs';
-import { currentVersions, findWorkspace, runsOf } from './status.mjs';
+import { applyVersions, currentVersions, featureStatus, findWorkspace, runsOf } from './status.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = posix(path.join(here, 'cli.mjs')), GUIDE = posix(path.resolve(here, '../../RERUN.md'));
@@ -29,7 +31,8 @@ function jobsOf(results, traced = true) {
     const gone = ['cases', 'adapters', 'inventory'].filter((k) => inputs[k] && !fs.existsSync(inputs[k].file));
     if (gone.length || !inputs.adapters) { other(gone.length ? `its ${gone.join(' and ')} file is gone` : 'its receipt names no adapters file'); continue; }
     const key = JSON.stringify([inputs.cases.file, inputs.adapters.file, target]);
-    const job = jobs.get(key) ?? { inputs, target, out: posix(path.dirname(r.rel)), greps: [], all: false };
+    const job = jobs.get(key) ?? { inputs, target, out: posix(path.dirname(r.rel)), greps: [], all: false, savedReads: new Set() };
+    for (const s of r.results.scenarios ?? []) if (s.kind === 'read' && !s.coverageOnly) job.savedReads.add(s.id);
     const m = /^--grep ([\s\S]+)$/.exec(r.results.run?.selection ?? '');
     if (m) job.greps.push(m[1]); else job.all = true;
     jobs.set(key, job);
@@ -37,7 +40,8 @@ function jobsOf(results, traced = true) {
   return { jobs: [...jobs.values()].map((j) => ({ ...j, grep: j.all ? undefined : [...new Set(j.greps)].map((g) => `(?:${g})`).join('|') })), others };
 }
 
-const recordsOf = (results) => attemptsOf(results.flatMap((r) => (r.results.scenarios ?? []).map((s) => ({ ...s, file: r.rel, startedAt: r.results.run?.startedAt ?? '' })))).records.filter((s) => !s.coverageOnly);
+const recordsOf = (results, run) => attemptsOf(results.flatMap((r) => assessed(r, run))).records
+  .filter((s) => !s.coverageOnly).map((s) => ({ ...s, rawStatus: s.status, status: comparableStatus(s) }));
 const short = (v) => { const t = JSON.stringify(v) ?? 'nothing'; return t.length > 60 ? `${t.slice(0, 57)}...` : t; };
 /** The first things that differ in a record, or its reason. */
 function why(s) {
@@ -48,23 +52,76 @@ function why(s) {
 
 /** The verdicts of two runs side by side, as Markdown lines. */
 function comparison(before, after, others, changed) {
-  const was = new Map(before.map((s) => [s.id, s])), now = new Map(after.map((s) => [s.id, s]));
-  const rows = after.map((s) => ({ s, from: was.get(s.id)?.status ?? 'new' }));
+  const was = new Map(before.map((s) => [s.pathKey, s])), now = new Map(after.map((s) => [s.pathKey, s]));
+  const rows = after.map((s) => ({ s, from: was.get(s.pathKey)?.status ?? 'new' }));
   const groups = [
     ['Passed before, and not now', rows.filter((r) => r.from === 'passed' && r.s.status !== 'passed')],
     ['Passes now, and did not before', rows.filter((r) => !['passed', 'new'].includes(r.from) && r.s.status === 'passed')],
     ['Not passed in either run', rows.filter((r) => !['passed', 'new'].includes(r.from) && r.s.status !== 'passed')],
     ['New in this run', rows.filter((r) => r.from === 'new')],
   ];
-  const same = rows.filter((r) => r.from === 'passed' && r.s.status === 'passed').map((r) => r.s.id), gone = before.filter((s) => !now.has(s.id));
+  const same = rows.filter((r) => r.from === 'passed' && r.s.status === 'passed').map((r) => r.s.id), gone = before.filter((s) => !now.has(s.pathKey));
   const lines = [`Both passed: ${same.length}. ${groups.map(([t, l]) => `${t}: ${l.length}`).join('. ')}. Judged before and not now: ${gone.length}.`];
   if (changed.length) lines.push('', `Changed since the earlier run, so a new verdict can come from the check and not from the system: ${changed.join(', ')}`);
   for (const [title, list] of groups) if (list.length) lines.push('', `${title}:`, ...list.map(({ s, from }) => `- ${s.id}: ${from} -> ${s.status}${s.status === 'passed' ? '' : ` -- ${why(s)} [${posix(path.join(path.dirname(s.file), s.evidence ?? ''))}]`}`));
-  if (gone.length) lines.push('', 'Judged before and not now:', ...gone.map((s) => `- ${s.id}: ${s.status} in ${s.file}`));
+  if (gone.length) lines.push('', 'Judged before and not now:', ...gone.map((s) => `- ${s.id}: ${s.rawStatus} in ${s.file}`));
   const list = (title, l) => { if (l.length) lines.push('', title, ...l.map((o) => `- ${o.file} on ${o.target ?? 'a target not named'}: ${o.why}`)); };
   list('Not run by this command. Run each in this run directory as the harness says, with its target in run.json, or give the reason under prior.notJudged:', others.filter((o) => !o.writes));
   list('Left out: it writes, and the earlier run has no effect facts for it. Its earlier verdict stands, and the report says so. Do not repair it in this run unless the user asks:', others.filter((o) => o.writes));
   return { lines, same };
+}
+
+// Preserve the saved scope. A shared case joins scenarios that must be judged
+// together, since a set of required checks cannot be assembled across runs.
+function affectedSelection(workspace, feature, runs, prior, jobs, versions) {
+  const history = runs.filter((r) => r === prior || r.run.scope.affected?.baseline === prior.run.id);
+  for (const r of history) if (!intactDelivery(r.dir)) throw new Error(`${r.name} differs from its delivery; cannot choose --affected checks`);
+  const f = featureStatus(workspace, feature, history);
+  if (!f.planned || !prior.run.scope.inventory || path.resolve(prior.dir, prior.run.scope.inventory) !== f.inventory
+      || jobs.some((j) => j.inputs.inventory?.file !== f.inventory)) {
+    throw new Error('--affected needs a scenario plan in the feature inventory used by the saved tables');
+  }
+  applyVersions(f, versions);
+  const needed = new Set([...f.states.values()].filter((s) => s.state !== 'passed').map((s) => s.id));
+  const byScene = new Map();
+  const required = new Map(f.scopeItems.filter((s) => s.requiredChecks).map((s) => [s.id, new Set(s.requiredChecks.map((p) => p.case))]));
+  for (const j of jobs) {
+    const adapterHash = sha256File(j.inputs.adapters.file);
+    const proven = new Set();
+    for (const r of history) {
+      for (const x of r.results) {
+        const inputs = x.results.receipt?.inputs ?? [];
+        const same = (key) => inputs.some((i) => i.role === key && path.resolve(path.dirname(x.file), i.path) === j.inputs[key].file
+          && (key !== 'adapters' || i.sha256 === adapterHash));
+        if (x.results.run?.target !== j.target || !same('cases') || !same('adapters')) continue;
+        for (const s of f.records) {
+          if (s.run === r.name && s.file === x.rel && s.triggered && !s.limits.includes('case changed')) proven.add(s.id);
+        }
+      }
+    }
+    j.ids = new Set();
+    for (const c of j.reads) {
+      const scenes = c.covers.filter((id) => f.states.has(id) && (!required.has(id) || required.get(id).has(c.id)));
+      for (const id of scenes) {
+        if (!proven.has(c.id)) needed.add(id);
+        if (!byScene.has(id)) byScene.set(id, []);
+        byScene.get(id).push({ j, c, scenes });
+      }
+    }
+  }
+  for (const id of needed) {
+    for (const { j, c, scenes } of byScene.get(id) ?? []) {
+      j.ids.add(c.id);
+      for (const other of scenes) needed.add(other);
+    }
+  }
+  const cases = new Set();
+  for (const j of jobs) if (j.ids.size) {
+    const exact = [...j.ids].map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    j.grep = '^(?:' + exact.join('|') + ')$';
+    for (const id of j.ids) cases.add(id);
+  }
+  return { baseline: prior.run.id, scenarios: [...needed], cases: [...cases] };
 }
 
 /**
@@ -73,29 +130,53 @@ function comparison(before, after, others, changed) {
  * without --allow-writes; with effect facts on record, every call is also decided against them, under no scope version.
  * Returns { exitCode, run }: 0 when the close preview has no gap, 1 otherwise.
  */
-export async function rerun({ workspace: given, feature, text, from, now = new Date(), cwd, log = console.log }) {
+export async function rerun({ workspace: given, feature, text, from, affected = false, now = new Date(), cwd, log = console.log }) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('--text is required: the request, as the user put it');
   const workspace = findWorkspace(given, cwd);
   if (!workspace) throw new Error('no .stepwitness here or above; give --workspace');
   if (!feature) throw new Error('--feature is required: a directory name under scenarios/ or runs/');
   const runs = runsOf(workspace, feature).filter((r) => r.delivered === 'final' && r.run && jobsOf(r.results).jobs.length);
-  const prior = from === undefined ? runs.at(-1) : runs.find((r) => r.dir.toLowerCase() === path.resolve(from).toLowerCase());
+  const prior = from === undefined ? runs.findLast((r) => !r.run.scope.affected) : runs.find((r) => r.dir.toLowerCase() === path.resolve(from).toLowerCase());
   if (!prior) throw new Error(`${from ?? `runs/${feature}`}: no delivered run with a case table that still exists; run the checks with interface-check, as INTERFACE-CHECK.md says`);
   const effects = path.join(prior.dir, EFFECTS_FILE), traced = fs.existsSync(effects);
-  const { jobs, others } = jobsOf(prior.results, traced);
+  let { jobs, others } = jobsOf(prior.results, traced);
 
   // Everything is read and checked before the run directory is made.
-  const environments = [...new Set(jobs.map((j) => j.target))];
-  const unnamed = environments.filter((e) => !prior.run.targets.some((t) => t.environment === e));
-  if (unnamed.length) throw new Error(`${prior.name}: run.json does not name the target ${unnamed.join(', ')} of its results`);
+  const selected = new Set(jobs.map((j) => j.target));
   const base = path.join(workspace, 'runs', feature), stamp = stampOf(now);
   let name = stamp;
   for (let n = 2; fs.existsSync(path.join(base, name)); n++) name = `${stamp}-${n}`;
   const dir = path.join(base, name), rel = (f) => posix(path.relative(dir, f));
 
-  for (const j of jobs) loadCases(j.inputs.cases.file, { adapters: loadAdapters(j.inputs.adapters.file), inventory: j.inputs.inventory && loadInventory(j.inputs.inventory.file), outDir: path.join(dir, j.out) });
+  for (const j of jobs) {
+    const adapters = loadAdapters(j.inputs.adapters.file);
+    const { cases } = loadCases(j.inputs.cases.file, { adapters, inventory: j.inputs.inventory && loadInventory(j.inputs.inventory.file), outDir: path.join(dir, j.out) });
+    const grep = j.grep && new RegExp(j.grep);
+    j.reads = cases.filter((c) => c.kind === 'read' && (!grep || grep.test(c.id)));
+    if (affected) {
+      const outside = j.reads.filter((c) => !j.savedReads.has(c.id));
+      if (outside.length) log(`Outside the baseline read selection on ${j.target}: ${outside.map((c) => c.id).join(', ')}`);
+      j.reads = j.reads.filter((c) => j.savedReads.has(c.id));
+    }
+    for (const c of j.reads) {
+      const names = c.expect.type === 'reference' ? [c.target.adapter, c.expect.adapter] : [c.target.adapter];
+      for (const name of names) if (adapters[name].target) selected.add(adapters[name].target);
+    }
+  }
+  const environments = [...selected];
+  const unnamed = environments.filter((e) => !prior.run.targets.some((t) => t.environment === e));
+  if (unnamed.length) throw new Error(`${prior.name}: run.json does not name the target ${unnamed.join(', ')} of its results`);
 
   const versions = currentVersions(workspace, environments);
+  const selection = affected && affectedSelection(workspace, feature, runs, prior, jobs, versions);
+  if (selection) {
+    log(`Affected scenarios: ${selection.scenarios.join(', ') || 'none'}. Saved read cases: ${selection.cases.join(', ') || 'none'}.`);
+    jobs = jobs.filter((j) => j.ids.size);
+    if (!jobs.length) {
+      log('No run created. Unselected checks and write obligations remain as recorded.');
+      return { exitCode: selection.scenarios.length ? 1 : 0, run: null };
+    }
+  }
   const targets = prior.run.targets.filter((t) => environments.includes(t.environment)).map(({ version, build, ...t }) => ({ ...t,
     ...(versions[t.environment]?.version && { version: versions[t.environment].version }),
     // The evidence of a build belongs to the run that collected it.
@@ -103,8 +184,9 @@ export async function rerun({ workspace: given, feature, text, from, now = new D
   const w = writeFacts(prior.dir, []).summary, owed = [...new Set([...(w?.unknown ?? []), ...(w?.left ?? []), ...(w?.kept ?? [])])];
   const { inventory, ...scope } = prior.run.scope;
   const run = { format: RUN_FORMAT, id: `${feature}/${name}`, request: { text, mode: 'run' },
-    scope: { ...scope, ...(inventory !== undefined && { inventory: rel(path.resolve(prior.dir, inventory)) }) }, targets,
-    prior: { run: rel(prior.dir), intent: 'repeat', decisions: prior.run.prior?.decisions ?? [], obligations: owed.map((id) => ({ id, state: `open since ${prior.name}; not read back by the rerun` })), notJudged: [] } };
+    scope: { ...scope, ...(selection && { affected: selection }), ...(inventory !== undefined && { inventory: rel(path.resolve(prior.dir, inventory)) }) }, targets,
+    prior: { run: rel(prior.dir), intent: 'repeat', decisions: prior.run.prior?.decisions ?? [], obligations: owed.map((id) => ({ id, state: `open since ${prior.name}; not read back by the rerun` })), notJudged: selection ? recordsOf(prior.results, prior.run).filter((s) => !selection.cases.includes(s.id))
+        .map((s) => ({ id: s.id, reason: 'outside the affected read selection' })) : [] } };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, RUN_FILE), JSON.stringify(run, null, 1) + '\n');
   if (traced) fs.copyFileSync(effects, path.join(dir, EFFECTS_FILE));
@@ -115,15 +197,17 @@ export async function rerun({ workspace: given, feature, text, from, now = new D
     log(`- ${posix(path.relative(workspace, j.inputs.cases.file))} on ${j.target}: exit ${code}, ${j.out}/results.json`);
   }
   const changed = [...new Set(jobs.flatMap((j) => Object.values(j.inputs)).filter((i) => sha256File(i.file) !== i.sha256).map((i) => posix(path.relative(workspace, i.file))))];
-  const after = recordsOf(loadResults(dir, jobs.map((j) => path.join(dir, j.out, 'results.json')), run.id));
-  const c = comparison(recordsOf(prior.results), after, others, changed);
+  const after = recordsOf(loadResults(dir, jobs.map((j) => path.join(dir, j.out, 'results.json')), run.id), run);
+  const c = comparison(recordsOf(prior.results, prior.run), after, others, changed);
+  const { summary } = closeRun({ run: dir, mode: 'preview', log: () => {} });
+  c.lines.unshift(...comparisonTable(summary));
   fs.writeFileSync(path.join(dir, 'comparison.md'), [`# ${run.id} beside ${prior.run.id}`, '', ...c.lines, '', 'Passed in both runs:', '', c.same.join(', ') || 'none', ''].join('\n'));
   log('');
   for (const l of c.lines) log(l);
   log('');
   // An entry that this run just used is proven by its results: the harness gets the line that says so, once.
   const harness = path.join(workspace, 'harness', 'HARNESS.md');
-  if (closeRun({ run: dir, mode: 'preview', log: () => {} }).summary.items.some((i) => i.kind === 'gap' && i.topic === 'harness')) {
+  if (summary.items.some((i) => i.kind === 'gap' && i.topic === 'harness')) {
     fs.mkdirSync(path.dirname(harness), { recursive: true });
     const old = fs.existsSync(harness) ? fs.readFileSync(harness, 'utf8') : '', eol = old.includes('\r\n') ? '\r\n' : '\n', day = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
     const line = (j) => `- Saved checks on ${j.target}: \`results rerun --feature ${feature}\` runs ${posix(path.relative(workspace, j.inputs.cases.file))} through ${posix(path.relative(workspace, j.inputs.adapters.file))}. verified ${day} ([results](../runs/${run.id}/${j.out}/results.json))`;

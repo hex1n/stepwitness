@@ -18,9 +18,66 @@ export function checkRunId(runId) {
 
 export const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
+// Keep the file digest for integrity. Item digests only decide whether earlier
+// evidence still describes the current condition and its referenced inputs.
+const ordered = (value) => JSON.stringify(value, (_, v) => !v || typeof v !== 'object' || Array.isArray(v) ? v
+  : Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]])));
+const hashOf = (v) => crypto.createHash('sha256').update(ordered(v)).digest('hex');
+
+export function inventoryPin(file) {
+  const bytes = fs.readFileSync(file);
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  const { items = [], basis = [] } = JSON.parse(bytes);
+  if (!items.some((i) => i.kind === 'scenario')) return { sha256 };
+  const sources = new Map(basis.map((b) => [b.id, b]));
+  const clauses = new Map(basis.flatMap((b) => (b.clauses ?? []).map((c) => [c.id, [b.id, b.source, c]])));
+  const hashes = new Map();
+  // Operations have no outgoing links. A control can trigger operations and
+  // a scenario can require both, regardless of the order in the inventory.
+  for (const kind of ['operation', 'control', 'scenario']) {
+    for (const item of items) {
+      if (item.kind !== kind) continue;
+      const { first, name, ...contract } = item;
+      if (kind === 'scenario' || (kind === 'operation' && !item.call)) contract.name = name;
+      for (const k of ['controls', 'operations', 'triggers', 'clauses', 'outcomes', 'requiredChecks', 'call']) {
+        if (Array.isArray(item[k])) contract[k] = item[k].map(ordered).sort();
+      }
+      const links = [...(item.controls ?? []), ...(item.operations ?? []), ...(item.triggers ?? [])];
+      const basis = sources.get(item.basis);
+      const cited = item.clauses?.map((id) => clauses.get(id)) ?? (kind === 'scenario' ? basis?.clauses : []);
+      hashes.set(item.id, { kind, hash: hashOf([contract, basis?.source,
+        (cited ?? []).map(ordered).sort(), links.sort().map((id) => hashes.get(id))]) });
+    }
+  }
+  return { sha256, itemHashes: Object.fromEntries(hashes) };
+}
+
+export function matchesItem(pin, previous, id, covers = []) {
+  if (!pin || !previous?.sha256) return false;
+  if (previous.sha256 === pin.sha256) return true;
+  const same = (key) => {
+    const a = previous.itemHashes?.[key], b = pin.itemHashes?.[key];
+    return !!a?.hash && a.hash === b?.hash;
+  };
+  // Include links inferred from a case, but never borrow a removed scene's calls.
+  return same(id) && covers.every((key) => same(key) ||
+    (previous.itemHashes?.[key]?.kind === 'scenario' && pin.itemHashes?.[key]?.kind === 'scenario'));
+}
+
 /** Pin a file by content: its path from `baseDir` with forward slashes, and its SHA-256. `extra` keys (role, id) come first. */
 export function pinFile(file, baseDir, extra = {}) {
-  return { ...extra, path: path.relative(baseDir, path.resolve(file)).split(path.sep).join('/'), sha256: sha256File(file) };
+  const cases = extra.role === 'cases' ? caseHashes(file) : null;
+  const digest = extra.role === 'inventory' ? inventoryPin(file) : { sha256: sha256File(file) };
+  return { ...extra, ...(cases && { cases }), path: path.relative(baseDir, path.resolve(file)).split(path.sep).join('/'), ...digest };
+}
+
+/** One case changing leaves the others comparable, even when their shared file has changed. */
+export function caseHashes(file) {
+  let table;
+  try { table = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  if (!Array.isArray(table?.cases)) return null;
+  return Object.fromEntries(table.cases.filter((c) => c?.id).map(({ title, remarks, ...contract }) =>
+    [contract.id, crypto.createHash('sha256').update(JSON.stringify(contract)).digest('hex')]));
 }
 
 /** How a run directory was delivered: 'final' by `results close --final`, 'earlier' by the earlier experimental close (close/contract-status.json), or null. */
@@ -43,6 +100,32 @@ export function sealedRun(target) {
 export function assertNotSealed(target) {
   const dir = sealedRun(target);
   if (dir) throw new Error(`${dir} is a delivered run and is sealed; continue the work in a new run directory`);
+}
+
+/** Serialize short synchronous changes against the same local run, including final close.
+ * Keep the lock outside the pinned tree. Never steal one on a timeout: its owner may still be running.
+ */
+export function withRunLock(dir, change) {
+  const file = fs.realpathSync(dir) + '.stepwitness-lock';
+  let fd;
+  const until = Date.now() + 5000;
+  while (fd === undefined) {
+    try { fd = fs.openSync(file, 'wx'); }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let owner;
+      try { owner = fs.readFileSync(file, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      if (owner === String(process.pid) || Date.now() >= until) throw new Error(`run is busy: ${file}; check the owner before recovering an interrupted run`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    fs.writeFileSync(fd, String(process.pid));
+    return change();
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(file);
+  }
 }
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');

@@ -1011,6 +1011,24 @@ test('boundary: the project rule is a basis only with its source in the project 
   assert.equal(code(own.open().admit(call('create'))), 'ok');
 });
 
+test('boundary: a competing admission during the guard cannot spend the same attempt', () => {
+  const w = writeRun();
+  w.approve();
+  const other = w.open();
+  let competing;
+  const owner = w.open({ guards: { 'app create': () => {
+    try { competing = other.admit(call('create')); } catch (e) { competing = e; }
+    return true;
+  } } });
+  const first = owner.admit(call('create'));
+  assert.match(competing.message, /run is busy/);
+  assert.equal(first.callId, 'C-1');
+  assert.equal(other.admit(call('create')).code, 'unsettled');
+  owner.settle(first.callId, { outcome: 'unknown' });
+  assert.throws(() => other.settle(first.callId, { outcome: 'not-sent' }), /already has a result/);
+  assert.deepEqual(w.ledger().map((r) => r.type), ['scope', 'attempt', 'result']);
+});
+
 test('boundary: the attempt is on the ledger before the call and holds its quota; retries count, and an outcome that is not known stops the next attempt until the state is read back', () => {
   const w = writeRun();
   w.approve();
@@ -1026,6 +1044,9 @@ test('boundary: the attempt is on the ledger before the call and holds its quota
   assert.equal(code(b.admit(call('create'))), 'unsettled');
   assert.throws(() => b.record('read-back', { callId: 'C-1', found: 0 }), /evidence names where the read is kept/);
   b.record('read-back', { callId: 'C-1', found: 0, evidence: 'interface/evidence/W-01.json' });
+  assert.equal(code(b.admit(call('create'))), 'unsettled');
+  assert.throws(() => b.record('read-back', { callId: 'C-1', found: 1, resolution: 'absent-final', evidence: 'wrong' }), /absent-final/);
+  b.record('read-back', { callId: 'C-1', found: 0, resolution: 'absent-final', evidence: 'terminal cancellation of the original request' });
   const second = b.admit(call('create'));
   assert.equal(second.callId, 'C-2');
   b.settle('C-2', { outcome: 'answered' });
@@ -1280,6 +1301,8 @@ test('close: a call that is not in the facts or did not pass the send point is a
   assert.deepEqual([writeItems(before, 'gap'), before.summary.unfinished.filter((u) => u.startsWith('C-1'))],
     [['it is not known whether an attempt took effect, and no read-back is on the ledger; read the actual state before any retry -- C-1 (E-create)'], ['C-1 create: outcome not known']]);
   b.record('read-back', { callId: 'C-1', found: 0, evidence: 'readback.json' });
+  assert.deepEqual(close(lost).summary.writes.unknown, ['C-1']);
+  b.record('read-back', { callId: 'C-1', found: 0, resolution: 'absent-final', evidence: 'readback.json' });
   const after = close(lost);
   assert.deepEqual([writeItems(after, 'gap'), writeItems(after, 'judgment')], [[], ['an attempt returned with no known outcome and was read back afterwards; the report states what the read found -- C-1: 0 found (readback.json)']]);
   // A version removed from the run directory: its attempts stand on nothing.
@@ -1395,7 +1418,7 @@ test('close: a run after a delivered report names it; an earlier failure keeps i
   fs.writeFileSync(path.join(next.run, 'reached.txt'), 'the log line that only the fix writes, at 01:02:03\n');
   await again(next, { two: OK }, 'interface-2');
   r = close(next);
-  assert.deepEqual([items(r, 'prior', 'gap'), items(r, 'prior', 'judgment').map((i) => i.ids), r.summary.unfinished.filter((u) => /prior run/.test(u))], [[], [['TWO: failed -> passed']], []]);
+  assert.deepEqual([items(r, 'prior', 'gap'), items(r, 'prior', 'judgment').map((i) => i.ids), r.summary.unfinished.filter((u) => /prior run/.test(u))], [[], [['TWO: failed -> limited (unstated)']], []]);
   assert.deepEqual(items(r, 'prior', 'verified').map((i) => i.detail)[1], 'the fix is loaded (loaded.txt) and this run reached it (reached.txt)');
   assert.deepEqual(r.summary.prior, { run: 'feat/20261214-0100', intent: 'fix', judgedAgain: 1, standing: 0 });
   assert.match(fs.readFileSync(path.join(next.run, 'delivery', 'facts.md'), 'utf8'), /- Continues feat\/20261214-0100 \(fix\): 1 earlier verdict\(s\) judged again in this run, 0 standing as they were\n/);
@@ -1404,7 +1427,7 @@ test('close: a run after a delivered report names it; an earlier failure keeps i
   next.file({ run: '../20261214-0100', intent: 'repeat', notJudged: [{ id: 'ONE', reason: 'the operation is switched off this week' }] });
   r = close(next);
   assert.ok(r.summary.unfinished.includes('ONE: passed in the prior run, not judged in this run -- the operation is switched off this week'), r.summary.unfinished.join('\n'));
-  assert.deepEqual(items(r, 'prior', 'judgment').map((i) => i.ids), [['TWO: failed -> passed']]);
+  assert.deepEqual(items(r, 'prior', 'judgment').map((i) => i.ids), [['TWO: failed -> limited (unstated)']]);
   // The earlier directory changed after its delivery, is this directory, or was never delivered.
   fs.appendFileSync(path.join(w.run, 'report.md'), 'An afterthought.\n');
   const changed = items(close(next), 'prior', 'gap')[0];
@@ -1450,9 +1473,15 @@ test('close: an interrupted run goes on in its own directory; the attempt with n
   assert.equal(resumed.admit(call('create', { input: { name: 'run-1' } })).code, 'unsettled');
   assert.match(writeItems(close(w), 'gap').join('|'), /it is not known whether an attempt took effect[^|]*C-1 \(E-create\)/);
   // The state is read first: the order exists. It is registered, and the create is not sent again.
-  resumed.record('read-back', { callId: 'C-1', found: 1, evidence: 'readback.json' });
+  resumed.record('read-back', { callId: 'C-1', found: 0, evidence: 'before-commit.json' });
+  assert.equal(resumed.admit(call('create')).code, 'unsettled');
+  const confirmed = { callId: 'C-1', found: 1, resolution: 'applied', evidence: 'readback.json' };
+  assert.throws(() => resumed.record('read-back', confirmed), /register each created ID/);
+  assert.equal(resumed.admit(call('create', { input: { name: 'another' } })).code, 'unsettled');
   resumed.register('C-1', 'N-1');
-  assert.equal(resumed.admit(call('create', { input: { name: 'run-1' } })).code, 'creates');
+  resumed.record('read-back', confirmed);
+  assert.deepEqual(close(w).summary.writes.left, ['N-1']);
+  assert.equal(resumed.admit(call('create', { input: { name: 'run-1' } })).code, 'applied');
   const gone = resumed.admit(call('delete', { input: { id: 'N-1' } }));
   assert.equal(gone.ok, true);
   const shared = [{ environment: 'test', entry: 'rpc', shared: true }];

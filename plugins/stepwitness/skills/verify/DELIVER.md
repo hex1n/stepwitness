@@ -17,6 +17,9 @@ Put each item-by-item table in a file in the run directory. The report gives the
 table one line: its conclusion and its path. Such tables are:
 
 - the read-only confirmation of the automatic queries;
+- the scenario table in `delivery/facts.md` when the inventory has scenarios.
+  Link the table and explain missing links, missing evidence and limited checks.
+  Keep this run separate from the feature's history.
 - the verdict of each scenario or comparison ID;
 - the coverage of each inventory item;
 - the full finding list, when the report lists only part of it.
@@ -67,7 +70,10 @@ only when the user asked.
 
 ## Counts
 
-- Count statuses from the judged records. The merge already leaves out
+- With a scenario plan, use `scenarioCounts` from the final summary for
+  the business outcome. Report the current cross-run status separately
+  when relevant. A repeat's comparison describes only what the repeat ran.
+- Count case statuses from the judged records. The merge already leaves out
   coverage-only records, such as the one `reached` writes. A run with no selected
   scenario, or with every scenario skipped, is never a successful run.
 - Group the failures by cause before you count them, and give each cause its

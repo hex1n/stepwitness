@@ -13,7 +13,6 @@ records what it does. Three parts keep it independent of a project:
 |---|---|
 | `web` | Any page that a browser opens. |
 | `wechat-page` | A web page inside WeChat, such as one of an official account. See "WeChat". |
-| `miniprogram` | A WeChat mini program, in the developer tools. See "WeChat". |
 
 For another kind of client, see "A driver of the project".
 
@@ -59,6 +58,7 @@ the text of the snapshot, and checks it with `s.check` (INTERFACE-CHECK.md,
   "shop-admin": {
     "driver": "web",
     "target": "test", "shared": true, "simulated": [],
+    "uncovered": { "redirect": "route trace R1 shows no redirects", "workerSocket": "bundle review W1 shows no workers" },
     "origins": ["https://api.shop.example"],
     "operation": { "from": "body", "field": "method" },
     "params": "args",
@@ -78,13 +78,17 @@ the text of the snapshot, and checks it with `s.check` (INTERFACE-CHECK.md,
 | `origins` | The origins of the system. A request to another origin is named with its full address, so it never matches a name of the system. The default is the origin of `options.url`. |
 | `operation` | Where the name of an operation is. `from` is `path` (default, as in `POST /orders/save`), `body`, `header` or `query` with a `field`, or `graphql` (as in `query Orders`). |
 | `params` | The field of a JSON body that holds the parameters, for a protocol that wraps them. |
-| `outcome` | The field that says success, and those of the code and the message. `equals` gives the value that means success when it is not `true`. Give a list when services name a field differently; the first one present counts. Without `outcome`, the HTTP status decides. |
+| `outcome` | The field that says success, and those of the code and the message. `equals` gives the value that means success when it is not `true`. Give a list when services name a field differently; the first one present counts. A business response without a named field is `unavailable`, including an empty body, an array or a login page. Read-only document loads and WebSocket handshakes use transport status. Without `outcome`, HTTP status decides for reads. A write without a business rule stays unknown. |
+| `writeStatus` | Only for an operation whose contract defines HTTP 204 as success, e.g. `{"POST /orders/save": 204}`. |
 | `reads` | The operations proven read-only. `*` stands for any text. |
 | `redact` | Patterns of field names that hold personal data. Tokens, passwords and cookies are removed without it. |
 | `uncovered` | For a shared target, the basis for each kind of request that the driver cannot stop, by its ID. |
 | `options` | For `web`: `url`, `cookies` (a file that holds one Cookie header, and the address that it is for), `context` (viewport, locale, user agent), `initScript`, `proxy` (`auto`, `system`, `direct` or an address), `channel`, `executablePath`, `playwright`. |
 
 Name the file of a cookie or a token. Never copy its value into `clients.json`.
+
+What you `fill` into a password field stays out of the records. It is still in the
+command that you send, so prefer `cookies` for a login.
 
 ## What may leave
 
@@ -94,21 +98,30 @@ A request leaves only when one of these holds:
 - Each of its operations is in `reads`.
 - `effects.json` of the run directory traces it as `read-only`.
 - The session has `--allow-writes --guards FILE`, and the write boundary of
-  SKILL.md admits the call. The attempt goes on the ledger first.
+  WRITE.md admits the call. The attempt goes on the ledger first.
 
 Every other request is stopped and recorded, a GET too. A traced write stays
 stopped in a read-only session, also when `reads` names it.
 
-A request does not tell the session which records it touches. A write that changes
-existing records therefore needs a guard for its operation, on a local target too.
+Every page write needs a guard for its operation, even a local create. The guard
+checks the actual identifiers and quantity. Without it the request stays blocked.
+On a shared target give `uncovered.redirect` and `uncovered.workerSocket` for
+`web` and `wechat-page` before opening. Cite the route and worker traces, even
+when they show that the page uses neither. Leave the page unverified if you
+cannot establish that those paths are safe.
 
-Two limits of `web` belong in the report when they matter:
+These limits of `web` belong in the report when they matter:
 
 - The browser follows a redirect that the server answers with. The output names a
   next address that is not in `reads`. Trace where the operation redirects.
 - The page does not get `SharedWorker`, `WebTransport` and `fetchLater`, because
   their requests pass the browser's interception. A page that needs one of them
   can behave differently.
+- A WebSocket that a worker of the page opens is neither stopped nor on record. The
+  output names each worker that the page starts. Read its script before you go on.
+- If connections to the same WebSocket URL open concurrently, their open events
+  cannot identify a route. The host records those outcomes as `unavailable`.
+  Close those connections before trying the address again. Retain both outcomes.
 
 ## Actions
 
@@ -137,8 +150,30 @@ Give `control` with the ID of the inventory when you operate a counted control.
 The action then goes on record with its evidence. For a control that you leave
 alone, send `{ "do": "click", "control": ID, "skipped": REASON }`.
 
-The output names each request with its outcome, its parameters and its line in the
-capture. `STOPPED` is the gate. `INJECTED` is a failure that you set. Put several
+### Evidence for a control
+
+By default the host uses the action's own snapshot or screenshot, or takes a
+snapshot after the action. The CLI shows requests seen during that time as
+`observed`. A request that arrives during a click may belong to a previous
+search or a timer.
+
+When the journey supplies distinguishing parameters, you can name them on
+the action. For example, use the unique search value of this step.
+
+```json
+{"do":"click","target":{"role":"button","name":"Search"},"control":"list/search","label":"search-7","matchRequest":{"op":"POST /orders/query","params":{"filter":"order-7"}}}
+```
+
+`matchRequest` needs a single operation and a nonempty set of parameters.
+Each named value must match exactly. Use only nonsecret values. The CLI marks
+candidates `matched`. Only a single matching request with a capture line by the
+end of the action can replace the snapshot. A missing, duplicate, batched or
+still pending match leaves the snapshot in place. A label marks matching
+requests only. Never reuse the label as proof that a control sent a request.
+A match does not change the gate or establish that the backend received it.
+
+The output gives each request's outcome, parameters and capture line. `waiting` counts the requests that had no answer when the action ended;
+`late` names them when the answer comes. `STOPPED` is the gate. `INJECTED` is a failure that you set. Put several
 actions into one list when you do not need to look between them.
 
 ## Records
@@ -153,7 +188,12 @@ They lie in `RUN_DIR/ui/{client}/`:
 | `snapshots/`, `shots/` | What the actions returned. |
 | `session.json` | The times, the timebox, the driver and its limits. |
 
-A session that you open again in the same run directory adds to the same files.
+Check captures of different clients separately when they send the same operation.
+A combined check of that operation cannot attribute the result to either client.
+
+A session that you open again in the same run directory adds to the same files. If
+`target` or the stand-ins changed, it does not open: the header of the capture speaks
+for every line. Give it another client name.
 
 ## WeChat
 
@@ -167,47 +207,11 @@ that a payment works. The output names each function that the page calls, as in
 To see another branch, give the answer under `options.bridge`, as in
 `{ "getBrandWCPayRequest": "get_brand_wcpay_request:ok" }`.
 
-The page sends a new visitor to the login of the platform, which is stopped. Give
-the session of a test user as `cookies`. If the system has a test login that makes
-up the user, add it to `simulated`.
-
-### A mini program
-
-`miniprogram` copies the project to a temporary directory, puts a gate before the
-first line of the copy and opens it in the developer tools. The project stays as it
-is. The driver needs three things that only the user can give:
-
-- the developer tools, signed in, with the service port on (Settings, Security)
-- the npm package `miniprogram-automator`
-- the source or the build output, with an AppID that the signed-in user may use
-
-For a framework such as Taro or uni-app, build first and give the output directory.
-If the project uses npm packages, install and build them first (`cli build-npm`):
-the copy holds `miniprogram_npm`, not `node_modules`.
-
-| Option | Holds |
-|---|---|
-| `project` | The folder of `project.config.json`. |
-| `url` | The page to open, as in `/pages/list/list?id=1`. The default is the first page. |
-| `storage` | A JSON file with the storage to set before the program starts, such as the token of a test user. |
-| `startMinutes` | How long the program may take to compile and start, 3 by default. |
-| `cli`, `automator`, `appid` | The command line of the developer tools, the folder that holds the npm package, and another AppID, when the defaults do not fit. |
-
-- The actions are `snapshot`, `screenshot`, `click`, `longpress`, `fill`, `press`
-  (`Enter` in an input), `select`, `scroll`, `wait`, `open`, `back` and `dialog`. A target is `ref`, `role` with
-  `name`, `text` or `css`. `dialog` with a text picks that line of a choice list.
-- With another `appid`, the check of the allowed domains is off in the copy. A pass
-  then does not show that the domains of the system are on the list.
-- `wx.login` answers with a real code for the AppID in use. A system that is set up
-  for another AppID refuses it. Then set `storage` and state the login as a stand-in.
-- Cloud functions and payments appear as `POST https://weixin.invalid/...`. List a
-  cloud function in `reads` only after you traced it. The cloud database, raw
-  sockets and other cloud functions are not available to the program.
-- A `web-view` is not loaded. Verify its page with `wechat-page`.
-- `doctor` prints what the driver cannot stop for this program, such as the requests
-  of a plugin. `session.json` holds the same list.
-- The developer tools are not a phone. Name in the report what needs one, such as
-  the camera, Bluetooth or a payment.
+A new visitor goes to the login of the platform. When a script of the page sends
+them there, the request is stopped. When the server answers with a redirect, the
+browser follows it, and the output names the address. Give the session of a test
+user as `cookies`, so that no login is needed. If the system has a test login that
+makes up the user, add it to `simulated`.
 
 ### A message callback
 
@@ -216,7 +220,9 @@ The callback of an official account is an interface with no page.
 it, signed as the platform signs them. Its head states the file that it reads and
 the names of the operations. A callback usually writes, so trace it first. Check at
 least the address check, a wrong signature, the same `MsgId` twice, and `inTime`:
-the platform sends a message again when no answer came in 5 seconds.
+the platform sends a message again when no answer came in 5 seconds. An answer that
+the platform refuses is an `error` with its reason, such as `incomplete-reply`,
+`answer-not-encrypted` or `answer-appid`.
 
 ## A driver of the project
 

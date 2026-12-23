@@ -7,7 +7,7 @@ StepWitness 是 Claude Code 和 Codex 的端到端业务验收插件。交付前
 | 页面层 | 用户界面：以实际用户的角色操作页面 | 先限时探索页面，找没人写下来的问题；再在探索留下的请求记录上核对说好的请求形状、字段与错误响应；控件按页面实际呈现的清单逐项覆盖 |
 | 接口层 | HTTP/RPC 或服务入口 | 接口行为、与参照（另一实现、上一版本或另一入口）是否一致、落库与异步结果是否正确 |
 
-页面层自带网页会话（`scripts/ui/`）：项目只写一份 `clients.json`，没登记为只读的请求一律拦下。它需要 Playwright（项目里或全局安装）和 Chrome 或 Edge。微信里的网页用 `wechat-page` 驱动。小程序用 `miniprogram` 驱动，需要已登录并开启服务端口的微信开发者工具、`miniprogram-automator`、源码或构建产物，以及一个可用的 AppID。公众号消息回调走接口层，自带签名适配器。目前的验证范围：小程序只在自带样例和一个开源商城上实跑过，只读、未登录、开发者工具模拟器；真机和真实公众号的回调没有验过。
+页面层自带网页会话（`scripts/ui/`）：项目只写一份 `clients.json`，除起始页和静态文件外，没登记为只读的请求一律拦下，少数拦不住的情况写在 `CLIENT.md`。它需要 Playwright（项目里或全局安装）和 Chrome 或 Edge。微信里的网页用 `wechat-page` 驱动。公众号消息回调走接口层，自带签名适配器；它按平台公开的规则写成，没有在真实公众号上验过。小程序页面没有自带驱动：验它的后端走接口层，按小程序真实发出的请求调用。
 
 有页面的验收从页面层进，页面触发的操作交给接口层做后端对照，只做一次。纯接口的验收只走接口层。报告说明本次验到了哪一步，并留下证据，供后续回归或交接。
 
@@ -43,6 +43,16 @@ StepWitness 新生成的文件都留在本机的 `.stepwitness/` 里，不进项
 
 目录里自带一个只写 `*` 的 `.gitignore`，项目根目录的 `.gitignore` 不用改。项目已经提交过的验证文档（比如 `docs/verify/`）只读复用，要改会先问你。报告或计划指定写到别处时，只要那里在某个 Git 仓库里，新建的运行目录同样自带忽略规则；写进已有目录的单个文件（比如 `docs/acceptance.md`）不会动那里的 `.gitignore`，只在本机的 `.git/info/exclude` 里加一行，删掉即可恢复。下次把报告路径交给 `run`，就能接着验证未完成的步骤。清理旧运行记录只删 `runs/`，用例和计划都保留；但 `git clean -fdX` 会把整个 `.stepwitness/` 连同本地用例一起删掉。
 
+### 场景验收表
+
+在场景的 `controls` 和 `operations` 中分别填写清单里的控件和操作 ID。计划、交付和状态查询会把场景、页面控件、关联接口、预期结果、验证状态和对应要求列在一起。
+
+- 执行前看 `scenario-plan.md`，确认哪些场景还缺关联。
+- 本轮看 `delivery/facts.md`，区分控件是否操作过、接口是否实际到达、业务条件是否通过。
+- 跨轮看 `node scripts/results/cli.mjs status --feature 功能名`。脚本路径相对技能目录。省略 `--feature` 时保留简短总览。
+
+旧清单仍可读取。没有关联依据就显示“未关联”。控件操作按所查看的范围统计，共用按钮的场景分别判定。示例见 [清单格式](plugins/stepwitness/skills/verify/RESULTS-FORMAT.md#scenario-table)。
+
 ## 用户级安装
 
 在同一台机器上，每个宿主只需为当前用户安装一次。以下命令可在任意目录执行。
@@ -64,6 +74,10 @@ codex plugin add stepwitness@stepwitness
 如果已在本机检出 StepWitness，也可以在 `marketplace add` 中使用它的绝对路径，或在 StepWitness 仓库根目录使用 `./`。用本地路径时省略 `--ref main`，安装作用域相同。
 
 ## 升级与回退
+
+已有结果仍可读取。使用内置 `miniprogram` 的旧客户端配置需要改用项目驱动，或只验真实网关并注明页面未验。共用环境上的网页会话在打开前要说明服务器重定向、Worker WebSocket 的实际影响。每个页面写操作都需要自己的校验函数，包括新增。
+
+写入超时后只查到零条，不能证明请求不会稍后生效。旧台账只有回读数量时，先核对业务终态。真实入口的失败保留到同条件复验。仅替身通过、仅回归一致和不能判断业务正确性的比较会单列。
 
 本版在验收产物里多出几样东西，旧的工作区照常可用：
 
@@ -88,18 +102,17 @@ codex plugin add stepwitness@stepwitness
 
 例如，在 Codex 中输入 `$stepwitness:verify run <报告路径>` 即可续跑。完整规则从技能入口 [SKILL.md](plugins/stepwitness/skills/verify/SKILL.md) 开始，它按情况列出接着读哪些文件。
 
+页面操作默认引用快照。有明确的操作名和可区分的参数时，才用 `matchRequest` 关联请求。未匹配的网络活动仍然保留，不能据此断言是某个按钮触发的。写入前的审批、恢复和清理见 [WRITE.md](plugins/stepwitness/skills/verify/WRITE.md)。
+
 ## 维护：脚本自测
 
-技能目录 `plugins/stepwitness/skills/verify/scripts/` 下的五个工具都带测试，只用 Node 自带的测试运行器，不装依赖包。每套里除了举例的测试，还有一组不变量测试：把约定里“每个”“从不”“只有”这类句子写成性质，用固定种子的随机输入（`scripts/testing/random.mjs`）去验，失败时打印反例。工具按 Node 20 或更高版本编写；这些测试在 Node 26.7.0 上全部通过（2026-12-23：capture-check 29、interface-check 75、plan-check 39、results 88、ui 41；ui 中的浏览器测试需要 Playwright，小程序实测需要微信开发者工具，没有时会跳过并说明），其他版本没有实跑过。
+技能目录 `plugins/stepwitness/skills/verify/scripts/` 中的五个工具使用 Node 自带的测试运行器。需要 Node 20 或更高版本。浏览器用例需要 Playwright 和浏览器，缺少时会跳过并给出原因。部分不变量测试使用 `scripts/testing/random.mjs` 的固定种子，失败时打印反例。
+
+在仓库根目录运行 `bash ci/run-all.sh`，可以一次执行八个 Node 测试入口以及技能路由、链接、措辞、清单、UI 通用性和 Git 忽略规则检查。要单独验证页面会话，可运行以下命令。
 
 ```sh
-node --test plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
-node --test plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
-node --test plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs
-node --test plugins/stepwitness/skills/verify/scripts/results/results.test.mjs
-node --test plugins/stepwitness/skills/verify/scripts/results/status.test.mjs
+node --test plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs
+node --test plugins/stepwitness/skills/verify/scripts/ui/wechat.test.mjs
 ```
-
-`bash ci/run-all.sh` 会连同其他自检一起跑这四套测试。各工具库文件（`core.mjs`、`results.mjs`）导出的函数以代码为准，技能正文不再逐个列出。
 
 StepWitness 源自 Organon 0.7.44（提交 `ee8cb6ffc016b067d201dfa53137ac093c91c976`）的 `organon:peira`，现以独立插件发布。

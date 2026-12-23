@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertNotSealed, withRunLock } from '../results/receipt.mjs';
 import { examine } from './doctor.mjs';
 import { loadClient, loadDriver, openSession } from './host.mjs';
 
@@ -41,7 +42,7 @@ export function report(r, { full = false } = {}) {
   const lines = [];
   for (const x of r.results ?? []) {
     lines.push(`${x.skipped ? 'left alone' : x.ok ? 'ok' : 'FAILED'} ${x.do}${x.control ? ` ${x.control}` : ''}${x.error ? `: ${x.error}` : ''}${x.evidence ? ` -> ${x.evidence}` : ''}`);
-    for (const q of x.requests ?? []) lines.push(`  ${q.blocked ? (q.injected ? 'INJECTED' : 'STOPPED') : q.outcome} ${q.operations.join(' + ')} ${JSON.stringify(q.params).slice(0, full ? undefined : 400)}${q.status ? ` HTTP ${q.status}` : ''}${q.code !== undefined ? ` code ${q.code}` : ''}${q.reason ? ` (${q.reason})` : ''} capture.jsonl:${q.line}`);
+    for (const q of x.requests ?? []) lines.push(`  ${q.matched ? 'matched' : 'observed'} ${q.blocked ? (q.injected ? 'INJECTED' : 'STOPPED') : q.outcome} ${q.operations.join(' + ')} ${JSON.stringify(q.params).slice(0, full ? undefined : 400)}${q.status ? ` HTTP ${q.status}` : ''}${q.code !== undefined ? ` code ${q.code}` : ''}${q.reason ? ` (${q.reason})` : ''} capture.jsonl:${q.line}`);
     if (x.snapshot !== undefined) lines.push(full || x.snapshot.length <= SHOWN ? x.snapshot : `${x.snapshot.slice(0, SHOWN)}\n... ${x.snapshot.length - SHOWN} more characters in ${x.evidence}; narrow it with "within"`);
   }
   for (const n of r.notes ?? []) lines.push(`note ${n}`);
@@ -58,26 +59,46 @@ async function open(opts) {
   if (before && running(before.pid)) throw new Error(`a session of ${opts.client} is open in this run (process ${before.pid}); close it first`);
   const guardsFile = opts.guards && path.resolve(opts.guards), guards = guardsFile ? (await import(pathToFileURL(guardsFile).href)).default : {};
   const session = await openSession({ client, driver, out, runDir: path.resolve(opts.run), allowWrites: !!opts['allow-writes'], guards, guardsFile, minutes, scenario: opts.scenario });
-  fs.mkdirSync(steps, { recursive: true });
-  const taken = new Set(fs.readdirSync(steps));
-  await session.settle(500, 15_000);
-  const first = session.opening();
-  put(alive, { pid: process.pid });
-  console.log(report({ results: [{ do: 'open', ok: true, requests: first.requests }], notes: first.notes, where: client.options?.url ?? client.name, minutesLeft: Math.round(minutes) }));
-  console.log('ready');
-  let reason;
+  let reason, closeAnswer;
   try {
+    fs.mkdirSync(steps, { recursive: true });
+    const taken = new Set(fs.readdirSync(steps));
+    await session.settle(500, 15_000);
+    const first = await session.opening();
+    put(alive, { pid: process.pid });
+    console.log(report({ results: [{ do: 'open', ok: true, requests: first.requests }], notes: first.notes, where: first.where, minutesLeft: Math.round(minutes) }));
+    console.log('ready');
     while (!session.over) {
       const next = fs.readdirSync(steps).filter((f) => /^\d+\.json$/.test(f) && !taken.has(f)).sort()[0];
       if (!next) { await sleep(IDLE); continue; }
       taken.add(next);
-      const asked = JSON.parse(fs.readFileSync(path.join(steps, next), 'utf8')), answer = path.join(steps, next.replace('.json', '.out.json'));
-      if (asked.close) { reason = asked.reason; put(answer, { closed: true }); break; }
+      const asked = JSON.parse(fs.readFileSync(path.join(steps, next), 'utf8'));
+      fs.rmSync(path.join(steps, next)); // it can hold a password; what the actions did is in the records
+      const answer = path.join(steps, next.replace('.json', '.out.json'));
+      if (asked.close) { reason = asked.reason; closeAnswer = answer; break; }
       let r;
       try { r = await session.run(asked.actions); } catch (e) { r = { error: e.message }; }
       put(answer, r);
     }
-  } finally { await session.close(reason); fs.rmSync(alive, { force: true }); }
+  } finally {
+    let stopped = false;
+    try {
+      withRunLock(opts.run, () => {
+        put(alive, { pid: process.pid, closing: true });
+        for (const pending of fs.readdirSync(steps).filter((f) => /^\d+\.json$/.test(f))) {
+          fs.unlinkSync(path.join(steps, pending));
+          put(path.join(steps, pending.replace('.json', '.out.json')), { error: 'the session closed before this request ran' });
+        }
+      });
+      stopped = true;
+    } finally {
+      await session.close(reason);
+      if (stopped) {
+        if (closeAnswer) put(closeAnswer, { closed: true });
+        fs.rmSync(alive, { force: true });
+      }
+    }
+  }
   console.log('closed');
 }
 
@@ -87,12 +108,33 @@ const running = (pid) => { try { process.kill(pid, 0); return true; } catch (e) 
 async function ask(opts, request) {
   need(opts, 'run', 'client');
   const out = outOf(opts), steps = path.join(out, 'steps'), alive = path.join(out, 'open.json');
+  assertNotSealed(out);
   if (!fs.existsSync(alive)) throw new Error(`no session of ${opts.client} is open in ${opts.run}`);
-  const { pid } = JSON.parse(fs.readFileSync(alive, 'utf8'));
-  const n = fs.readdirSync(steps).reduce((m, f) => Math.max(m, parseInt(f, 10) || 0), 0) + 1, name = String(n).padStart(3, '0');
-  put(path.join(steps, `${name}.json`), request);
+  const { pid, name } = withRunLock(opts.run, () => {
+    assertNotSealed(out);
+    const { pid, closing } = JSON.parse(fs.readFileSync(alive, 'utf8'));
+    if (closing || !running(pid)) throw new Error('the session has ended');
+    // The number is claimed by a file that stays, so that no other caller gets it, not even after the session took the request away.
+    let name;
+    for (let n = fs.readdirSync(steps).reduce((m, f) => Math.max(m, parseInt(f, 10) || 0), 0) + 1; !name; n++) {
+      const next = String(n).padStart(3, '0');
+      try { fs.writeFileSync(path.join(steps, `${next}.claim`), '', { flag: 'ax' }); name = next; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    put(path.join(steps, `${name}.json`), request);
+    return { pid, name };
+  });
   const answer = path.join(steps, `${name}.out.json`);
-  while (!fs.existsSync(answer)) { if (!running(pid)) throw new Error('the session ended before it answered; see its output'); await sleep(IDLE); }
+  while (!fs.existsSync(answer)) {
+    if (!running(pid)) {
+      if (fs.existsSync(answer)) break;
+      withRunLock(opts.run, () => {
+        assertNotSealed(out);
+        fs.rmSync(path.join(steps, `${name}.json`), { force: true });
+      });
+      throw new Error('the session ended before it answered; see its output');
+    }
+    await sleep(IDLE);
+  }
   return JSON.parse(fs.readFileSync(answer, 'utf8'));
 }
 
@@ -108,7 +150,8 @@ async function main() {
       console.log(report(r, opts));
       process.exitCode = r.error || r.results.some((x) => !x.ok) ? 1 : 0;
     } else if (cmd === 'close') {
-      await ask(opts, { close: true, reason: opts.reason });
+      const reply = await ask(opts, { close: true, reason: opts.reason });
+      if (!reply.closed) throw new Error(reply.error);
       const alive = path.join(outOf(opts), 'open.json');
       for (const until = Date.now() + 60_000; fs.existsSync(alive);) { if (Date.now() > until) throw new Error('the session was told to close and has not ended after a minute; see its output'); await sleep(IDLE); }
       console.log('closed');

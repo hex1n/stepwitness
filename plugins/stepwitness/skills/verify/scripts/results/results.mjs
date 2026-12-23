@@ -71,6 +71,27 @@ export function loadInventory(file) {
     if (it.basis !== undefined && !bases.has(it.basis)) throw new Error(`inventory item ${it.id}: basis ${JSON.stringify(it.basis)} is not in the inventory's basis list`);
     if (it.kind === 'scenario') {
       if (!VIEWS.includes(it.view)) throw new Error(`inventory scenario ${it.id}: view is one of ${VIEWS.join(', ')}`);
+      if (it.outcomes !== undefined) {
+        const list = it.outcomes;
+        if (!Array.isArray(list) || !list.length || list.some((o) => !text(o?.id) || !text(o?.text))
+          || new Set(list.map((o) => o.id)).size !== list.length) {
+          throw new Error(`inventory scenario ${it.id}: outcomes need distinct IDs and text`);
+        }
+        // An explicit list with no bindings must never fall back to inferred checks.
+        if (it.requiredChecks === undefined) it.requiredChecks = [];
+      }
+      if (it.requiredChecks !== undefined) {
+        const points = it.requiredChecks;
+        if (!Array.isArray(points) || (!points.length && !it.outcomes) || points.some((p) => !text(p?.case) || !text(p?.check))
+          || new Set(points.map((p) => JSON.stringify([p.case, p.check]))).size !== points.length) {
+          throw new Error(`inventory scenario ${it.id}: requiredChecks needs distinct { case, check } pairs`);
+        }
+        for (const p of points) {
+          if ((it.outcomes || p.outcome !== undefined) && !it.outcomes?.some((o) => o.id === p.outcome)) {
+            throw new Error(`inventory scenario ${it.id}: ${p.case}/${p.check} needs an outcome ID from this scenario`);
+          }
+        }
+      }
       if (!text(it.expect)) throw new Error(`inventory scenario ${it.id}: needs expect, the result that is read and its value, or NEEDS-DECISION`);
       if (it.first !== undefined && typeof it.first !== 'boolean') throw new Error(`inventory scenario ${it.id}: first is true or false`);
       if (it.clauses !== undefined && !(Array.isArray(it.clauses) && it.clauses.length)) throw new Error(`inventory scenario ${it.id}: clauses is a list of clause IDs`);
@@ -80,14 +101,39 @@ export function loadInventory(file) {
     }
     seen.add(it.id);
   }
+  // Resolve after reading the whole list so a scenario may precede its controls and operations.
+  const kinds = new Map((inv.items ?? []).map((item) => [item.id, item.kind]));
+  for (const s of scenariosOf(inv)) {
+    for (const [field, kind] of [['controls', 'control'], ['operations', 'operation']]) {
+      const ids = s[field];
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => kinds.get(id) !== kind))) {
+        throw new Error(`inventory scenario ${s.id}: ${field} must be a list of ${kind} IDs from the inventory`);
+      }
+    }
+  }
   for (const [v, reason] of Object.entries(inv.notApplicable ?? {})) if (!VIEWS.includes(v) || !text(reason)) throw new Error(`inventory: notApplicable gives a reason for one of ${VIEWS.join(', ')}`);
   return inv;
 }
 
 export const scenariosOf = (inventory) => (inventory?.items ?? []).filter((i) => i.kind === 'scenario');
 
+export function outcomeLinks(scene) {
+  return (scene.outcomes ?? []).map(({ id, text }) => ({
+    id, text, checks: (scene.requiredChecks ?? []).filter((p) => p.outcome === id),
+  }));
+}
+
+export function outcomeGaps(scene) {
+  return outcomeLinks(scene).flatMap(({ id, text, checks }) => {
+    const gaps = [];
+    if (!checks.length) gaps.push('未关联检查');
+    if (text.includes('NEEDS-DECISION')) gaps.push('预期待定');
+    return gaps.length ? [`${id} ${text}（${gaps.join('、')}）`] : [];
+  });
+}
+
 /** What the scenario plan of an inventory leaves open: clauses and views with no scenario, and expectations with no source. Empty when the inventory holds no plan. */
-export function planGaps(inventory) {
+export function planGaps(inventory, { includeOutcomes = true } = {}) {
   const all = scenariosOf(inventory), clauses = (inventory?.basis ?? []).flatMap((b) => b.clauses ?? []);
   if (!all.length && !clauses.length) return [];
   const shown = new Set(all.flatMap((s) => s.clauses ?? []));
@@ -95,6 +141,7 @@ export function planGaps(inventory) {
     ...basisCounts(inventory).filter((b) => b.numbers).map((b) => `${b.id}: the plan does not hold number ${b.numbers.join(', ')} of its source, ${b.source}`),
     ...clauses.filter((c) => !shown.has(c.id)).map((c) => `no scenario shows ${c.id}: ${c.text}`),
     ...VIEWS.filter((v) => !all.some((s) => s.view === v) && !inventory.notApplicable?.[v]).map((v) => `no scenario of the view "${v}", and no reason`),
+    ...(includeOutcomes ? all.flatMap((s) => outcomeGaps(s).map((gap) => `${s.id} · ${gap}`)) : []),
     ...all.filter((s) => /NEEDS-DECISION/.test(s.expect)).map((s) => `${s.id} waits for a decision on its expected result: ${s.name}`),
   ];
 }
@@ -108,7 +155,7 @@ export function basisCounts(inventory) {
   });
 }
 
-const callsOf = (item) => [].concat(item.call ?? []);
+export const callsOf = (item) => [].concat(item.call ?? []);
 /** Whether a record tests an inventory item: it reached the system, covers the item and, where the item names its call, made that call. */
 export const reaches = (s, item) => s.triggered && s.covers.includes(item.id) && (!callsOf(item).length || !s.called || s.called.some((c) => callsOf(item).includes(c.operation)));
 

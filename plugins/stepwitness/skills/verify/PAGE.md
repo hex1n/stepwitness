@@ -59,7 +59,7 @@ query from its entry to the data layer to answer one question: does it write?
 
 ## 3. Page driver
 
-Open the page with the client session of CLIENT.md. It meets the duties below. Take
+Open the page with the client session of CLIENT.md. Check its stated limits. Take
 the address, the login file and the read list from the project's harness when it
 has them. Use another driver only when the session cannot open the page, and give
 the reason. Then check that driver against each duty:
@@ -86,7 +86,9 @@ the reason. Then check that driver against each duty:
 - It records each action on a control, in one file in the run directory. The
   harness names the file. A record names the control and what was done. It gives
   the value when the action sets one. It cites the snapshot or the request that
-  shows the action. RESULTS-FORMAT.md gives the format, `control-actions/1`. The
+  shows the action. Use CLIENT.md's “Evidence for a control” to distinguish
+  requests. Never attribute a request to the last control on timing alone.
+  RESULTS-FORMAT.md gives the format, `control-actions/1`. The
   count of operated controls comes from these records. Without them, no control
   counts as operated, and the report says so.
 - Exploration uses an interactive session:
@@ -198,7 +200,8 @@ uncovered, with the reason.
 - Before you read its verdicts, do two things. Settle the operation names that it
   lists as unmatched. Check its `requests by side` lines. A reference page's
   requests that count as target requests mean that the marks are missing.
-- One rules file judges the whole run. Do not write a script per filter for this.
+- Use one rules file for the run. Check clients that share an operation in
+  separate outputs. Do not write a script per filter.
   The file covers these things:
   - request shapes and parameter formats
   - fields that never carried a value

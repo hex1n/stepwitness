@@ -541,6 +541,8 @@ export function checkRemarks(remarks, where) {
  */
 export function openRun(options) {
   const o = { layer: 'interface', log: console.log, allowWrites: false, updateBaseline: false, ...options };
+  // Admission and the resulting evidence must agree on each adapter's target.
+  const targets = Object.fromEntries(Object.entries(o.adapters ?? {}).map(([name, adapter]) => [name, o.targets?.[name] ?? adapter.target]));
   const receipted = o.runId !== undefined;
   if (receipted) checkRunId(o.runId);
   const startedAt = new Date().toISOString();
@@ -636,7 +638,7 @@ export function openRun(options) {
     // The decision of the write boundary on one call; null when the run has no boundary.
     function decide(adapterName, operation, input, { ids, dry = false } = {}) {
       if (!o.boundary) return null;
-      return o.boundary.admit({ target: o.targets?.[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, dry });
+      return o.boundary.admit({ target: targets[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, dry });
     }
 
     function notSent(adapterName, operation, input, reason) {
@@ -696,7 +698,7 @@ export function openRun(options) {
     }
     const triggered = evidence.calls.some(reachedSystem);
     // The operations this scenario really called and got a business response from, as distinct from the items it declares in `covers`.
-    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation, ...(o.targets?.[c.adapter] && { target: o.targets[c.adapter] }), ...(o.adapters?.[c.adapter]?.simulated && { simulated: o.adapters[c.adapter].simulated }) }])).values()];
+    const called = [...new Map(evidence.calls.filter(reachedSystem).map((c) => [`${c.adapter} ${c.operation}`, { adapter: c.adapter, operation: c.operation, ...(targets[c.adapter] && { target: targets[c.adapter] }), ...(o.adapters?.[c.adapter]?.simulated && { simulated: o.adapters[c.adapter].simulated }) }])).values()];
     const verdict = thrown === 'skip'
       ? { status: 'skipped', reason: 'write scenario; writes are not allowed in this run' }
       : aggregate(checks, thrown);

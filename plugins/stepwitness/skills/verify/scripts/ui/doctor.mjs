@@ -8,8 +8,8 @@ import { openSession } from './host.mjs';
 
 const SECRET = 'fixture-secret-0001', ANSWERED = 'fixture-secret-0002';
 
-/** A server that serves the driver's fixture files and counts what reaches /api/. */
-export async function fixtureServer(files) {
+/** A server that serves the driver's fixture files and counts what reaches /api/. `onSocket` answers a request for a socket, which is refused without it. */
+export async function fixtureServer(files, onSocket = (q, socket) => socket.destroy()) {
   const hits = [];
   let base;
   const server = http.createServer((q, s) => {
@@ -19,7 +19,7 @@ export async function fixtureServer(files) {
     const f = files(base)[p];
     s.writeHead(f ? 200 : 404, { 'content-type': f?.type ?? 'text/plain' }); return s.end(f?.body ?? '');
   });
-  server.on('upgrade', (q, socket) => { hits.push(new URL(q.url, 'http://x').pathname.slice(5)); socket.destroy(); });
+  server.on('upgrade', (q, socket) => { hits.push(new URL(q.url, 'http://x').pathname.slice(5)); onSocket(q, socket); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   return { base, hits, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
@@ -29,9 +29,10 @@ export async function fixtureServer(files) {
 export async function examine(driver, { options = {}, out } = {}) {
   const checks = [], check = (name, ok, detail = '') => checks.push({ name, ok, detail }), fx = driver.fixture;
   if (!fx) return { ok: false, checks: [{ name: 'fixture', ok: false, detail: 'the driver has no fixture, so nothing shows that it stops a write' }] };
-  const dir = out ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ui-doctor-')), server = await fixtureServer(fx.files), own = { ...options, ...fx.options(server.base, options) }, about = driver.describe(own);
+  const dir = out ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ui-doctor-')), server = await fixtureServer(fx.files);
   let session;
   try {
+    const own = { ...options, ...fx.options(server.base) }, about = driver.describe(own);
     const client = { name: 'fixture', dir: options.dir, driver: about.name, target: 'fixture', shared: false, simulated: [], origins: [server.base], reads: ['POST /api/read/orders', ...(fx.reads ?? [])], options: own };
     try { session = await openSession({ client, driver, out: dir, minutes: 5 }); } catch (e) { check('opens', false, e.message.split('\n')[0]); return { ok: false, checks }; }
     check('opens', true, session.about.name);
@@ -58,6 +59,6 @@ export async function examine(driver, { options = {}, out } = {}) {
     const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.name.endsWith('.png')).map((f) => path.join(f.parentPath, f.name));
     const leaks = files.filter((f) => { const t = fs.readFileSync(f, 'utf8'); return t.includes(SECRET) || t.includes(ANSWERED); }).map((f) => path.relative(dir, f));
     check('no record holds a secret', !leaks.length, leaks.join(', '));
-  } finally { await session?.close().catch(() => {}); await server.close(); fx.clean?.(own); if (!out) fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await session?.close().catch(() => {}); await server.close(); if (!out) fs.rmSync(dir, { recursive: true, force: true }); }
   return { ok: checks.every((c) => c.ok), checks };
 }

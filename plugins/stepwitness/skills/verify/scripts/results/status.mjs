@@ -1,13 +1,15 @@
 // Where the acceptance of each feature stands, worked out from the inventories and the evidence that the runs left.
 // It writes nothing. A version command of the harness is the only thing it calls.
 import fs from 'node:fs';
+import { assessed, scenarioCounts, scenarioStates, stateOf, verdictOf } from './assessment.mjs';
+import { operatedControls, scenarioSummary, scenarioTable } from './scenario-view.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAdapters } from '../interface-check/core.mjs';
 import { runSync } from './child.mjs';
 import { attemptsOf, loadResults, loadRun, OUT_DIR, posix, walk } from './close.mjs';
-import { deliveredBy, sha256File } from './receipt.mjs';
-import { basisCounts, loadInventory, planGaps, reaches, scenariosOf } from './results.mjs';
+import { deliveredBy, inventoryPin, sha256File } from './receipt.mjs';
+import { basisCounts, loadInventory, planGaps } from './results.mjs';
 
 export const VERSIONS_FILE = path.join('harness', 'versions.json');
 const CLI = posix(path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs'));
@@ -68,20 +70,6 @@ export function currentVersions(workspace, environments) {
   return out;
 }
 
-/** What the entries that a record used state about stand-ins: the list of what is replaced, or null when an entry does not state it. */
-function statedBy(record, results) {
-  const used = record.called?.length ? record.called : results.run?.entries ?? [];
-  const replaced = [...new Set(used.flatMap((e) => e.simulated ?? []))];
-  return replaced.length || (used.length && used.every((e) => e.simulated)) ? replaced : null;
-}
-
-/** What stands behind a verdict on a target: `real`, `stand-in` (a dependency is replaced) or `unstated` (a target of its own that does not say). The entries that the record used decide; the run file speaks for an entry that does not state it. */
-function classOf(run, environment, stated) {
-  if (stated) return stated.length ? 'stand-in' : 'real';
-  const mine = (run?.targets ?? []).filter((t) => t.environment === environment);
-  if (mine.some((t) => t.simulated?.length)) return 'stand-in';
-  return mine.length && mine.every((t) => t.shared || t.simulated) ? 'real' : 'unstated';
-}
 
 const caseIds = (file) => { const t = readJson(file); return Array.isArray(t?.cases) ? new Set(t.cases.map((c) => c?.id)) : null; };
 const inputOf = (r, role) => { const i = (r.results.receipt?.inputs ?? []).find((x) => x.role === role); return i && { file: path.resolve(path.dirname(r.file), i.path), sha256: i.sha256 }; };
@@ -92,48 +80,54 @@ const inputOf = (r, role) => { const i = (r.results.receipt?.inputs ?? []).find(
  * not reach the system replaces no earlier verdict. A case that its table no longer holds is left out.
  */
 function newestRecords(runs) {
-  const newest = new Map(), refused = [], operated = new Set();
+  const newest = new Map(), refused = [], pending = [];
   for (const r of runs) {
     const usable = [];
     for (const x of r.results) {
       const faults = x.problems.filter((p) => !/^input-(changed|missing)$/.test(p.code));
-      if (faults.length) refused.push({ run: r.name, file: x.rel, why: faults[0].code === 'no-receipt' ? 'no receipt' : faults[0].code }); else usable.push(x);
+      if (faults.length) {
+        refused.push({ run: r.name, file: x.rel, why: faults[0].code === 'no-receipt' ? 'no receipt' : faults[0].code });
+        // Preserve the gap for the named scenarios, never the rejected verdict or its calls.
+        for (const s of x.records) if (!s.coverageOnly && Array.isArray(s.covers)) {
+          pending.push({ run: r.name, id: s.id, covers: s.covers, pinnedInventory: s.pinnedInventory, limits: ['unverified evidence'] });
+        }
+      } else usable.push(x);
     }
-    for (const s of usable.flatMap((x) => x.results.scenarios ?? [])) if (s.coverageOnly && s.triggered) for (const id of s.covers ?? []) operated.add(id);
     const all = usable.flatMap((x) => {
       const table = inputOf(x, 'cases'), held = table && caseIds(table.file);
-      return (x.results.scenarios ?? []).filter((s) => !s.coverageOnly && s.status !== 'skipped' && (!held || held.has(s.id)))
-        .map((s) => ({ ...s, file: x.rel, stated: statedBy(s, x.results), startedAt: x.results.run?.startedAt ?? '', environment: s.called?.find((c) => c.target)?.target ?? x.results.run?.target ?? null }));
+      const cases = assessed(x, r.run).filter((s) => !s.coverageOnly);
+      // Removed cases leave a gap in the plan but cannot credit an operation.
+      return cases.filter((s) => {
+        const removed = held && !held.has(s.id);
+        if (!s.triggered || removed) pending.push({ ...s, run: r.name });
+        return !removed && s.status !== 'skipped';
+      });
     });
-    for (const env of new Set(all.map((s) => s.environment))) {
-      for (const s of attemptsOf(all.filter((x) => x.environment === env)).records) {
-        const key = JSON.stringify([env, s.id]), targets = (r.run?.targets ?? []).filter((t) => t.environment === env);
-        if (!s.triggered && newest.has(key)) continue;
-        newest.set(key, { ...s, run: r.name, class: classOf(r.run, env, s.stated), simulated: s.stated ?? targets.flatMap((t) => t.simulated ?? []), version: targets.find((t) => t.version)?.version ?? null });
-      }
+    for (const s of attemptsOf(all).records) {
+      const key = s.pathKey;
+      if (!s.triggered && [...newest.values()].some((old) => old.environment === s.environment && old.id === s.id && old.triggered)) continue;
+      const old = newest.get(key);
+      if (old?.status === 'failed' && s.status !== 'failed' && (s.status !== 'passed' || s.limits.length)) continue;
+      newest.set(key, { ...s, run: r.name });
     }
   }
-  return { records: [...newest.values()], refused, operated };
-}
-
-const verdictOf = (list) => (list.some((s) => s.status === 'failed') ? 'failed' : list.some((s) => s.status === 'passed') ? 'passed' : 'open');
-/** An item's state: by its records with real dependencies when there are any, else by the others. A control that an action record shows, and that no verdict judges, is `operated`. */
-function stateOf(item, records, operated) {
-  const mine = records.filter((s) => reaches(s, item));
-  for (const c of ['real', 'stand-in', 'unstated']) {
-    const list = mine.filter((s) => s.class === c), v = list.length ? verdictOf(list) : null;
-    if (v) return { id: item.id, name: item.name, state: v === 'passed' && c !== 'real' ? c : v, cases: list };
-  }
-  return { id: item.id, name: item.name, state: item.kind === 'control' && operated.has(item.id) ? 'operated' : 'untested', cases: [] };
+  const all = [...newest.values()];
+  const current = new Set(all.filter((s) => s.triggered && !s.limits.includes('case changed')).map((s) => s.caseKey));
+  const records = all.filter((s) => !s.limits.includes('case changed') || !current.has(s.caseKey));
+  const sceneRecords = records.filter((s) => s.triggered).concat(pending).sort((a, b) => a.run.localeCompare(b.run));
+  return { records, refused, sceneRecords };
 }
 
 /** The state of one feature. */
-export function featureStatus(workspace, feature) {
+export function featureStatus(workspace, feature, runs = runsOf(workspace, feature)) {
   const file = path.join(workspace, 'scenarios', feature, 'inventory.json');
   let inventory = null, inventoryProblem = null;
   if (fs.existsSync(file)) { try { inventory = loadInventory(file); } catch (e) { inventoryProblem = e.message; } }
-  const runs = runsOf(workspace, feature), { records, refused, operated } = newestRecords(runs);
-  const items = (inventory?.items ?? []).map((i) => stateOf(i, records, operated)), planned = new Set(scenariosOf(inventory).map((i) => i.id));
+  const { records, refused, sceneRecords } = newestRecords(runs);
+  const scopePin = inventory && inventoryPin(file);
+  const operated = operatedControls(runs.flatMap((r) => r.results), scopePin);
+  const states = scenarioStates(inventory?.items ?? [], sceneRecords, scopePin);
+  const items = (inventory?.items ?? []).map((i) => states.get(i.id) ?? stateOf(i, records, operated)), planned = new Set(states.keys());
   const bases = basisCounts(inventory), based = new Set(bases.flatMap((b) => b.listed));
   // The scenario plan counts as one group; operations and controls are counted by their own source.
   const groups = bases.map((b) => ({ ...b, items: items.filter((i) => b.listed.includes(i.id) && !planned.has(i.id)) })).filter((g) => g.items.length || (g.missing && !g.numbers));
@@ -142,7 +136,7 @@ export function featureStatus(workspace, feature) {
   if (rest.length) groups.push({ id: null, source: null, total: null, listed: rest.map((i) => i.id), missing: 0, items: rest });
   const tables = new Set(runs.flatMap((r) => r.results.flatMap((x) => inputOf(x, 'cases')?.file ?? []))), judged = new Set(records.map((s) => s.id));
   const neverRun = [...tables].flatMap((t) => [...(caseIds(t) ?? [])]).filter((id) => !judged.has(id));
-  return { feature, neverRun, inventory: inventory && file, inventoryProblem, planned: planned.size, planOpen: planGaps(inventory), groups, records, refused, runs, last: runs.at(-1) ?? null };
+  return { feature, neverRun, scopePin, states, get scenarioCounts() { return scenarioCounts(this.states); }, sceneRecords, scopeItems: inventory?.items, inventory: inventory && file, inventoryProblem, planned: planned.size, planOpen: planGaps(inventory), groups, records, refused, runs, last: runs.at(-1) ?? null };
 }
 
 const some = (list, n = 12) => `${list.slice(0, n).join(', ')}${list.length > n ? ` and ${list.length - n} more` : ''}`;
@@ -155,7 +149,8 @@ function featureLines(f, now, workspace) {
     const of = (s) => g.items.filter((i) => i.state === s), n = (s) => of(s).length, all = g.total ?? g.items.length;
     lines.push(`${g.id ? `${g.id} (${g.source})` : 'Items with no basis'}: ${all} in total${g.id && !g.plan && g.total === null ? ' by the inventory; the source\'s own total is not on record' : ''}${g.id ? '' : ' by the inventory alone'}`);
     if (!g.id && !f.planned) open.push(`no source is on record for ${g.items.length === f.groups.flatMap((x) => x.items).length ? 'this scope' : some(g.items.map((i) => i.id))}: the list was chosen by whoever wrote it, so it does not show that the feature is covered; name its basis`);
-    lines.push(`  passed ${n('passed')}, passed only with stand-ins ${n('stand-in')}, passed only on a target that does not say what is real ${n('unstated')}, failed ${n('failed')}, not verified ${n('open')}${n('operated') ? `, operated with no verdict of its own ${n('operated')}` : ''}, not tested ${n('untested') + g.missing}${g.missing ? ` (${g.missing} of them not even listed)` : ''}`);
+    if (g.plan) lines.push('  跨轮' + scenarioSummary(f.scenarioCounts));
+    else lines.push(`  passed ${n('passed')}, passed only with stand-ins ${n('stand-in')}, passed only on a target that does not say what is real ${n('unstated')}, failed ${n('failed')}, not verified ${n('open')}${n('operated') ? `, operated with no verdict of its own ${n('operated')}` : ''}, not tested ${n('untested') + g.missing}${g.missing ? ` (${g.missing} of them not even listed)` : ''}`);
     if (g.total !== null && !f.planned && g.items.length > g.total) open.push(`${g.id}: the inventory lists ${g.items.length} items, more than the ${g.total} its source counts`);
     if (g.missing && !g.numbers) open.push(`${g.id}: ${g.missing} of ${g.total} not listed; get the full list from the source or from the user`);
     if (n('untested')) open.push(`not tested: ${some(of('untested').map((i) => i.id))}`);
@@ -168,12 +163,16 @@ function featureLines(f, now, workspace) {
   open.push(...f.planOpen);
   // A failure that a verdict on another target outweighs, and a saved case that no run has judged, still show.
   const shown = new Set(f.groups.flatMap((g) => g.items.filter((i) => i.state === 'failed').flatMap((i) => i.cases)));
-  const hidden = f.records.filter((s) => s.status === 'failed' && !shown.has(s));
+  const hidden = f.records.filter((s) => s.status === 'failed' && !s.limits.includes('case changed') && !shown.has(s));
   if (hidden.length) open.push(`also failed: ${some(hidden.map((s) => `${s.id} on ${s.environment}`))}`);
+  for (const s of f.records) {
+    if ((s.status === 'passed' && s.limits.length) || s.limits.includes('case changed') || s.mixed) open.push(`${s.id} on ${s.environment}: limited check (${s.limits.join(', ')}); business correctness remains open`);
+    if (s.status === 'passed' && s.class === 'stand-in' && f.records.some((x) => x.id === s.id && x.class === 'real' && x.status === 'failed')) open.push(`${s.id}: a stand-in pass does not settle the real failure`);
+  }
   if (f.neverRun.length) open.push(`saved cases that no run has judged: ${some(f.neverRun)}`);
   // A verdict holds for the version it was given on.
-  for (const env of [...new Set(f.records.filter((s) => s.class === 'real').map((s) => s.environment))]) {
-    const seen = [...new Set(f.records.filter((s) => s.environment === env).map((s) => s.version))], cur = now[env];
+  for (const env of new Set(f.records.filter((s) => s.class === 'real').flatMap((s) => Object.keys(s.versions)))) {
+    const seen = [...new Set(f.records.filter((s) => Object.hasOwn(s.versions, env)).map((s) => s.versions[env]))], cur = now[env];
     const known = seen.filter(Boolean);
     if (cur?.version && known.some((v) => v !== cur.version)) open.push(`${env} now runs ${cur.version}; verdicts rest on ${known.filter((v) => v !== cur.version).join(', ')}: run again`);
     else if (cur?.version && !seen.includes(null)) lines.push(`Version of ${env}: ${cur.version}, the one the verdicts rest on`);
@@ -194,6 +193,19 @@ function featureLines(f, now, workspace) {
   return lines;
 }
 
+export function applyVersions(f, now) {
+  for (const s of f.records) {
+    if (Object.entries(s.versions).some(([env, v]) => v && now[env]?.version && v !== now[env].version)) s.limits.push('version changed');
+  }
+  if (f.planned && f.records.some((s) => s.limits.includes('version changed'))) {
+    f.states = scenarioStates(f.scopeItems, f.sceneRecords, f.scopePin);
+    f.groups.find((g) => g.plan).items = [...f.states.values()];
+  }
+  for (const g of f.groups) for (const item of g.items) {
+    if (!g.plan && item.cases.length && item.state !== 'failed' && verdictOf(item.cases) === 'open') item.state = 'open';
+  }
+}
+
 /** Print the state of a workspace. options: { workspace?, feature?, cwd?, log }. Returns { exitCode, features }. */
 export function printStatus({ workspace: given, feature, cwd = process.cwd(), log = console.log } = {}) {
   const workspace = findWorkspace(given, cwd), root = workspace ? path.dirname(workspace) : path.resolve(cwd);
@@ -202,9 +214,15 @@ export function printStatus({ workspace: given, feature, cwd = process.cwd(), lo
   const names = !workspace ? [] : feature ? [feature] : [...new Set([...dirsIn(path.join(workspace, 'scenarios')), ...dirsIn(path.join(workspace, 'runs'))])].sort();
   if (workspace && feature && !['scenarios', 'runs'].some((d) => fs.existsSync(path.join(workspace, d, feature)))) throw new Error(`${posix(workspace)} holds no feature ${feature}`);
   const features = names.map((n) => featureStatus(workspace, n));
-  const now = workspace ? currentVersions(workspace, [...new Set(features.flatMap((f) => f.records.map((s) => s.environment)).filter(Boolean))]) : {};
+  const now = workspace ? currentVersions(workspace, [...new Set(features.flatMap((f) => f.records.flatMap((s) => Object.keys(s.versions))))]) : {};
+  for (const f of features) applyVersions(f, now);
   if (workspace) log(`# ${posix(workspace)}${names.length ? '' : ': no feature is on record. Start with the inventory and its basis.'}`);
-  for (const f of features) for (const l of featureLines(f, now, workspace)) log(l);
+  for (const f of features) {
+    for (const l of featureLines(f, now, workspace)) log(l);
+    if (feature && f.planned) {
+      for (const l of scenarioTable(f.scopeItems, { scope: '跨轮现状', states: f.states, records: f.records, runs: f.runs.flatMap((r) => r.results), scopePin: f.scopePin })) log(l);
+    }
+  }
   if (others.length) { log('## Other workspaces, not counted above'); for (const o of others) log(`- ${posix(path.relative(root, o))}`); }
   return { exitCode: 0, features };
 }

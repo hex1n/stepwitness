@@ -6,12 +6,15 @@
 //   describe(options) -> { name, needs: [text], uncovered: [{ id, what }] }     uncovered: requests of the client that the driver cannot stop
 //   open(options, onRequest, hooks) -> session                          onRequest({ method, url, headers, body, kind }) -> decision
 //   session: snapshot({ within, depth }) -> text, act(action), screenshot(file), where() -> text, secrets() -> [text], close()
-//   fixture (for `doctor`): { files(base), options(base, tools), clean(options)?, read, writes: { channel: [action] }, show }
+//   fixture (for `doctor`): { files(base), options(base), read, writes: { channel: [action] }, show }
+//   hooks: note(kind, text), followed(request), secret(value, { whole }) for a value that no record may hold
 // A decision is { send: true, done(result) }, { send: false, reason } or { send: false, answer: { status, body } | 'offline' }.
 // After a sent request ends, the driver calls done({ status, body } | { error }) once.
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertNotSealed, withRunLock } from '../results/receipt.mjs';
 import { openBoundary } from '../results/boundary.mjs';
 
 export const CLIENTS_FILE = 'clients.json';
@@ -21,7 +24,7 @@ const parse = (t) => { try { return JSON.parse(t); } catch { return undefined; }
 const at = (value, dotted) => dotted.split('.').reduce((v, k) => (v === null || v === undefined ? undefined : v[k]), value);
 const HIDDEN = '***';
 const STATIC = /\.(m?js|css|map|wasm|png|jpe?g|gif|svg|ico|webp|avif|bmp|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav)$/i;
-const SECRET_NAME = /^(.*[-_.])?(\w*token|password|passwd|pwd|\w*secret|(set-)?cookies?|authorization|credentials?|session(id)?|api[-_]?key|access[-_]?key|private[-_]?key|ticket)$/i;
+const SECRET_NAME = /^(.*[-_.])?(\w*token|\w*password|\w*passwd|\w*pwd|\w*secret|(set-)?cookies?|authorization|credentials?|session[-_]?(id|key)?|api[-_]?key|access[-_]?key|private[-_]?key|ticket)$/i;
 const BODY_MAX = 200_000;
 
 // ---------- what a request is ----------
@@ -76,11 +79,13 @@ const matches = (pattern, name) => new RegExp(`^${pattern.split('*').map((s) => 
 export function outcomeOf(result, rule = {}) {
   if (result.error || result.status === undefined) return { outcome: 'unavailable', reason: String(result.error ?? 'no answer') };
   if (result.status >= 500) return { outcome: 'unavailable', reason: `HTTP ${result.status}` };
-  if (result.status >= 400) return { outcome: 'error', code: result.status };
+  if (result.status >= 400 && !rule.success) return { outcome: 'error', code: result.status };
   const json = parse(result.body ?? ''), of = (fields) => [fields ?? []].flat().map((f) => at(json, f)).find((v) => v !== undefined && v !== null);
-  if (rule.success && isObject(json)) {
-    const ok = of(rule.success), good = rule.equals === undefined ? ok === true : ok === rule.equals;
-    if (ok === undefined) return { outcome: 'ok' };
+  if (rule.success) {
+    const ok = isObject(json) ? of(rule.success) : undefined, good = rule.equals === undefined ? ok === true : ok === rule.equals;
+    if (ok === undefined) return { outcome: 'unavailable', reason: `the answer has none of the fields that say success: ${[rule.success].flat().join(', ')}` };
+    if (typeof ok !== typeof (rule.equals ?? true) || typeof ok === 'object') return { outcome: 'unavailable', reason: 'the business result has the wrong type' };
+    if (good && result.status >= 400) return { outcome: 'unavailable', reason: 'conflicting HTTP and business result' };
     if (!good) return { outcome: 'error', code: of(rule.code) ?? String(ok), ...(isText(of(rule.message)) && { message: of(rule.message) }) };
   }
   return { outcome: 'ok' };
@@ -90,7 +95,7 @@ export function outcomeOf(result, rule = {}) {
 
 /** Removes secrets by the name of their field, and every known secret value wherever it stands. */
 export function createScrubber(patterns = []) {
-  const names = patterns.map((p) => new RegExp(p, 'i')), values = new Set();
+  const names = patterns.map((p) => new RegExp(p, 'i')), values = new Set(), whole = new Set();
   const learn = (v) => { if (typeof v === 'string' && v.length >= 8) { values.add(v); const e = encodeURIComponent(v); if (e !== v) values.add(e); } };
   const text = (s) => { let out = String(s); for (const v of [...values].sort((a, b) => b.length - a.length)) out = out.split(v).join(HIDDEN); return out; };
   const learnFrom = (v) => {
@@ -98,12 +103,14 @@ export function createScrubber(patterns = []) {
     else if (isObject(v)) for (const [k, x] of Object.entries(v)) { if (SECRET_NAME.test(k)) learn(x); learnFrom(x); }
   };
   const clean = (v) => {
-    if (typeof v === 'string') return text(v);
+    if (typeof v === 'string') return whole.has(v) ? HIDDEN : text(v);
     if (Array.isArray(v)) return v.map(clean);
     if (!isObject(v)) return v;
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_NAME.test(k) || names.some((n) => n.test(k)) ? (x === null || x === '' ? x : HIDDEN) : clean(x)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_NAME.test(k) || names.some((n) => n.test(k)) ? (x === null || x === '' || typeof x === 'boolean' ? x : HIDDEN) : clean(x)]));
   };
-  return { learn, value: (v) => { learnFrom(v); return clean(v); }, text };
+  /** A value that is secret at any length. A short one is hidden where it is all of a text: inside a longer text it can be a common word. */
+  const learnWhole = (v) => { if (typeof v === 'string' && v !== '') { whole.add(v); learn(v); } };
+  return { learn, learnWhole, value: (v) => { learnFrom(v); return clean(v); }, text };
 }
 
 // ---------- the project's clients ----------
@@ -121,6 +128,7 @@ export function clientProblems(name, c) {
   const rule = c.operation ?? {};
   if (!['path', 'body', 'header', 'query', 'graphql'].includes(rule.from ?? 'path')) say('operation.from is path, body, header, query or graphql');
   if (['body', 'header', 'query'].includes(rule.from) && !isText(rule.field)) say(`operation.field names the ${rule.from} field that holds the operation`);
+  if (c.writeStatus !== undefined && (!isObject(c.writeStatus) || Object.values(c.writeStatus).some((v) => v !== 204))) say('writeStatus maps an operation to its explicit HTTP 204 success contract');
   if (c.params !== undefined && !isText(c.params)) say('params names the field of a JSON body that holds the parameters');
   for (const p of c.redact ?? []) try { new RegExp(p); } catch { say(`redact: "${p}" is not a regular expression`); }
   return bad;
@@ -153,7 +161,31 @@ const HOST_ACTIONS = ['snapshot', 'screenshot', 'fail', 'restore', 'wait'];
  * `out` receives requests.jsonl (the raw record), capture.jsonl (request-capture/1), actions.jsonl (control-actions/1),
  * snapshots/, shots/ and session.json.
  */
-export async function openSession({ client, driver, out, runDir, allowWrites = false, guards = {}, guardsFile, minutes = 30, scenario }) {
+export async function openSession(options) {
+  const { runDir, out, client } = options;
+  assertNotSealed(out);
+  if (!runDir) return startSession(options);
+  assertNotSealed(runDir);
+  fs.mkdirSync(runDir, { recursive: true });
+  const active = path.join(runDir, 'ui', client.name, 'active.json');
+  withRunLock(runDir, () => {
+    assertNotSealed(runDir);
+    fs.mkdirSync(path.dirname(active), { recursive: true });
+    fs.writeFileSync(active, JSON.stringify({ pid: process.pid }), { flag: 'ax' });
+  });
+  try {
+    const session = await startSession(options);
+    const { close } = session;
+    let release;
+    session.close = (reason) => release ??= close(reason).then(() => fs.unlinkSync(active));
+    return session;
+  } catch (e) {
+    fs.unlinkSync(active);
+    throw e;
+  }
+}
+
+async function startSession({ client, driver, out, runDir, allowWrites = false, guards = {}, guardsFile, minutes = 30, scenario }) {
   const about = driver.describe({ ...client.options, dir: client.dir });
   const simulated = [...new Set([...client.simulated, ...(about.simulated ?? [])])]; // what the driver itself replaces counts too
   const loose = (about.uncovered ?? []).filter((u) => !isText(client.uncovered?.[u.id]));
@@ -166,14 +198,27 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
   const file = (n) => path.join(out, n), lines = (n) => (fs.existsSync(file(n)) ? fs.readFileSync(file(n), 'utf8').split('\n').filter(Boolean).length : 0);
   const count = { requests: lines('requests.jsonl'), capture: lines('capture.jsonl'), snapshots: fs.readdirSync(file('snapshots')).length };
   const add = (n, value) => fs.appendFileSync(file(n), `${JSON.stringify(value)}\n`);
-  if (!count.capture) { add('capture.jsonl', { format: 'request-capture/1', client: client.name, target: client.target, simulated }); count.capture = 1; }
+  const header = { format: 'request-capture/1', client: client.name, target: client.target, simulated };
+  if (count.capture) {
+    // The header speaks for all evidence of the client in this folder, so a session with other stand-ins cannot add to it.
+    const evidence = count.capture > 1 || lines('actions.jsonl') > 1 || count.snapshots > 0 || fs.readdirSync(file('shots')).length > 0;
+    const old = parse(fs.readFileSync(file('capture.jsonl'), 'utf8').split('\n')[0]) ?? {}, says = (h) => JSON.stringify([h.target, [...(h.simulated ?? [])].sort()]);
+    if (says(old) !== says(header)) {
+      if (evidence) throw new Error(`the records of client "${client.name}" in this run were made on target ${old.target} with the stand-ins ${JSON.stringify(old.simulated ?? [])}; now they are ${client.target} and ${JSON.stringify(simulated)}. Give this session another client name, or a new run directory`);
+      count.capture = 0; fs.rmSync(file('capture.jsonl'));
+    }
+  }
+  if (!count.capture) { add('capture.jsonl', header); count.capture = 1; }
   if (!lines('actions.jsonl')) add('actions.jsonl', { format: 'control-actions/1' });
 
   const scrub = createScrubber(client.redact), startedAt = new Date(), end = startedAt.getTime() + minutes * 60_000;
-  const origins = client.origins ?? (client.options?.url ? [new URL(client.options.url).origin] : []);
-  const start = client.options?.url ? new URL(client.options.url) : null;
+  const start = URL.canParse(client.options?.url ?? '') ? new URL(client.options.url) : null; // a driver of the project may name its screens in another way
+  const origins = client.origins ?? (start ? [start.origin] : []);
+  for (const [k, v] of start?.searchParams ?? []) if (SECRET_NAME.test(k)) scrub.learn(v);
   const seen = [], notes = [], failures = [];
-  let inflight = 0, quietSince = Date.now(), label;
+  let closed = false;
+  const waiting = new Set(); // what was sent and has no answer yet
+  let quietSince = Date.now(), active, from = 0, turn = 0; // turn: the number of the action under way, so that a late answer is not taken for one of the next action
 
   function verdict(operation, params, single) {
     if (boundary) {
@@ -183,6 +228,7 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
       if (d.code !== 'no-trace') {
         if (!allowWrites) return { send: false, reason: 'the session is read-only' };
         if (!d.ok) return { send: false, reason: d.reason };
+        if (typeof guards[`${client.name} ${operation}`] !== 'function') return { send: false, reason: 'a page write needs a guard for this operation' };
         if (!single) return { send: false, reason: 'a batch that holds a write is not sent' };
         const sent = boundary.admit(call);
         return sent.ok ? { send: true, callId: sent.callId } : { send: false, reason: sent.reason };
@@ -192,26 +238,32 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
   }
 
   function keep(entry, extra = {}) {
-    const line = ++count.requests, { params, response, ...rest } = entry;
+    const line = ++count.requests, { params, response, turn: sentIn, label: its, late, matched, ...rest } = entry;
     const raw = { seq: line, ...rest, params: scrub.value(params), ...(response !== undefined && { response: scrub.value(response) }) };
     add('requests.jsonl', { ...raw, url: scrub.text(raw.url) });
     for (const op of entry.operations) {
-      add('capture.jsonl', { op, params: raw.params, ts: entry.at, ref: { file: 'requests.jsonl', line }, ...(label && { label }),
+      add('capture.jsonl', { op, params: raw.params, ts: entry.at, ref: { file: 'requests.jsonl', line }, ...(its && { label: its }),
         ...(entry.blocked ? { blocked: true } : { outcome: entry.outcome, ...(entry.code !== undefined && { code: entry.code }), ...(entry.message && { message: scrub.text(entry.message) }), ...(entry.reason && { reason: scrub.text(entry.reason) }) }), ...extra });
       count.capture++;
     }
-    seen.push({ line: count.capture, operations: entry.operations, params: raw.params, status: entry.status, outcome: entry.outcome, code: entry.code, blocked: entry.blocked, reason: entry.reason, injected: entry.injected });
+    seen.push({ turn: sentIn, late, matched, line: count.capture, operations: entry.operations, params: raw.params, status: entry.status, outcome: entry.outcome, code: entry.code, blocked: entry.blocked, reason: entry.reason, injected: entry.injected });
   }
 
   /** The gate: every request of the client comes here before it leaves. A failure of the gate itself stops the request. */
   async function onRequest(request) {
+    if (closed) return { send: false, reason: 'the session is closed' };
     const u = new URL(request.url);
     if (['data:', 'blob:', 'about:'].includes(u.protocol)) return { send: true, done() {} };
     if (request.method === 'GET' && STATIC.test(u.pathname)) return { send: true, done() {} };
     for (const [k, v] of Object.entries(request.headers ?? {})) if (SECRET_NAME.test(k)) { scrub.learn(v); scrub.learn(String(v).replace(/^\w+\s+/, '')); }
     const opening = start && request.kind === 'document' && request.method === 'GET' && u.origin === start.origin && u.pathname === start.pathname;
     const operations = operationsOf(request, { rule: client.operation, origins }), params = paramsOf(request, client.params);
-    const base = { at: new Date().toISOString(), operations, method: request.method, url: `${u.origin}${u.pathname}`, params };
+    const rule = active?.matchRequest;
+    const matched = !!rule && operations.length === 1 && operations[0] === rule.op &&
+      Object.entries(rule.params).every(([k, v]) => Object.hasOwn(params, k) && isDeepStrictEqual(params[k], v));
+    if (matched) active.matches++;
+    const base = { at: new Date().toISOString(), operations, method: request.method, url: `${u.origin}${u.pathname}`, params,
+      turn: active?.turn, matched, label: matched ? active.label : undefined };
     const planned = failures.find((f) => f.left > 0 && operations.includes(f.operation));
     if (planned) { planned.left--; keep({ ...base, blocked: true, injected: planned.as, reason: 'a failure set by the session' }, { injected: true }); return { send: false, answer: planned.as }; }
     let callId;
@@ -220,39 +272,57 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
       if (!v.send) { keep({ ...base, blocked: true, reason: v.reason }); return { send: false, reason: v.reason }; }
       callId = v.callId;
     }
-    inflight++;
-    const sent = Date.now();
-    let over = false;
-    return { send: true, callId, done(result) {
-      if (over) return;
-      over = true; inflight--; quietSince = Date.now();
-      const o = outcomeOf(result, client.outcome);
+    const sent = Date.now(), sending = { turn: base.turn, late: false, done };
+    waiting.add(sending);
+    return { send: true, callId, done };
+    function done(result) {
+      if (!waiting.delete(sending)) return;
+      quietSince = Date.now();
+      let o;
+      if (!callId) o = outcomeOf(result, ['document', 'websocket'].includes(request.kind) ? undefined : client.outcome);
+      else if (client.writeStatus?.[operations[0]] === 204 && result.status === 204 && !result.error) o = { outcome: 'ok' };
+      else if (client.outcome?.success) o = outcomeOf(result, client.outcome);
+      else o = { outcome: 'unavailable', reason: result.error ?? 'no business outcome rule for this write' };
       // A write whose answer is lost stays unknown on the ledger: nothing sends it again before a read-back.
-      if (callId) boundary.settle(callId, o.outcome === 'unavailable' ? { outcome: 'unknown', detail: scrub.text(o.reason) } : { outcome: 'answered', rejected: o.outcome === 'error' });
+      let ledgerError;
+      if (callId) {
+        try {
+          boundary.settle(callId, o.outcome === 'unavailable' ? { outcome: 'unknown', detail: scrub.text(o.reason) } : { outcome: 'answered', rejected: o.outcome === 'error' });
+        } catch (e) {
+          ledgerError = scrub.text(e.message);
+          notes.push(`ledger: reconcile ${callId} before any retry: ${ledgerError}`);
+        }
+      }
       if (opening && o.outcome === 'ok') return;
       const body = result.body ?? '', json = body.length <= BODY_MAX ? parse(body) : undefined;
-      keep({ ...base, status: result.status, ...o, ms: Date.now() - sent, ...(callId && { callId }), response: json ?? (body ? { head: body.slice(0, 2000), truncated: body.length > 2000 } : undefined) });
-    } };
+      keep({ ...base, late: sending.late, status: result.status, ...o, ms: Date.now() - sent, ...(callId && { callId }), ...(ledgerError && { ledgerError }), response: json ?? (body ? { head: body.slice(0, 2000), truncated: body.length > 2000 } : undefined) });
+    }
   }
   const hooks = {
-    /** A value that no record may hold, such as a login code that the client has just received. */
-    secret: (value) => scrub.learn(value),
+    /** A value that no record may hold, such as a cookie of the login. `whole` is for one that the user typed, which can be short. */
+    secret: (value, { whole } = {}) => (whole ? scrub.learnWhole(value) : scrub.learn(value)),
     note: (kind, text) => notes.push(`${kind}: ${scrub.text(text).slice(0, 300)}`),
     /** A request that the server's answer started, such as a redirect. It is part of the operation that was let through; an unlisted one is reported. */
     followed: (request) => { const [op] = operationsOf(request, { rule: client.operation, origins }); if (!verdictOnly(op)) notes.push(`redirect: ${scrub.text(op)} is not listed as a read; trace where the operation redirects`); },
   };
   const verdictOnly = (op) => (client.reads ?? []).some((r) => matches(r, op));
 
-  const session = await driver.open({ ...client.options, dir: client.dir }, async (r) => { try { return await onRequest(r); } catch (e) { notes.push(`gate: ${scrub.text(e.message)}`); return { send: false, reason: `the gate failed: ${e.message}` }; } }, hooks);
+  let session;
+  try { session = await driver.open({ ...client.options, dir: client.dir }, async (r) => { try { return await onRequest(r); } catch (e) { notes.push(`gate: ${scrub.text(e.message)}`); return { send: false, reason: `the gate failed: ${e.message}` }; } }, hooks); } catch (e) { throw new Error(scrub.text(e.message)); }
   const learn = async () => { for (const s of await session.secrets?.() ?? []) scrub.learn(s); };
-  await learn();
   const record = (extra = {}) => fs.writeFileSync(file('session.json'), `${JSON.stringify({ client: client.name, driver: about.name, target: client.target, shared: client.shared, simulated, uncovered: (about.uncovered ?? []).map((u) => ({ ...u, basis: client.uncovered?.[u.id] ?? null })), allowWrites, ...(session.facts && { facts: session.facts }), startedAt: startedAt.toISOString(), timeboxMinutes: minutes, ...extra }, null, 1)}\n`);
-  record();
+  try {
+    await learn();
+    record();
+  } catch (e) {
+    await close();
+    throw e;
+  }
 
   /** Wait until no request is under way for a moment; a page that polls does not hold the session longer than `max`. */
   async function settle(quiet = 300, max = 8000) {
     const until = Date.now() + max; quietSince = Date.now();
-    while (Date.now() < until && (inflight || Date.now() - quietSince < quiet)) await new Promise((r) => setTimeout(r, 50));
+    while (Date.now() < until && (waiting.size || Date.now() - quietSince < quiet)) await new Promise((r) => setTimeout(r, 50));
   }
   async function snapshot({ within, depth } = {}) {
     await learn();
@@ -283,14 +353,24 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
       if (!isObject(a) || !isText(a.do)) throw new Error('each action is an object with "do"');
       if (Date.now() >= end) { results.push({ do: a.do, ok: false, error: 'the timebox is over' }); break; }
       if (a.control && isText(a.skipped)) { add('actions.jsonl', { control: a.control, skipped: a.skipped }); results.push({ do: a.do, control: a.control, ok: true, skipped: true, requests: [] }); continue; }
-      const from = seen.length;
-      label = a.label ?? label;
+      const match = a.matchRequest;
+      if (match !== undefined && (!isText(match?.op) || !isObject(match.params) || !Object.keys(match.params).length)) {
+        throw new Error('matchRequest needs an operation (op) and the parameters (params) that identify the request');
+      }
+      active = { turn: ++turn, label: a.label, matchRequest: match, matches: 0 };
       let r;
       try { r = { ok: true, ...await one(a) }; } catch (e) { r = { ok: false, error: scrub.text(e.message).replace(/\u001b\[\d*m/g, '').split('\n').slice(0, 3).join(' ').slice(0, 400) }; }
       if (!HOST_ACTIONS.includes(a.do)) await settle();
-      const requests = seen.slice(from);
+      const matches = active.matches;
+      active = undefined;
+      const ended = seen.slice(from), requests = ended.filter((q) => q.turn === turn), slow = [...waiting].filter((w) => w.turn === turn);
+      from = seen.length;
+      for (const q of ended) if (q.late) notes.push(`late: ${q.operations.join(' + ')} of an earlier action ended as ${q.outcome}, capture.jsonl:${q.line}`);
+      if (slow.length) { for (const w of slow) w.late = true; notes.push(`waiting: ${slow.length} request(s) of "${a.do}" have no answer yet, so they are not among its requests`); }
       if (a.control && r.ok) try {
-        const evidence = requests.length ? `capture.jsonl:${requests.at(-1).line}` : r.evidence ?? (await snapshot()).name;
+        const request = matches === 1 && requests.find((q) => q.matched);
+        const evidence = request ? `capture.jsonl:${request.line}` : r.evidence ?? (await snapshot()).name;
+        r.evidence = evidence;
         add('actions.jsonl', { control: a.control, action: a.do, ...(a.value !== undefined && { value: scrub.value(a.value) }), evidence });
       } catch (e) { r = { ok: false, error: `the action was done, and its evidence could not be kept: ${scrub.text(e.message).split('\n')[0]}` }; }
       results.push({ do: a.do, ...(a.control && { control: a.control }), ...r, requests });
@@ -299,11 +379,23 @@ export async function openSession({ client, driver, out, runDir, allowWrites = f
     return { results, notes: notes.slice(note0), where: scrub.text(await session.where()), minutesLeft: Math.max(0, Math.round((end - Date.now()) / 60_000)) };
   }
 
-  let closed = false;
   async function close(reason) {
     if (closed) return;
     closed = true;
-    try { await session.close(); } finally { record({ endedAt: new Date().toISOString(), ...(reason && { endedEarly: reason }) }); }
+    try { await session.close(); } finally {
+      for (const w of [...waiting]) w.done({ error: 'the session ended before an answer came' });
+      record({ endedAt: new Date().toISOString(), ...(reason && { endedEarly: reason }) });
+    }
   }
-  return { run, close, settle, out, about, get over() { return Date.now() >= end; }, opening: () => ({ requests: seen.slice(), notes: notes.slice() }) };
+  // Each list needs its own uninterrupted sequence of actions, including evidence collection.
+  let tail = Promise.resolve(), closing;
+  function enqueue(actions) {
+    if (closing) return Promise.reject(new Error('the session is closed'));
+    const pending = tail.then(() => run(actions));
+    tail = pending.catch(() => {});
+    return pending;
+  }
+
+  const drain = (reason) => closing ??= tail.then(() => close(reason));
+  return { run: enqueue, close: drain, settle, out, about, get over() { return Date.now() >= end; }, opening: async () => ({ requests: seen.slice(), notes: notes.slice(), where: scrub.text(await session.where()) }) };
 }

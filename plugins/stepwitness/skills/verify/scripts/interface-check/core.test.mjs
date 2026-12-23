@@ -1060,6 +1060,21 @@ test('run: a write under a scope version carries its attempt in the evidence and
   assert.equal(openBoundary(absent).admit({ target: 'local', entry: 'app', operation: 'save', dry: true }).ok, true);
 });
 
+test('openRun uses the adapter target for both admission and evidence, even without a targets map', async () => {
+  const dir = boundaryRun({ scoped: ['E-save', 'E-ref-save'] }), c = counting();
+  c.adapters.app.target = 'other';
+  c.adapters.ref.target = 'reference';
+  const run = openRun({ outDir: path.join(dir, 'interface'), adapters: c.adapters, target: 'local', allowWrites: true, log: quiet, boundary: openBoundary(dir) });
+  const save = (adapter) => run.scenario({ id: adapter, title: adapter, kind: 'write' }, async (s) => {
+    s.check('saved', await s.call(adapter, 'save', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } });
+  });
+  const refused = await save('app');
+  assert.deepEqual([refused.category, c.seen, ledgerOf(dir)], ['authorization', [], [['scope', 'A1', null]]]);
+  const admitted = await save('ref');
+  assert.deepEqual([admitted.status, admitted.called, c.seen], ['passed', [{ adapter: 'ref', operation: 'save', target: 'reference' }], ['ref save']]);
+  assert.equal(ledgerOf(dir)[1][2], 'E-ref-save');
+});
+
 test('compare: each side is decided on its own target; when one side may not be sent, neither goes out', async () => {
   const dir = boundaryRun({ scoped: ['E-save'] }), c = counting();
   const opts = { adapters: c.adapters, target: 'local', targets: { ref: 'reference' }, allowWrites: true, log: quiet };

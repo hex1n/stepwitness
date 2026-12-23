@@ -19,15 +19,26 @@ mapping and routing between target and reference live in the adapters.
   `scripts/interface-check/core.mjs`, calls adapters step by step and checks each
   step. Scripts and case tables write the same results format.
 
+A read-only journey can use a list result to select the detail to check.
+Supply the run ID, target, scenario metadata and an independently sourced
+expected name. For writes, follow “Write boundary” below and WRITE.md first.
+
 ```js
 import { loadAdapters, loadInventory, openRun } from '<skill directory>/scripts/interface-check/core.mjs';
-const inventory = loadInventory('inventory.json'); // an object, not a path
-const run = openRun({ outDir, adapters: loadAdapters('adapters.json'), allowWrites, grep, target });
-await run.scenario({ id, title, kind: 'write', covers: ['OP-1', 'OP-2'] }, async (s) => {
-  const created = await s.call('app', 'item.create', { name });
-  s.check('create echoes name', created, { type: 'specified', basis: 'contract v3 §2', value: { outcome: 'ok', data: { name } }, compare: { paths: ['name'] } });
-  const read = await s.call('app', 'item.get', { id: created.data.id });
-  s.check('read back equals created', read, { type: 'derived', basis: 'read-after-write invariant', value: { outcome: 'ok', data: created.data } });
+const inventory = loadInventory('inventory.json');
+const run = openRun({
+  outDir, runId, target, adapters: loadAdapters('adapters.json'),
+  inputs: [{ role: 'adapters', path: 'adapters.json' }, { role: 'inventory', path: 'inventory.json' }],
+});
+await run.scenario({ id, title, kind: 'read', covers: ['OP-1', 'OP-2'] }, async (s) => {
+  const list = await s.call('app', 'item.list', { name: expectedName });
+  s.check('list includes sample', list, { type: 'specified', from: 'document', basis: 'contract v3 §2',
+    value: { outcome: 'ok', data: { first: { name: expectedName } } }, compare: { paths: ['first.name'] } });
+  if (list.data?.first?.id == null) throw new Error('no sample ID for the detail check');
+  const detail = await s.call('app', 'item.get', { id: list.data.first.id });
+  const expectedDetail = { name: expectedName };
+  s.check('detail shows the name', detail, { type: 'specified', from: 'document', basis: 'contract v3 §2',
+    value: { outcome: 'ok', data: expectedDetail }, compare: { paths: ['name'] } });
 });
 process.exitCode = run.finish(inventory).exitCode;
 ```
@@ -398,7 +409,7 @@ The result of an attempt goes on the ledger:
 | The call | Recorded outcome |
 |---|---|
 | Returned a business result | `answered`, with `rejected` for a business error. |
-| Timed out, exited with an error, or returned unusable output | `unknown`. The boundary refuses the next attempt of that operation until a read-back is on the ledger. |
+| Timed out, exited with an error, or returned unusable output | `unknown`. Reconcile the attempt as in WRITE.md. A count alone permits no retry. |
 | The adapter never started, or it answered `unavailable` with `"sent": false` | `not-sent`. The attempt does not count against the cap. |
 
 A guards module has one default export, an object. Each key is

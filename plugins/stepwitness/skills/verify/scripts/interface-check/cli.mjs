@@ -141,7 +141,7 @@ export async function runCases(o) {
     grep: o.grep, selection: o.grep ? `--grep ${o.grep.source}` : 'all',
     allowWrites: !!o.allowWrites, updateBaseline: !!o.updateBaseline, baselineDir: path.join(o.dir, 'baselines'),
     ...(o.runId !== undefined && { runId: o.runId, inputs: o.inputs }),
-    ...(o.boundary && { boundary: o.boundary, targets: o.targets }),
+    boundary: o.boundary, targets: o.targets,
   });
   for (const c of o.cases) {
     const e = c.expect;
@@ -171,17 +171,16 @@ export async function runTable(opts) {
   // A named run gets a receipt that pins the files this command read.
   const inputs = [['cases', opts.cases], ['adapters', opts.adapters], ['inventory', opts.inventory]].filter(([, f]) => f).map(([role, f]) => ({ role, path: f }));
   // With the run directory as --boundary, every call is decided at the send point against effects.json and the scope versions.
-  let boundary, targets;
+  let boundary;
   if (opts.boundary) {
     const guardsFile = opts.guards ? path.resolve(opts.guards) : undefined;
     const guards = guardsFile ? (await import(pathToFileURL(guardsFile).href)).default : {};
     if (guards === null || typeof guards !== 'object') throw new Error(`--guards ${opts.guards}: the module's default export must map "<adapter> <operation>" to a function`);
     boundary = openBoundary(opts.boundary, { guards, guardsFile });
     if (!boundary) throw new Error(`--boundary ${opts.boundary}: the run directory holds no effects.json`);
-    targets = Object.fromEntries(Object.entries(adapters).filter(([, a]) => a.target).map(([name, a]) => [name, a.target]));
   } else if (opts.guards) throw new Error('--guards goes with --boundary');
   const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target, log: opts.log,
-    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'], boundary, targets,
+    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'], boundary,
     ...(opts['run-id'] !== undefined && { runId: opts['run-id'], inputs }) });
   return exitCode;
 }

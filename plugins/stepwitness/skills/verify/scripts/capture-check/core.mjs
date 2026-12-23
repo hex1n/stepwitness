@@ -112,16 +112,20 @@ export function parseCapture(text, file = '<capture>') {
     }
     const bad = checkRecord(r);
     if (bad) throw new Error(`${where}: ${bad}`);
-    out.push({ ...r, at: where });
+    out.push({ ...r, at: where, entry: entryOf(header) });
   });
   if (!header) throw new Error(`${file}: empty; a capture file starts with the header {"format":"${CAPTURE_FORMAT}"}`);
   return out;
 }
 
 /** The client that recorded each capture file, from its header: { entry, target, simulated }. A header without a client gives none. */
+function entryOf(h) {
+  return typeof h.client === 'string'
+    ? { entry: h.client, target: h.target ?? null, ...(Array.isArray(h.simulated) && { simulated: h.simulated }) }
+    : null;
+}
 function entriesOf(files) {
-  return files.map((f) => JSON.parse(fs.readFileSync(f, 'utf8').split(/\r?\n/).find((l) => l.trim()))).filter((h) => typeof h.client === 'string')
-    .map((h) => ({ entry: h.client, target: h.target ?? null, ...(Array.isArray(h.simulated) && { simulated: h.simulated }) }));
+  return files.map((f) => entryOf(JSON.parse(fs.readFileSync(f, 'utf8').split(/\r?\n/).find((l) => l.trim())))).filter(Boolean);
 }
 
 /** Load capture files; a directory contributes its *.jsonl files (not recursive), sorted by name. */
@@ -317,6 +321,7 @@ export function analyzeOperation(name, requests, op, reference = !!op?.reference
 
   const ts = requests.map((r) => Date.parse(r.ts)).filter(Number.isFinite);
   return {
+    ...(requests.some((r) => r.entry) && { entries: [...new Map(requests.map((r) => [JSON.stringify(r.entry), r.entry ?? { entry: null }])).values()] }),
     name, op, reference, requests: requests.length, reached: reached.length, gated: gated.length, ...(injected.length && { injected: injected.length }), unanswered: unanswered.length,
     labels: [...new Set(requests.map((r) => r.label).filter(Boolean))].sort(),
     spanMs: ts.length ? Math.max(...ts) - Math.min(...ts) : 0,
@@ -490,6 +495,7 @@ export function toResults(analyses, { startedAt, target = null, inventory, layer
     const v = judgeOperation(a);
     const id = scenarioId(a.name);
     return {
+      ...(a.entries && { entries: a.entries }),
       id, title: a.op?.title ?? a.name, layer, kind: a.op?.kind ?? (a.gated ? 'write' : 'read'), status: v.status,
       ...(v.reason && { reason: v.reason }),
       expectationSources: [...new Set(v.checks.map((c) => c.source).filter(Boolean))],
@@ -674,5 +680,5 @@ export function recheckCapture(resultsFile, { runId } = {}) {
   for (const id of now.keys()) if (!then.has(id)) problems.push({ code: 'record-missing', id, detail: 'the capture and the rules give this record; the file lacks it' });
   // The passes that judged nothing, from the pinned capture and rules: a results file cannot hide them.
   const vacuous = again.scenarios.filter((x) => then.has(x.id)).flatMap((x) => (x.checks ?? []).filter((c) => c.flags?.includes('no-constraint')).map((c) => ({ id: x.id, check: c.name, flags: ['no-constraint'] })));
-  return { problems, vacuous };
+  return { problems, vacuous, entriesById: new Map([...now].map(([id, x]) => [id, x.entries ?? []])) };
 }

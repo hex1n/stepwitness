@@ -75,6 +75,23 @@ A scenario is an inventory item of the kind `scenario`. RESULTS-FORMAT.md,
   above has one", not "query candidates".
 - `expect` states the result that is read and its value. If no source gives the
   value, write `NEEDS-DECISION` and ask the user.
+- List the inventory IDs of the page controls and operations that the scenario
+  exercises in `controls` and `operations`. Keep their names, `triggers` and
+  `call` on the corresponding inventory items. Use an empty list only when
+  that kind does not apply. Leave a link unknown until there is a basis for it.
+  Update the same scenario when exploration reveals the control or operation.
+- Before choosing checks, read the source again. For a compound result,
+  list each part that could fail independently in `outcomes`. Give it a
+  stable `id` and write the observable value in `text`. For instance, a job
+  may finish with all the requested items in the wrong order. Membership
+  and order need separate results.
+- In `requiredChecks`, give each case and check the `outcome` ID it tests.
+  If a case serves several scenarios, bind its checks in each scenario.
+  Keep a result on the list even if it has no check yet. The plan will
+  show the gap. Never build the list by copying the checks. The tool
+  cannot detect a result omitted from both lists.
+- When revisiting an older plan, split the changed compound results using
+  the source. Keep IDs stable when only the execution order changes.
 - Set `first` on the scenarios to run first: the main flow, and those whose failure
   costs the user most. The user reads these one by one.
 - Keep a scenario that you cannot run now, or that waits for a grant. It stays open.
@@ -90,5 +107,10 @@ Before the first call, show the user the number of scenarios per view, the scena
 marked `first`, the open decisions and the link. Ask what is missing. Continue with
 the scenarios that need no answer. Add what the user names to the plan.
 
-Each case of a run names its scenarios in `covers`. In the reply, state first how
+Each case of a run names its scenarios and the operations it exercises in
+`covers`. A case that covers several scenarios cannot tell which one made a
+particular call. Keep the cases separate when the distinction matters.
+
+Show the table in `delivery/facts.md` for this run. Use `results status
+--feature NAME` for the feature across runs. In the reply, state first how
 many scenarios the plan has, how many passed, and which were not tested.

@@ -15,7 +15,7 @@ import { RECORD_TYPES, createScope, effectsText, openBoundary } from './boundary
 const USAGE = `usage:
   node cli.mjs status [--workspace DIR] [--feature NAME]
   node cli.mjs plan --feature NAME [--workspace DIR]
-  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR]
+  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
                        [--evidence PATH] [--run-id ID]
@@ -29,11 +29,12 @@ const USAGE = `usage:
   node cli.mjs ledger --run DIR TYPE key=value...     TYPE: ${RECORD_TYPES.join(', ')}`;
 
 /** Parse `merge` arguments: --inventory and --out take a value; the rest are results files. */
-export function parseMergeArgs(argv) {
+export function parseMergeArgs(argv, switches = []) {
   const opts = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith('--')) { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); opts[a.slice(2)] = argv[++i]; }
+    if (switches.includes(a)) opts[a.slice(2)] = true;
+    else if (a.startsWith('--')) { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); opts[a.slice(2)] = argv[++i]; }
     else opts._.push(a);
   }
   return opts;
@@ -139,8 +140,8 @@ async function ledger(argv) {
 }
 
 /** Options of a command that takes only named values; anything else is a usage error. */
-export function parseNamed(argv, names) {
-  const opts = parseMergeArgs(argv);
+export function parseNamed(argv, names, switches = []) {
+  const opts = parseMergeArgs(argv, switches);
   const extra = [...opts._, ...Object.keys(opts).filter((k) => k !== '_' && !names.includes(k)).map((k) => `--${k}`)];
   if (extra.length) throw new Error(`unknown argument: ${extra.join(' ')}`);
   return opts;
@@ -151,7 +152,7 @@ async function main() {
   try {
     if (cmd === 'status') { process.exitCode = printStatus(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
     if (cmd === 'plan') { process.exitCode = writePlan(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
-    if (cmd === 'rerun') { process.exitCode = (await rerun(parseNamed(rest, ['workspace', 'feature', 'text', 'from']))).exitCode; return; }
+    if (cmd === 'rerun') { process.exitCode = (await rerun(parseNamed(rest, ['workspace', 'feature', 'text', 'from', 'affected'], ['--affected']))).exitCode; return; }
     if (cmd === 'effects') { process.exitCode = effects(rest); return; }
     if (cmd === 'scope') { process.exitCode = scope(rest); return; }
     if (cmd === 'admit') { process.exitCode = await admit(rest); return; }

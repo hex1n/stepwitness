@@ -22,7 +22,11 @@ An item of the kind `scenario` is one line of the scenario plan. It has these fi
 | `name` | The condition, in the user's language. |
 | `view` | `flow`, `input`, `rule`, `state`, `failure` or `impact`. |
 | `expect` | The result that is read and its value, or `NEEDS-DECISION` with the question. |
+| `outcomes` | For compound results, list each independent expectation as `{ "id", "text" }`. IDs are unique within the scenario. |
+| `requiredChecks` | The checks needed for this scenario. Each check names its `outcome` when the scenario lists outcomes. |
 | `clauses` | The IDs of the statements that it shows. If no statement names it, give its `basis` instead. |
+| `controls` | Optional list of control IDs for the scenario. |
+| `operations` | Optional list of operation IDs for the scenario. When omitted, the table also uses the linked controls' `triggers`. |
 | `first` | Optional. `true` for a scenario of the first group to run. |
 
 `clauses` of a basis is the list of the source's statements: `[{ "id", "text", "no"? }]`.
@@ -68,18 +72,123 @@ With an inventory:
 Without an inventory the total counts only the IDs scenarios declare, and
 `coverage.basis` says so.
 
+### Required checks
+
+A scenario can name the checks that together prove its expected result.
+For example, this job needs both acceptance and completion in one run.
+
+```json
+{
+  "id": "S1", "kind": "scenario", "view": "flow", "clauses": ["R1"],
+  "name": "Scheduled job", "expect": "The accepted job finishes",
+  "outcomes": [
+    { "id": "accepted", "text": "Submission returns 202 and a job ID" },
+    { "id": "done", "text": "That job reaches DONE within 30 seconds" }
+  ],
+  "requiredChecks": [
+    { "case": "submit", "check": "result", "outcome": "accepted" },
+    { "case": "poll", "check": "completed", "outcome": "done" }
+  ]
+}
+```
+
+Each pair names a case ID and one check name in that case. A table case
+uses `result`. A script uses the name passed to `s.check` or `s.compare`.
+Each pair is distinct. Several checks can support the same outcome.
+An unknown outcome ID or a missing ID on a binding is a format error.
+A repeated check name in a case
+is ambiguous and leaves the result open. Each case must also cover the
+scenario. For one case that checks both results, use the same
+case ID with two check names. Use the job ID to verify that the observations
+belong together. The runner cannot infer that relationship from the names.
+
+For a scenario with `outcomes`, keep the list nonempty and independent
+of the checks. The plan names any outcome with no binding, even when the
+check list is empty or absent. Such a gap or a pending decision prevents
+a pass. An observed failure of a required check remains a failure. Keep
+the outcome IDs stable. Reordering outcomes or checks preserves evidence.
+Changing a result or its binding requires fresh evidence.
+
+All required checks need evidence from one run that still matches the scenario.
+A failed required check fails the scenario. Missing or blocked checks leave
+it open. A simulated dependency limits the result even when every check
+passed. A case shared by several scenarios needs explicit links before
+its verdict can count for any of them. Older plans without `outcomes` keep
+their existing case and check pairs. Without either list, a scenario needs
+each distinct case ID on record for it. The tool cannot infer a
+case that was never recorded. Declare the checks before selecting part of
+a plan. Use the same ID for a diagnostic retry.
+
+For a scenario plan, `summary.json` gives the business results first in
+`scenarioCounts`: `total`, `passed`, `failed`, `stand-in`, `unstated`, `open`
+and `untested`. Each scenario belongs to one group. `scenarioVerdicts` lists
+its ID, name, state and missing evidence. A missing receipt for a recorded
+step leaves the outcome open. Keep the raw case `counts` and item `coverage`
+separate. Several checks can support one scenario.
+
+The same counting rule applies to the evidence in each view. The delivery
+reports this run. Status uses current evidence across runs, so an earlier
+real failure can still stand after a repeat with a simulated dependency.
+The comparison shows what each of those two runs established separately.
+
+### Scenario table
+
+For example, these items belong to an inventory whose basis includes clause R1.
+
+```json
+[
+  {"id":"S1","kind":"scenario","view":"flow","name":"Empty query","expect":"Show both rows","clauses":["R1"],"controls":["C1"],"operations":["O1"]},
+  {"id":"C1","kind":"control","name":"Search","triggers":["O1"]},
+  {"id":"O1","kind":"operation","name":"List","call":"queryList"}
+]
+```
+
+`plan` shows planned links in `scenario-plan.md`. A missing link is unknown.
+An explicit empty list means that kind does not apply. `close` shows this run
+in `delivery/facts.md`. `status --feature NAME` prints the table across runs
+without changing the plan. All three keep the source column.
+
+An action shows that a control was operated within the displayed scope. It
+does not assign the click to a scenario. Only a case covering one scenario
+can supply a missing link through `covers`. An operation needs that case to
+cover the operation too, and the actual `called` name to match its `call`,
+before the table reports that the call reached the system. Keep the business
+verdict independent. A shared button, a possible trigger or another case's
+success never proves that scenario. An explicit list takes precedence over
+inferred links. The table leaves an expectation open when no receipt ties
+the evidence to the current scenario. Raw case counts still describe the
+cases as they ran.
+
+The inventory input retains its file hash. For a scenario plan, new receipts store
+`itemHashes` keyed by item ID, each with `kind` and `hash`. After a file
+change, compare the scenario's condition, view, expectation, required
+checks, cited sources and clauses, controls and operations. Include calls
+linked through a control and items named by the case. A scenario citing
+only a basis depends on all its clauses. Moving items, changing `first`
+or relabeling a control or an operation with a stable call leaves the
+evidence usable. An older receipt with only a file hash needs an unchanged
+file. The close still checks that all results used the same inventory.
+
 ## Status and rerun
 
 ```
 node scripts/results/cli.mjs status [--workspace DIR] [--feature NAME]
-node scripts/results/cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR]
+node scripts/results/cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected]
 ```
 
 Without `--workspace`, both take the `.stepwitness` of the current directory or of
 the nearest directory above it.
 
 `status` writes nothing. It takes the newest verdict of each case on each target,
-over all runs of the feature. An operation counts as `passed` when a case that
+over all runs of the feature. Keep each entry and set of stand-ins apart. A
+different path cannot retire an earlier failure. A check against the code under
+test, a recorded baseline or an empty comparison keeps its raw result. Its
+limits appear in the delivery, status and rerun. A changed case or a known
+change of deployed version needs fresh evidence. A receipt may hold one hash
+per case under the cases input. Changes of title and remarks leave it intact.
+With only the file hash, a change leaves each case in that file to verify.
+
+An operation counts as `passed` when a case that
 reached it passed and none failed, through an entry whose dependencies are real. The
 entry says so itself: `simulated` of its adapter or its client. For an entry that
 does not state it, the target decides. That is a shared target, or one with
@@ -87,23 +196,44 @@ does not state it, the target decides. That is a shared target, or one with
 does not support, is not counted, and `status` names it. It also names other
 workspaces below the project.
 
+For a case using several adapters, resolve each call separately. An explicit
+`targets` mapping in `openRun` takes precedence over the adapter's `target`,
+then the run target applies. The same choice governs admission and evidence.
+A simulated dependency on any path limits the case. Otherwise every path must
+be known real for a real pass. A known deployment change on any used target
+requires fresh evidence. Older records lacking per-call targets still use
+their recorded run target.
+
 `harness/versions.json` is optional. It has the form of an adapters file, with the
 name of an environment as the key: `{ "test": { "command": ["node", "version.mjs"] } }`.
 The command only reads, and it prints the version that runs there as its first
 line. `rerun` records that version in the run file, and `status` compares it with
 the version that the verdicts rest on.
 
-`rerun` takes the newest delivered run with a case table, or the one that `--from`
-names. It makes a new run directory with a `prior` of the intent `repeat`. It runs
+`rerun` uses the latest delivered case table run outside incremental repeats.
+Use `--from` to select a particular delivery. It makes a new run directory with a `prior` of the intent `repeat`. It runs
 each case table with the same adapters, target and selection, and without
 `--allow-writes`. If the earlier run has an `effects.json`, the new run gets a copy,
-and each call is decided against it under no scope version. `comparison.md` holds
-the earlier and the new verdict of each case. It also lists the results files that
+and each call is decided against it under no scope version. For a scenario
+plan, `comparison.md` starts with the business outcomes at the time of the
+repeat. The preview records the earlier states and limits in `prior.scenarios`.
+It then compares the earlier and new case verdicts. It also lists the results files that
 the command cannot repeat. It leaves out one whose cases wrote with no
 `effects.json` in the earlier run. That verdict stands, as unfinished work. If no line of `HARNESS.md` proves an
 entry that answered, `rerun` adds one that cites the new results. The exit code is
 0 when the preview has no gap, 1 when it has one, and 2 when the command cannot
 start. Then it made no run directory.
+
+With `--affected`, the baseline and its delivered incremental repeats
+supply the evidence. The saved tables must use the feature's scenario
+plan. Select read cases for scenarios without a current real pass and
+for changed checks. Only IDs selected as reads in the baseline and still
+matching its filter qualify. Review new cases separately. Include the other
+checks linked through a shared case. `scope.affected` records the baseline
+run ID, scenario IDs and case IDs. Skipped scenarios count as untested
+in this run. Use `status` for the combined picture. With no selected
+read case the command creates no run and exits 0 if no scenario needs
+work, or 1 if some still do.
 
 ## Command line
 
@@ -164,7 +294,7 @@ line is one record. Paths are relative to the file.
 | `control` | Required: the ID of the control in the inventory. |
 | `action` | What the driver did, such as `fill`, `select` or `click`. |
 | `value` | The value that the action set. An action that sets an empty value does not count. |
-| `evidence` | A page snapshot or a screenshot, or a capture file with `:line`. The file must exist. |
+| `evidence` | A page snapshot or a screenshot, or a capture file with `:line`. The file must exist. Cite a request only when an operation and distinguishing parameters identify one request. Otherwise use the screen. |
 | `skipped` | Instead of an action: the reason the control was left alone. |
 
 A control with one action that counts is operated, whatever its other records say.
@@ -389,7 +519,8 @@ call is admitted when all of these hold:
 - `effects.json` and the run file still state what the version fixed: the target,
   whether it is shared, the landings, the record rule and the limits.
 - No `discovery` record for the operation is newer than the version.
-- No earlier attempt of the operation has an unknown outcome without a read-back.
+- No earlier attempt of the operation has an unresolved outcome. A count
+  alone does not resolve a call. An applied write must not be sent again.
 - The attempts so far are below `maxAttempts`. An attempt that was never sent
   does not count.
 - The created records so far are below `limits.creates`.
@@ -407,13 +538,21 @@ The attempt goes on the ledger before the call. A refused call leaves no record.
 line is one record, with `seq` from 1 and the time `at`. The tool appends. Do not
 edit the file. A sealed run takes no more records.
 
+The local tools take a short exclusive lock beside the run for a change to the
+ledger, scope, UI session registration or delivery. A busy run refuses a second
+writer. If an owner died, inspect the PID in `<run>.stepwitness-lock` and the UI
+markers `ui/<client>/active.json` and `open.json`. Confirm the owner has stopped
+before removing a stale marker. Reconcile the ledger before resuming. These
+checks coordinate one local run. They cannot deduplicate calls across projects,
+machines or run directories. Close the UI sessions before the final delivery.
+
 | `type` | Written by | Fields |
 |---|---|---|
 | `scope` | `scope` | `version`, `sha256`, `basis`, `operations` |
 | `attempt` | `admit` | `callId`, `scope`, `operation`, `target`, `entry`, `name`, `scenario`, `ids`, `input` (a hash) |
 | `result` | the runner, or `ledger` | `callId`, `outcome`: `answered`, `unknown` or `not-sent`. `rejected: true` marks a business rejection. |
 | `created` | `ledger` | `callId`, `id`: a record that the call created |
-| `read-back` | `ledger` | `callId` or `id`, `found`, `evidence`: a read of the actual state. `found` is the number of records that the read found. `evidence` names where the read is kept. The tool does not open it. |
+| `read-back` | `ledger` | `callId` or `id`, `found`, `evidence`, optional `resolution`. Give the count and name the evidence. For an unknown call, omit the resolution while it could still take effect. For a creation, register the distinct IDs for the call before confirming its effect. Use `applied` for a confirmed effect, or `absent-final` only when zero were found and the system confirms the call cannot take effect. The executor checks that evidence. A cleanup read with `id` needs no resolution. |
 | `cleaned` | `ledger` | `id`, and the `callId` of the cleanup |
 | `kept` | `ledger` | `id`, `reason`. On something shared, also `approval`. |
 | `sweep` | `ledger` | `marker`, `found`, `evidence`: one query by the run marker |
@@ -481,7 +620,7 @@ nothing judged cannot.
 |---|---|
 | `request` | The run file is present and usable, the directory is the run's, and the run answers the caller's request when one is given. |
 | `layers` | Each layer the request names has scenarios behind it, or an exclusion with a reason. |
-| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. `passedBySource` counts the passes per source; a pass whose every check could not fail (`empty-surface`, `empty-both`, `no-constraint`) counts as `vacuous` instead of under its sources, and an interface pass whose every expectation is a value read from the code under test (`from: target-code`) counts as `target-code`. A pass on a `derived` expectation is listed for the report to state: what the value was derived from, and that it does not come from the response under test. |
+| `verdicts` | Something was judged. No scenario ID repeats within one results file. Each `passed` has an expectation source. `passedBySource` counts the passes per source; a pass with any limited check is listed by its limits instead. These include `vacuous` (no comparison), `partial` (an unused rule or expectation), `observed` (a baseline) and `target-code` (a value from the code under test). A pass can have several limits. A pass on a `derived` expectation is listed for the report to state: what the value was derived from, and that it does not come from the response under test. |
 | `surface` | Only when a counted pass has a check flagged as judging little or nothing. Each check is listed with its flags, the rules that matched nothing and the paths no rule compared, for the report to state; the flags come from the second judgment of the evidence. |
 | `plan` | The plan, its `resolve` output, its base and its check record are the pinned versions. A check is on record. A check by the author, a revision after the check, a list plan and each held ID are listed for the delivery to state. With `plan` in the run file: each selected ID is an ID of the plan and has a record or a reason in `notRun`, not both. A held ID did not run. |
 | `evidence` | Each results file has a receipt. An interface-check file is judged again from its evidence. A capture-check file is judged again from its capture and rules. A file of another tool is held to its receipt. |
@@ -491,7 +630,7 @@ nothing judged cannot.
 | `repeatable checks` | The case tables the run read lie outside the run directory. The scenario code of the features that the run used holds no ID and no time of a run of this workspace. A comment may name one. The check reads code files, not case tables. It is not made again for a sealed run. |
 | `targets` | Each results file ran on a target that the run file names. A target of the run file with no results file is listed for the report to state. |
 | `harness` | Each entry that answered a call has a line of `harness/HARNESS.md` that holds `verified YYYY-MM-DD` and cites a results or evidence file in which that entry answered. An entry here is an adapter that answered on a target. A record of an earlier run counts. `entries` lists the entries. A results file of an earlier tool version names no adapter, and its target alone is matched. |
-| `writes` | Only when the run wrote, or holds `effects.json`. A write scenario that reached the system needs `effects.json`. Each call that reached the system is in it, and each state-changing call has its attempt on the ledger. Each attempt names a scope version that exists, is unchanged and covers its operation. An attempt with an unknown outcome needs a read-back. Each created record is cleaned and read back with nothing found, or kept with a reason and, on something shared, an approval. One query by the run marker follows the last cleanup and finds no more than the kept records. A call that went out before a `discovery` is listed for the report to state, whatever a later version covers. |
+| `writes` | Only when the run wrote, or holds `effects.json`. A write scenario that reached the system needs `effects.json`. Each call that reached the system is in it, and each state-changing call has its attempt on the ledger. Each attempt names a scope version that exists, is unchanged and covers its operation. An attempt with an unknown outcome needs a read-back and a conclusion. Each created record is cleaned and read back with nothing found, or kept with a reason and, on something shared, an approval. One query by the run marker follows the last cleanup and finds no more than the kept records. A call that went out before a `discovery` is listed for the report to state, whatever a later version covers. |
 | `prior` | Only when the run file holds `prior`. The prior run is delivered, unchanged and another directory. Each record that it left and each of its attempts with no known outcome is in `prior.obligations`. An earlier verdict that this run judged again is listed with both statuses. An earlier verdict with no record in this run stays as it was and is listed as unfinished. With the intent `repeat`, that covers what passed before. With the intent `fix`, the two files of `prior.fix` exist. |
 | `build` | Only for a target with `build`. The evidence of `loaded` exists. When the run verifies a change or a fix, the evidence of `reached` exists. The stores are listed, and a shared store goes with a shared target. |
 | `interruption` | Only when the run file holds `interruptions`: each period is listed for the report to state. |
@@ -507,3 +646,25 @@ as the other files require. For the page layer, it does not judge what the
 explorer saw on the page. For a plan, it checks the versions
 and the selection. It does not judge what the plan says. For a harness recipe, it
 checks that a record backs the line. It does not judge what the recipe says.
+
+## Output outside the workspace
+
+Judge a user-named path by the work tree that holds it. That tree can be another
+repository. If `git -C <dir> rev-parse --is-inside-work-tree` fails, no check is
+needed. Otherwise:
+
+- For a directory that this run creates, make its first file a `.gitignore` that
+  holds `*`.
+- For a file in an existing directory, such as `docs/acceptance.md`, do not write a
+  `.gitignore` there. A `.gitignore` there would hide the neighbours or change a
+  tracked file. Instead, find the exclude file with
+  `git -C <dir> rev-parse --path-format=absolute --git-path info/exclude`. Append
+  the file's path to it, from the repository root, with a leading `/`. The report
+  names that line.
+
+Pass `--outside` to `results close` only for a run directory at such a path. The
+close records the option. Quote in the report where the user named the path.
+
+After you write, check each file with `git -C <dir> check-ignore -q <file>`. If
+Git still does not ignore a file, name it in the report and the reply as a
+blocker. The file would enter Git, and the user decides.

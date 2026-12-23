@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkPlanReceipt } from '../plan-check/pin.mjs';
-import { sha256File } from './receipt.mjs';
+import { deliveredBy, sha256File, withRunLock } from './receipt.mjs';
 
 export const EFFECTS_FORMAT = 'effects/1';
 export const SCOPE_FORMAT = 'write-scope/1';
@@ -127,9 +127,7 @@ export function readLedger(dir) {
 
 /** A delivered run is sealed: its ledger and its scope take nothing more. */
 function assertOpen(dir) {
-  let mode = null;
-  try { mode = readJson(path.join(dir, 'delivery', 'summary.json')).mode; } catch { /* not delivered */ }
-  if (mode === 'final') throw new Error('this run is delivered and sealed; continue the work in a new run directory');
+  if (deliveredBy(dir)) throw new Error('this run is delivered and sealed; continue the work in a new run directory');
 }
 
 function append(dir, record) {
@@ -156,7 +154,8 @@ export function ledgerState(records) {
     else if (r.type === 'kept') { const c = byId.get(String(r.id)); if (c) c.kept = { reason: r.reason, approval: r.approval ?? null, seq: r.seq }; }
     else if (r.type === 'read-back') {
       const a = byCall.get(r.callId);
-      if (a) a.resolved = { seq: r.seq, found: r.found, evidence: r.evidence };
+      if (a && !a.resolved && (r.resolution === 'applied' || (r.resolution === 'absent-final' && r.found === 0))) a.resolved = { seq: r.seq, found: r.found, evidence: r.evidence, resolution: r.resolution };
+      else if (a) a.lastRead = { found: r.found, evidence: r.evidence };
       const c = byId.get(String(r.id));
       if (c && r.found === 0) c.absent = r.seq;
     } else if (r.type === 'sweep') sweeps.push(r);
@@ -213,7 +212,11 @@ function basisProblem(v, dir, effects, guardsFile) {
  * The version copies the listed operations from effects.json as they stand, is written once and never rewritten, and its
  * hash goes on the ledger. Returns { version, file, scope }.
  */
-export function createScope({ runDir, operations, basis, request, reply, plan, guards }) {
+export function createScope(options) {
+  return withRunLock(options.runDir, () => fixScope(options));
+}
+
+function fixScope({ runDir, operations, basis, request, reply, plan, guards }) {
   const dir = path.resolve(runDir);
   assertOpen(dir);
   const { run, effects, problems } = loadFacts(dir);
@@ -265,12 +268,40 @@ export function createScope({ runDir, operations, basis, request, reply, plan, g
 // ---------- the send point ----------
 
 const digest = (input) => crypto.createHash('sha256').update(JSON.stringify(input ?? null)).digest('hex');
+function missingRegistration(state, attempt, row) {
+  return row?.records === 'creates' && attempt.resolved?.resolution === 'applied' && !allRegistered(state, attempt, attempt.resolved.found);
+}
+
+function allRegistered(state, attempt, found) {
+  const ids = new Set(state.created.filter((c) => c.callId === attempt.callId).map((c) => c.id));
+  return found > 0 && ids.size === found;
+}
+
 const RECORDS = {
-  result: (r, st) => (!st.attempts.some((a) => a.callId === r.callId) ? `no attempt ${r.callId} is on the ledger` : !OUTCOMES.includes(r.outcome) ? `outcome must be one of ${OUTCOMES.join(', ')}` : null),
+  result: (r, st) => {
+    const a = st.attempts.find((x) => x.callId === r.callId);
+    if (!a) return `no attempt ${r.callId} is on the ledger`;
+    if (!OUTCOMES.includes(r.outcome)) return `outcome must be one of ${OUTCOMES.join(', ')}`;
+    return a.outcome || a.resolved ? 'the attempt already has a result or a resolution' : null;
+  },
   created: (r, st) => (!st.attempts.some((a) => a.callId === r.callId) ? `no attempt ${r.callId} is on the ledger` : !(isText(r.id) || Number.isFinite(r.id)) ? 'id names the created record' : null),
-  'read-back': (r, st) => (!isCount(r.found) ? 'found is the number of records the read found' : !isText(r.evidence) ? 'evidence names where the read is kept'
-    : r.callId === undefined && r.id === undefined ? 'name the attempt (callId) or the record (id) that was read back'
-      : r.callId !== undefined && !st.attempts.some((a) => a.callId === r.callId) ? `no attempt ${r.callId} is on the ledger` : null),
+  'read-back': (r, st, effects) => {
+    if (!isCount(r.found)) return 'found is the number of records the read found';
+    if (!isText(r.evidence)) return 'evidence names where the read is kept';
+    if (r.callId === undefined && r.id === undefined) return 'name the attempt (callId) or the record (id) that was read back';
+    const a = st.attempts.find((x) => x.callId === r.callId);
+    if (r.callId !== undefined && !a) return `no attempt ${r.callId} is on the ledger`;
+    if (r.resolution === undefined) return null;
+    if (!a || !unsettled(a)) return 'a resolution needs an unresolved callId';
+    if (r.resolution === 'absent-final' && r.found === 0 && !st.created.some((c) => c.callId === r.callId)) return null;
+    if (r.resolution === 'applied') {
+      const row = effects.operations.find((o) => o.id === a.operation);
+      if (!row) return 'the operation is missing from effects.json';
+      if (row.records === 'creates' && !allRegistered(st, a, r.found)) return 'register each created ID for that call before confirming its effect';
+      return null;
+    }
+    return 'resolution must be applied with a confirmed effect, or absent-final with zero found and no registered creation';
+  },
   cleaned: (r, st) => (!st.created.some((c) => c.id === String(r.id)) ? `no created record ${r.id} is on the ledger` : null),
   kept: (r, st) => (!st.created.some((c) => c.id === String(r.id)) ? `no created record ${r.id} is on the ledger` : !isText(r.reason) ? 'reason says why the record stays' : null),
   sweep: (r) => (!isText(r.marker) ? 'marker is the run marker the query used' : !isCount(r.found) ? 'found is the number of records the query found' : !isText(r.evidence) ? 'evidence names where the query is kept' : null),
@@ -317,8 +348,10 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
     const found = st.discoveries.filter((d) => d.operation === row.id && d.seq > v.seq);
     if (found.length) return refuse('discovery', `an effect of ${row.id} was found after scope ${v.version} was fixed (ledger record ${found.map((d) => d.seq).join(', ')}): fix a new version that states it`);
     const mine = st.attempts.filter((a) => a.operation === row.id && a.outcome !== 'not-sent');
-    const open = mine.filter(unsettled);
+    const open = mine.filter((a) => unsettled(a) || missingRegistration(st, a, row));
     if (open.length) return refuse('unsettled', `${open.map((a) => a.callId).join(', ')}: it is not known whether the earlier attempt took effect; read the actual state back and record it first`);
+    const applied = mine.find((a) => a.resolved?.resolution === 'applied' && (a.input === digest(input) || (scenario && a.scenario === scenario)));
+    if (applied) return refuse('applied', `${applied.callId}: the read-back confirmed this write; do not send it again`);
     if (mine.length >= then.limits.maxAttempts) return refuse('attempts', `${row.id}: ${mine.length} of ${then.limits.maxAttempts} send attempt(s) are used`);
     const rejected = mine.filter((a) => a.rejected).length;
     if (then.limits.rejectionsAreLimit && rejected >= then.limits.expectedRejections) return refuse('rejections', `${row.id}: ${rejected} business rejection(s) reached the limit the scope states`);
@@ -350,17 +383,23 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
 
   /** Append one ledger record of a type in RECORD_TYPES, after checking it against the ledger. */
   function record(type, fields = {}) {
+    return withRunLock(dir, () => appendChecked(type, fields));
+  }
+
+  function appendChecked(type, fields) {
     if (!RECORDS[type]) throw new Error(`ledger record type must be one of ${RECORD_TYPES.join(', ')}`);
     const f = loadFacts(dir), led = readLedger(dir);
     if (f.problems.length) throw new Error(f.problems[0]);
     const why = RECORDS[type](fields, ledgerState(led.records), f.effects);
     if (why) throw new Error(`${type}: ${why}`);
-    const { seq, at, ...rest } = fields;
+    const { seq, at, type: ignored, ...rest } = fields;
     return append(dir, { type, ...rest });
   }
 
   return {
-    dir, admit, record,
+    dir,
+    admit: (call) => call.dry ? admit(call) : withRunLock(dir, () => admit(call)),
+    record,
     /** What became of an attempt: 'answered' (a business result, `rejected` when it was a rejection), 'unknown', or 'not-sent' when the caller never sent it. */
     settle: (callId, { outcome, rejected = false, detail } = {}) => record('result', { callId, outcome, ...(rejected && { rejected: true }), ...(isText(detail) && { detail }) }),
     register: (callId, id) => record('created', { callId, id }),
@@ -479,9 +518,14 @@ export function writeFacts(runDir, runs) {
   else if (sent.length) add('verified', `${sent.length} attempt(s) and ${st.created.length} created record(s), within what each scope version fixed`);
 
   // Outcomes that are not known stay so until the state is read back.
-  const open = sent.filter(unsettled);
+  const open = sent.filter((a) => unsettled(a) || missingRegistration(st, a, rowOf.get(a.operation)));
   if (open.length) {
-    add('gap', 'it is not known whether an attempt took effect, and no read-back is on the ledger; read the actual state before any retry', open.map((a) => `${a.callId} (${a.operation})`));
+    const missing = open.filter((a) => a.resolved);
+    if (missing.length) add('gap', 'the confirmed creation lacks matching registered IDs', missing.map((a) => a.callId));
+    const pending = open.filter((a) => !a.resolved && a.lastRead);
+    if (pending.length) add('gap', 'a read-back alone cannot exclude a late effect; confirm applied or absent-final before any retry',
+      pending.map((a) => `${a.callId}: ${a.lastRead.found} found (${a.lastRead.evidence})`));
+    if (pending.length + missing.length !== open.length) add('gap', 'it is not known whether an attempt took effect, and no read-back is on the ledger; read the actual state before any retry', open.filter((a) => !a.resolved && !a.lastRead).map((a) => `${a.callId} (${a.operation})`));
     unfinished.push(...open.map((a) => `${a.callId} ${rowOf.get(a.operation)?.operation ?? a.operation}: outcome not known`));
   }
   const settled = sent.filter((a) => (a.outcome === undefined || a.outcome === 'unknown') && a.resolved);
