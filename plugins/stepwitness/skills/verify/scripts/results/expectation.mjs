@@ -170,6 +170,8 @@ const ID_IN_TEXT = 6;
  * What a run made and has on record, as { text, name, whole? }: each created record of its ledger by the operation and the
  * scenario that created it and its place among them, and the ID and the time of the run. Two runs that each name their
  * own thing in the same place expect the same. `whole`: recognised only as a whole value, not inside a longer text.
+ * `time`: recognised beside letters too, as in a marker `job202612010900a`, because twelve digits of this very minute are no
+ * other number; beside another digit they are part of one.
  */
 export function madeBy(dir, runId) {
   const { attempts, created } = ledgerState(readLedger(dir).records), count = new Map(), made = new Map();
@@ -181,7 +183,7 @@ export function madeBy(dir, runId) {
     made.set(c.id, { text: c.id, name: `<record ${n} of ${by}>`, whole: c.id.length < ID_IN_TEXT });
   }
   const time = /(\d{8})-(\d{4})(?:-\d+)?$/.exec(runId ?? '');
-  return [...made.values(), ...(runId ? [{ text: runId, name: '<this run>' }] : []), ...(time ? [{ text: time[0], name: '<time of this run>' }, { text: `${time[1]}-${time[2]}`, name: '<time of this run>' }, { text: time[1] + time[2], name: '<digits of the time of this run>' }] : [])]
+  return [...made.values(), ...(runId ? [{ text: runId, name: '<this run>' }] : []), ...(time ? [{ text: time[0], name: '<time of this run>', time: true }, { text: `${time[1]}-${time[2]}`, name: '<time of this run>', time: true }, { text: time[1] + time[2], name: '<digits of the time of this run>', time: true }] : [])]
     .sort((a, b) => b.text.length - a.text.length);
 }
 
@@ -190,7 +192,7 @@ const escaped = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function withoutOwn(expectation, made) {
   if (!expectation || !made.length) return expectation;
   const exact = new Map(made.map((m) => [m.text, m.name])), inside = made.filter((m) => !m.whole);
-  const re = inside.length && new RegExp(`(?<!\\w)(?:${inside.map((m) => escaped(m.text)).join('|')})(?!\\w)`, 'g');
+  const re = inside.length && new RegExp(inside.map((m) => { const beside = m.time ? '\\d' : '\\w'; return `(?<!${beside})${escaped(m.text)}(?!${beside})`; }).join('|'), 'g');
   const text = (t) => exact.get(t) ?? (re ? t.replace(re, (m) => exact.get(m)) : t);
   const swap = (v) => (typeof v === 'string' ? text(v) : typeof v === 'number' ? exact.get(String(v)) ?? v : Array.isArray(v) ? v.map(swap)
     : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), swap(x)])) : v);

@@ -117,9 +117,14 @@ the `basis`. Keep the value itself out of the `basis`.
   script gets in another way is a stated value.
 - Use the value as it is. The result of a calculation is a stated value, taken from the
   answer's `data`. Where only the form differs, project it in the adapter of the source.
+  Stated values that are compared with that adapter's answers take the new form too, such
+  as `5` for `"5"`. Each of these checks then needs its entry in `expectationChanges`
+  once, like the checks that turn to `s.read`.
 - When the input of the read comes from an earlier answer, put that in with `s.read`
   too: `s.call('store', 'row.byId', { id: s.read(first, 'items[0].id') })`. An ID on the
-  ledger and the ID of the run are recognised without it.
+  ledger and the ID of the run are recognised without it. So is a run marker that holds
+  the time of the run in full, as `20261201-0900` or `202612010900`, with no other digit
+  right beside it: `{ no: 'job202612010900a' }`. A shortened time is not.
 - The type is `derived`. The answer that a check judges cannot be read for its own
   expectation. A path that the answer does not hold blocks the scenario.
 - A value read in another answer of the entry under test shows that two answers agree.

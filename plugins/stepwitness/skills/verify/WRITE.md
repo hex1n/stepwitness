@@ -87,7 +87,11 @@ independent check. Recheck the plan if its guards or validation functions change
 
 ## Data this run writes
 
-- Give each new record a run marker. Create exactly the declared quantity. A call
+- Give each new record a run marker. Hold the time of the run in it in full, from the
+  run ID: `job-20261201-0900-a` or `job202612010900a` in the run
+  `orders/20261201-0900`. The close knows this time for the run's own, so a query by the
+  marker is the same question in a repeat. A shortened time such as `12010900`, or a
+  digit right beside it, makes each repeat ask for a reason. Create exactly the declared quantity. A call
   that the case expects to be rejected can go out after it, within
   `limits.expectedRejections`. If the system accepts one, remove that record too and
   report that the limit was passed.

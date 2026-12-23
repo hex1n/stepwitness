@@ -1922,6 +1922,12 @@ test('expectations: what a run made itself is taken out by its name, so the same
   // A short number is a record only when it is the whole value.
   assert.equal(differs({ id: 41 }, { id: 42 }), no);
   assert.equal(differs(1, 1, ['clause 41', 'clause 42']), yes);
+  // The time of the run in a marker counts beside letters and signs, and never as a part of a longer number.
+  const mark = (a, b) => differs({ no: a }, { no: b });
+  for (const form of ['X#Y', 'job_#_1', 'job-#-1', '#']) for (const t of [['202612010900', '202612021000'], ['20261201-0900', '20261202-1000']]) assert.equal(mark(...t.map((x) => form.replace('#', x))), no, form);
+  for (const form of ['X#05', '7#', 'X#5Y']) assert.equal(mark(...['202612010900', '202612021000'].map((x) => form.replace('#', x))), yes, form);
+  // Shortened, of another run or minute, or on one side only, it is a value like any other; and so is a record ID beside letters.
+  assert.deepEqual([mark('X12010900', 'X12021000'), mark('X202612010900', 'X202612021001'), mark('X202611300900', 'X202612021000'), mark('X202612010900', 'X9'), mark('X202612010900Y', 'X202612021000Z'), mark('X700001', 'X700005')], Array(6).fill(yes));
   // The second record where the first stood, a record where a plain value stood, and a changed amount beside an ID.
   assert.equal(differs({ id: 700001 }, { id: 700006 }), yes);
   assert.equal(differs({ id: 90 }, { id: 700005 }), yes);
