@@ -158,8 +158,8 @@ function affectedSelection(workspace, feature, all, runs, prior, jobs, versions)
 
 /**
  * Run a feature's saved checks again. options: { workspace?, feature, text (the request), from? (an earlier run directory),
- * effects? (a file of traces, effects/1, for the calls that no earlier run traced), now?, log }. The earlier run is the newest delivered one that ran a case table, passing over a run whose saved read cases
- * are only a part of another's: what a run left out is no smaller scope for the next. Write cases are skipped, as in any run
+ * effects? (a file of traces, effects/1, for the calls that no earlier run traced), now?, log }. The earlier run is the
+ * newest delivered one that ran a case table, passing over a run whose saved read cases are only a part of another's: what a run left out is no smaller scope for the next. Write cases are skipped, as in any run
  * without --allow-writes; with effect facts on record, every call is also decided against them, under no scope version. A
  * read of a shared target needs its trace first: from any delivered run of the feature, or from `effects`.
  * Returns { exitCode, run }: 0 when the close preview has no gap, 1 otherwise.

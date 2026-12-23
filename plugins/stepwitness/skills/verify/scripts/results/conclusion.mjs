@@ -56,7 +56,10 @@ export const conclusionLines = (c) => ['## 结论', '', `**${c.sentence}**`, '',
 // ---------- the report ----------
 
 const OWN_HEADING = /^ {0,3}#{1,6}\s*(?:[\d一二三四五六七八九十]+\s*[.、)）]\s*)?(?:(?:总体|整体|最终|测试|验收|本轮|验证)的?)?(?:结论|总结|conclusions?|verdict)\s*[:：]?\s*#*\s*$/i;
-const ALL_PASSED = /(?:全部|全都|所有|均|都)[^|]{0,14}?通过(?!的|率|标准|条件|与否)|一切正常|零缺陷|验收(?:已经?|测试|全部)?(?:通过|合格)|\ball\b[^|]{0,40}?\bpass(?:ed|es)?\b|\beverything (?:works|pass(?:ed|es))\b/i;
+// “通过”also means "by way of", as in 所有请求都通过网关: it is a verdict only where the clause ends with it.
+const ALL_PASSED = /(?:全部|全都|所有|均|都)[^|]{0,14}?(?:通过了?(?:验证|测试|验收|校验|检查)?|符合预期|与预期一致)(?=[^\p{L}\p{N}]*$)|一切正常|零缺陷|验收(?:已经?|测试|全部)?(?:通过|合格)|\ball\b[^|]{0,40}?\bpass(?:ed|es)?\b(?!\s+(?:through|by|via|to|on|over)\b)|\beverything (?:works|pass(?:ed|es))\b/iu;
+/** A clause that names an ID speaks of a part. */
+const NAMED = /(?<![A-Za-z])[A-Za-z][A-Za-z_-]*\d/;
 const NOT_ALL = /不|未|没|无法|是否|能否|并非|除|其余|其他|其它|剩下|\bnot\b|n't\b|\bno\b|\bnever\b|\bexcept\b|\bother\b|\brest\b|\bremaining\b/i;
 const MAY_SHIP = /(?:可以?|能够?|建议|允许|准予|同意)\s*(?:直接|放心|正式|立即|按期)?\s*(?:上线|发布|发版|投产)|\b(?:ready|safe|ok|okay|good|cleared)\s+(?:to|for)\s+(?:ship|release|deploy|launch|go live|production)\b/i;
 const CONDITION = /后|才|若|如果|除非|待|等|前提|之前|\bonce\b|\bafter\b|\bif\b|\buntil\b|\bbefore\b|\bunless\b/i;
@@ -72,7 +75,7 @@ export function blanketClaims(text) {
     for (const sentence of l.split(/[。；;！!？?]|\.(?=\s|$)/)) {
       let before = '';
       for (const part of sentence.split(/[，,]/)) {
-        if ((ALL_PASSED.test(part) && !NOT_ALL.test(part) && !CONDITION.test(part)) || (MAY_SHIP.test(part) && !NOT_ALL.test(part) && !CONDITION.test(before + part))) found.push({ line: i + 1, text: oneLine(part.replace(/^[\s>#*|-]+|[\s*|]+$/g, ''), 60) });
+        if ((ALL_PASSED.test(part) && !NAMED.test(part) && !NOT_ALL.test(part) && !CONDITION.test(part)) || (MAY_SHIP.test(part) && !NOT_ALL.test(part) && !CONDITION.test(before + part))) found.push({ line: i + 1, text: oneLine(part.replace(/^[\s>#*|-]+|[\s*|]+$/g, ''), 60) });
         before = part;
       }
     }

@@ -504,8 +504,8 @@ test('conclusion: it goes after the title and keeps the rest of the file as it w
   assert.match(withConclusion('---\ntitle: x\n---\n\n# T\ntext\n', c), /^---\ntitle: x\n---\n\n# T\n\n<!--/);
   assert.match(withConclusion('text\n', c), /^<!--[^]*-->\n\ntext\n$/);
   assert.throws(() => withConclusion(crlf.replace(/<!-- \/stepwitness:conclusion -->/, ''), c), /only one of the two marks/);
-  for (const t of ['全部通过', '- **所有 34 条用例均通过**', '均已通过', '| 结果 | 全部验证通过 |', '> 本轮验收通过', '修好了。可以上线', '建议直接上线', 'Everything passed.', 'All checks passed', 'It is ready to ship', 'S1 失败，全部通过']) assert.equal(blanketClaims(t).length, 1, t);
-  for (const t of ['S1、S2 通过，S3 失败', '除 S3 外全部通过', 'S3 失败，其余全部通过', '并非所有用例都通过', '不可以上线', '修好 S3 后，可以上线', '全部通过后再发布', '通过率 80%', '所有通过的用例见附表', '是否可以上线由你定', 'Not all cases passed', 'All other cases passed', 'It is ready to ship once S3 is fixed', '```\n全部通过\n```', '均未通过']) assert.deepEqual(blanketClaims(t), [], t);
+  for (const t of ['全部通过', '- **所有 34 条用例均通过**', '均已通过', '| 结果 | 全部验证通过 |', '> 本轮验收通过', '修好了。可以上线', '建议直接上线', 'Everything passed.', 'All checks passed', 'It is ready to ship', 'S1 失败，全部通过', '所有 34 条用例都已通过验证', '结果均符合预期']) assert.equal(blanketClaims(t).length, 1, t);
+  for (const t of ['S1、S2 通过，S3 失败', '除 S3 外全部通过', 'S3 失败，其余全部通过', '并非所有用例都通过', '不可以上线', '修好 S3 后，可以上线', '全部通过后再发布', '通过率 80%', '所有通过的用例见附表', '是否可以上线由你定', 'Not all cases passed', 'All other cases passed', 'It is ready to ship once S3 is fixed', '```\n全部通过\n```', '均未通过', 'S1 到 S5 全部通过', '所有请求都通过网关发出', '接口均通过 RPC 调用', 'All requests pass through the gateway']) assert.deepEqual(blanketClaims(t), [], t);
 });
 
 test('close: results written by hand and a verdict edited after the run are gaps, each named', async () => {
