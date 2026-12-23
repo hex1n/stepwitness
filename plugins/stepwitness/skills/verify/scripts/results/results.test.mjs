@@ -993,7 +993,7 @@ const idGuard = { 'app delete': (input) => ({ ok: true, ids: [input.id] }) };
 /** A run directory on a shared target with the given effect facts, the texts of a request and its reply, and a checked plan. */
 function writeRun(operations = [GET, CREATE(), DELETE], { shared = true, rule, check = 'independent' } = {}) {
   const w = workspace([{ id: 'OP1', kind: 'operation', name: 'create', call: 'create' }]);
-  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared }] });
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared, ...(shared && { restricted: false }) }] });
   w.effects = (ops, r = rule) => write(w.run, 'effects.json', { format: 'effects/1', ...(r && { rule: r }), operations: ops });
   w.effects(operations);
   w.request = path.join(w.run, 'request-A1.md');
@@ -1453,7 +1453,7 @@ test('close: a call that is not in the facts or did not pass the send point is a
     inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }] });
   await loose.scenario({ id: 'W-02', title: 'delete by hand', kind: 'write', covers: ['OP1'] }, async (s) => { await s.call('app', 'delete', { id: 'X-9' }); await s.call('app', 'purge', {}); });
   loose.finish(loadInventory(w.inv));
-  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared: true }] });
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared: true, restricted: false }] });
   const gapsNow = writeItems(close(w), 'gap');
   assert.ok(gapsNow.includes('called, and not traced in effects.json -- purge via app on test (W-02)'), gapsNow.join('\n'));
   assert.ok(gapsNow.includes('a state-changing call reached the system with no attempt on the ledger: it did not pass the send point -- E-delete delete (W-02)'), gapsNow.join('\n'));

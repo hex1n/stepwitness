@@ -751,7 +751,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
 
   // Writes: every state-changing call stood in the effect facts, went out under a fixed scope version, and what it
   // created is removed and read back. A read-only run has none of these files and gets no item.
-  const writes = writeFacts(dir, runs, { earlier: standard < 2, registers: standard >= 4 });
+  const writes = writeFacts(dir, runs, { earlier: standard < 2, registers: standard >= 4, repeats: !sealedAt });
   items.push(...writes.items);
 
   // A pass that judged little or nothing, as its evidence shows it now: the delivery states it apart from the others.

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases, runTable } from '../interface-check/cli.mjs';
 import { loadAdapters } from '../interface-check/core.mjs';
-import { EFFECTS_FILE, EFFECTS_FORMAT, LEDGER_FILE, changesState, createScope, effectsProblems, readLedger, sharingOf, traceTemplate, writeFacts } from './boundary.mjs';
+import { EFFECTS_FILE, EFFECTS_FORMAT, LEDGER_FILE, changesState, createScope, effectsProblems, readLedger, sharingOf, traceTemplate, unstated, writeFacts } from './boundary.mjs';
 import { OUT_DIR, attemptsOf, closeRun, intactDelivery, loadResults, loadRun, openObligations, posix, RUN_FILE, RUN_FORMAT, walk } from './close.mjs';
 import { sha256File } from './receipt.mjs';
 import { SCRIPTS_FILE, callKey, carryWrites, filesOf, repeatScripts, runScript, targetsOf } from './repeat.mjs';
@@ -203,16 +203,17 @@ function affectedSelection(workspace, feature, all, runs, prior, jobs, versions)
 
 /**
  * Run a feature's saved checks again. options: { workspace?, feature, text (the request), from? (an earlier run directory),
- * effects? (a file of traces, effects/1, for the calls that no earlier run traced), readsOnly?, now?, log }. The earlier run is the
+ * effects? (a file of traces, effects/1, for the calls that no earlier run traced), readsOnly?, unrestricted?
+ * (the environments stated not to be restricted; the new run.json keeps it), now?, log }. The earlier run is the
  * newest delivered one that ran a case table, passing over a run whose saved cases are only a part of another's: what a run left out is no smaller scope for the next.
  * Write cases run too, through the write boundary of the new run. On a target and stores that nobody shares they go out on
  * the local basis. On something shared they go out on the scope that a delivered run fixed for the operation, as long as it
- * stands and the operation is what it covered. Any other write is held back with its reason, and the rest goes on. A read of a
+ * stands, the operation is what it covered and a run or `unrestricted` says that the target is not restricted. Any other write is held back with its reason, and the rest goes on. A read of a
  * shared target needs its trace first: from any delivered run of the feature, or from `effects`. The scripts of
  * scenarios/{feature}/repeat.json run after the tables, those that clean up last and whatever happened before.
  * Returns { exitCode, run }: 0 when the close preview has no gap, 1 otherwise.
  */
-export async function rerun({ workspace: given, feature, text, from, affected = false, readsOnly = false, effects: effectsFile, now = new Date(), cwd, log = console.log }) {
+export async function rerun({ workspace: given, feature, text, from, affected = false, readsOnly = false, unrestricted = [], effects: effectsFile, now = new Date(), cwd, log = console.log }) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('--text is required: the request, as the user put it');
   const workspace = findWorkspace(given, cwd);
   if (!workspace) throw new Error('no .stepwitness here or above; give --workspace');
@@ -223,7 +224,7 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   const prior = from === undefined ? whole.findLast((r) => !whole.some((x) => partOf(r, x))) : runs.find((r) => r.dir.toLowerCase() === path.resolve(from).toLowerCase());
   if (!prior) throw new Error(`${from ?? `runs/${feature}`}: no delivered run with a case table that still exists; run the checks with interface-check, as INTERFACE-CHECK.md says`);
   // What the runs after it put on record still holds, although their narrower selection is not the one to repeat.
-  const later = delivered.slice(delivered.indexOf(prior) + 1), targetOf = targetsOf(delivered, prior);
+  const later = delivered.slice(delivered.indexOf(prior) + 1), targetOf = targetsOf(delivered, prior, all.filter((r) => r.run), unrestricted);
   const stopped = all.filter((r) => !r.delivered && r.run && r.name > prior.name);
   const effects = path.join(prior.dir, EFFECTS_FILE), traced = fs.existsSync(effects);
   let { jobs } = jobsOf(prior.results);
@@ -358,7 +359,15 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   const { lines, summary } = compareRepeat(dir);
   log('');
   for (const l of lines) log(l);
+  // A write that only lacks the word on its target needs no first write: the command above sends it.
+  for (const j of jobs) for (const [id, w] of j.held) if ((carry?.unstated ?? []).some((e) => w.endsWith(unstated(e)))) j.held.delete(id);
   const back = jobs.filter((j) => j.held.size);
+  for (const e of carry?.unstated ?? []) {
+    log('');
+    log(`Writes to ${e} did not go out: ${unstated(e)}. Look up in the project's own description of its environments, or ask the user, whether it is production or restricted in another way. The name does not settle it.`);
+    log(`- It is not: run the same command again with --unrestricted ${e}. The new run records it, and later repeats write there without this step.`);
+    log(`- It is: set "restricted": true on ${e} in ${posix(path.join(dir, RUN_FILE))}, and get the user's direction for each write there.`);
+  }
   if (back.length) {
     log(''); log('Held back, and not sent. Clear each reason as WRITE.md says for a first write: trace it into effects.json, get its basis and fix a scope version. Then run it in this directory:');
     for (const j of back) {

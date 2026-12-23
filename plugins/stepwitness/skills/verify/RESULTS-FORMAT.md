@@ -187,7 +187,7 @@ file. The close still checks that all results used the same inventory.
 ```
 node scripts/results/cli.mjs status [--workspace DIR] [--feature NAME]
 node scripts/results/cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected]
-                 [--reads-only] [--effects FILE]
+                 [--reads-only] [--unrestricted ENV,ENV...] [--effects FILE]
 ```
 
 Without `--workspace`, both take the `.stepwitness` of the current directory or of
@@ -261,8 +261,14 @@ repeated run, or else the newest. The operations of that earlier scope come alon
 as the deletion that cleans up. Before it sends, the command prints each operation with its limits
 and the records it can create. A write with no such basis is `blocked` with its
 reason. The command then prints how to run it later in the same directory.
-`--reads-only` sends no write. The scripts of `repeat.json` run after the tables. The
-end of the output names each record not shown removed, each attempt with no known outcome
+`--reads-only` sends no write.
+
+On something shared, a write also waits until a run says whether the target is
+restricted. `--unrestricted ENV` states that it is neither production nor restricted,
+and the new `run.json` keeps that. The option cannot undo a recorded `true`.
+
+The scripts of `repeat.json` run after the tables. The end of the output names each
+record not shown removed, each attempt with no known outcome
 and the cleanup that the facts state. The start names the same for a later run that
 stopped before its delivery.
 
@@ -482,7 +488,7 @@ executor writes it at the first step and adds to it as facts change.
   "id": "{feature}/{yyyymmdd-hhmm}",
   "request": { "text": "the request as the user put it", "mode": "run" },
   "scope": { "layers": ["interface"], "inventory": "../../../scenarios/{feature}/inventory.json" },
-  "targets": [{ "environment": "test", "entry": "rpc", "shared": true, "simulated": [] }]
+  "targets": [{ "environment": "test", "entry": "rpc", "shared": true, "restricted": false, "simulated": [] }]
 }
 ```
 
@@ -496,7 +502,7 @@ executor writes it at the first step and adds to it as facts change.
 | `targets` | Each environment and entry the run used, and whether it is shared. A local process that reaches a shared store is a shared target. The runner's `--target` is the `environment` of one of them. |
 | `targets[].simulated` | Each dependency of the target that a stand-in replaces, such as `["login service"]`. An empty list states that all are real. State it for each target that is not shared. When two entries of one environment differ, state it on the entry: `simulated` of the adapter or the client goes before this field. |
 | `targets[].version` | The version that ran there, when it can be read. |
-| `targets[].restricted` | `true` for production, and for any target where each write needs the user's direction. A repeat then holds every write back. |
+| `targets[].restricted` | `true` for production, and for any target where each write needs the user's direction. A repeat then holds every write back. `false` when the project says that it is neither. Give it for each target where a write lands on something shared: without it a repeat holds those writes back. |
 | `exploration` | Only for a page run that explored: `{ "startedAt", "endedAt", "timeboxMinutes", "record", "endedEarly" }`. `record` is the path of the anomaly list, relative to the run directory. `endedEarly` is optional. It gives the reason when the exploration ended well before its timebox with controls left. |
 | `targets[].build` | Only when the target is a local build: `{ "changed", "loaded", "reached", "stores", "verifiesChange" }`. `changed`, `loaded` and `reached` are paths of evidence, relative to the run directory. They show that the workspace holds the change, that the running artifact holds it, and that a request of this run reached it. `stores` is `[{ "name", "shared" }]`: each store that the local process connects to. `verifiesChange: true` states that the run verifies the change. |
 | `prior` | Only when the run continues a delivered report: `{ "run", "intent", "decisions", "obligations", "notJudged", "fix" }`. `run` is the path of the delivered run directory, relative to this one. `intent` is `repeat`, `remaining` or `fix`. `decisions` lists the user's overrides, made in the prior run or since: each changed the scope, a verdict, the environment, the entry, an authorization or an exclusion. `obligations` is `[{ "id", "state" }]`: each record that the prior run left, and each of its attempts with no known outcome. `notJudged` is `[{ "id", "reason" }]`. `fix` is `{ "loaded", "reached" }`: paths of the evidence that the fix is loaded and that this run reached it. |

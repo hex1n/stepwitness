@@ -249,13 +249,16 @@ export function coveringScope(dir, call) {
   return { file: root, run: path.basename(path.dirname(path.dirname(root))), version: path.basename(root, '.json'), fixed, basis: v.scope.basis.of ?? v.scope.basis.kind, guards: v.scope.guards && path.resolve(scopeDir(dir), v.scope.guards.path) };
 }
 
+/** What keeps a repeat from writing to a shared target that no run calls restricted or not. An earlier approval does not say that it is no production. */
+export const unstated = (target) => `no run says whether ${target} is restricted, as production is, so a repeat does not write there by itself`;
+
 /** Why an operation as it now stands may not be sent on what an earlier run's version covered, or null. */
 export function repeatProblem(source, row, run, guards) {
   const now = snapshot(row, run), t = run.targets.find((x) => x.environment === row.target);
   if (t.restricted === true) return `${row.target} is restricted: every write there needs the user's direction for this run`;
   const diff = differences(source.fixed, now);
   if (diff.length) return `it is not what scope ${source.version} of ${source.run} covered (${diff.join(', ')})`;
-  return sourceProblem(source.file, guards);
+  return sourceProblem(source.file, guards) ?? (t.restricted === false ? null : unstated(row.target));
 }
 
 /**
@@ -623,10 +626,11 @@ export function effectsText(runDir) {
 /**
  * What the write boundary of a run establishes, for `results close`. runs: the results files of the run directory, each
  * { rel, results }. `earlier`: the run was delivered before calls to a shared target needed a trace, so a missing one is
- * stated and not held against it. `registers`: false for a run delivered before an accepted creation needed its record. Returns { items: [{ kind, detail, ids? }], unfinished: [text], summary }; all empty for a
- * run that wrote nothing and called nothing shared.
+ * stated and not held against it. `registers`: false for a run delivered before an accepted creation needed its record.
+ * `repeats`: say what a later repeat still lacks; false when a delivered run is only checked.
+ * Returns { items: [{ kind, detail, ids? }], unfinished: [text], summary }; all empty for a run that wrote nothing and called nothing shared.
  */
-export function writeFacts(runDir, runs, { earlier = false, registers = true } = {}) {
+export function writeFacts(runDir, runs, { earlier = false, registers = true, repeats = true } = {}) {
   const dir = path.resolve(runDir), items = [], unfinished = [];
   const add = (kind, detail, ids) => items.push({ kind, topic: 'writes', detail, ...(ids?.length && { ids }) });
   const calls = runs.flatMap((r) => (r.results.scenarios ?? []).filter((s) => !s.coverageOnly && s.triggered).flatMap((s) => (s.called ?? []).map((c) => ({ file: r.rel, scenario: s.id, kind: s.kind, target: c.target ?? r.results.run?.target ?? null, finishedAt: r.results.run?.finishedAt ?? null, entry: c.adapter, operation: c.operation }))));
@@ -714,6 +718,9 @@ export function writeFacts(runDir, runs, { earlier = false, registers = true } =
   const left = st.created.filter((c) => !c.kept && !(c.cleaned !== null && c.absent !== null));
   if (left.length) add('gap', 'created, and not shown removed: a record needs its cleanup and a read-back that finds nothing, or a kept record with the reason', left.map((c) => `${c.id} (${c.callId}${c.cleaned !== null ? ', cleaned, not read back' : ''})`));
   const sharedOp = (id) => { try { return snapshot(rowOf.get(id), run).shared; } catch { return true; } };
+  const silent = !repeats ? [] : [...new Set(sent.filter((a) => a.operation && sharedOp(a.operation)).map((a) => rowOf.get(a.operation)?.target))]
+    .filter((name) => (run?.targets ?? []).some((t) => t.environment === name && t.restricted === undefined));
+  if (silent.length) add('judgment', 'the run wrote to something shared, and run.json does not say whether the target is restricted, as production is: state "restricted" true or false from what the project says, or a repeat holds its writes back', silent);
   const keptBare = st.created.filter((c) => c.kept && !isText(c.kept.approval) && c.operation && sharedOp(c.operation));
   if (keptBare.length) add('gap', 'kept on something shared with no approval named', keptBare.map((c) => c.id));
   const kept = st.created.filter((c) => c.kept && !keptBare.includes(c));

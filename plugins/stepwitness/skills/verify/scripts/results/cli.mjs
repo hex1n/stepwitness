@@ -16,7 +16,8 @@ import { RECORD_TYPES, createScope, effectsText, openBoundary } from './boundary
 const USAGE = `usage:
   node cli.mjs status [--workspace DIR] [--feature NAME]
   node cli.mjs plan --feature NAME [--workspace DIR]
-  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected] [--reads-only] [--effects FILE]
+  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected] [--reads-only]
+                 [--unrestricted ENV,ENV...] [--effects FILE]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
                        [--evidence PATH] [--run-id ID]
@@ -68,8 +69,8 @@ function refreshed(run) {
 }
 
 async function repeat(argv) {
-  const { 'reads-only': readsOnly, ...opts } = parseNamed(argv, ['workspace', 'feature', 'text', 'from', 'affected', 'reads-only', 'effects'], ['--affected', '--reads-only']);
-  return (await rerun({ ...opts, readsOnly })).exitCode;
+  const { 'reads-only': readsOnly, unrestricted, ...opts } = parseNamed(argv, ['workspace', 'feature', 'text', 'from', 'affected', 'reads-only', 'unrestricted', 'effects'], ['--affected', '--reads-only']);
+  return (await rerun({ ...opts, readsOnly, unrestricted: list(unrestricted) })).exitCode;
 }
 
 function close(argv) {

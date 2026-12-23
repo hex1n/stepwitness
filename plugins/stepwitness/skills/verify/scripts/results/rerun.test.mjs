@@ -83,7 +83,7 @@ function shop({ shared = false, cases = [CREATE, REJECT], scripts = true, target
   p.behave = (x) => put(at('behave.json'), x);
   p.orders = () => (fs.existsSync(at('store.json')) ? Object.keys(json(at('store.json')).orders) : []);
   p.calls = () => { const f = at('calls.log'), l = fs.existsSync(f) ? read(f).trim().split('\n') : []; fs.rmSync(f, { force: true }); return l; };
-  p.targets = [{ environment: target, entry: 'http', shared, simulated: [] }];
+  p.targets = [{ environment: target, entry: 'http', shared, ...(shared && { restricted: false }), simulated: [] }];
   p.dir = (name) => path.join(ws, 'runs', 'feat', name);
   p.script = (name, dir) => { const r = spawnSync(process.execPath, [path.join(feat, 'order.mjs'), name, dir, `feat/${path.basename(dir)}`, target, path.join(dir, name)], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
   p.deliver = (dir) => closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
@@ -225,6 +225,51 @@ test('repeat on a shared target: what a delivered run was approved for goes out 
   const held = await p.again({ from: one });
   assert.deepEqual([statuses(held.run)['create-one'], held.calls.filter((c) => c.startsWith('create'))], ['blocked', []]);
   assert.match(held.text, /^- create-one: create via app on test: scope A1 of 20261201-0900: its plan no longer matches the receipt/m);
+});
+
+test('repeat on a shared target: an earlier approval is not enough while no run says whether the target is restricted; the word is given once and kept', async () => {
+  const look = { id: 'look', title: 'find', kind: 'read', target: { adapter: 'app', operation: 'find', input: {} }, covers: ['OP-find'], expect: { type: 'specified', from: 'document', basis: 'contract', value: { outcome: 'ok', data: { ids: [] } } } };
+  const p = shop({ shared: true, cases: [look, CREATE] });
+  delete p.targets[0].restricted;
+  const one = await first(p), before = read(one, 'run.json');
+  assert.match(summary(one).items.map((i) => i.detail).join('\n'), /run\.json does not say whether the target is restricted/);
+  const wrote = (r) => r.calls.filter((c) => /^(create|remove)/.test(c));
+  const held = await p.again();
+  assert.deepEqual([statuses(held.run), wrote(held), p.orders()], [{ look: 'passed', 'create-one': 'blocked' }, [], []], held.text);
+  assert.match(held.text, /^Writes to test did not go out: no run says whether test is restricted.*\n- It is not: run the same command again with --unrestricted test\..*\n- It is: set "restricted": true on test in .*run\.json/m);
+  // It is no first write: nothing asks for a trace, an approval or a scope.
+  assert.doesNotMatch(held.text, /Held back, and not sent/);
+  assert.equal('restricted' in json(held.run, 'run.json').targets[0], false);
+  await assert.rejects(p.again({ unrestricted: ['tset'] }), /--unrestricted tset: no delivered run of the feature names that target/);
+  const cli = spawnSync(process.execPath, [path.join(import.meta.dirname, 'cli.mjs'), 'rerun', '--workspace', p.root, '--feature', 'feat', '--text', 'again', '--unrestricted', 'test'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  const next = p.dir(fs.readdirSync(p.dir('.')).sort().at(-1));
+  assert.deepEqual([wrote({ calls: p.calls() }), statuses(next)['create-one'], json(next, 'run.json').targets[0].restricted, p.orders()], [['create create-one', 'remove CLEAN'], 'passed', false, []]);
+  p.deliver(next);
+  assert.equal(read(one, 'run.json'), before);
+  // Later repeats need no word, also one of the first run.
+  assert.deepEqual([wrote(await p.again()).length, wrote(await p.again({ from: one })).length], [2, 2]);
+  // Recorded as restricted, also in a run that is not delivered yet, it stays so whatever the command says.
+  const stop = await p.again();
+  put(path.join(stop.run, 'run.json'), { ...json(stop.run, 'run.json'), targets: [{ ...json(stop.run, 'run.json').targets[0], restricted: true }] });
+  p.calls();
+  await assert.rejects(p.again({ unrestricted: ['test'] }), /--unrestricted test: run .* records it as restricted/);
+  const never = await p.again();
+  assert.deepEqual(wrote(never), []);
+  assert.match(never.text, /^- create-one: .*test is restricted: a write there needs the user's direction for this run$/m);
+});
+
+test('repeat: a target of its own needs no word on restriction, and one whose write lands on something shared does', async () => {
+  const p = shop();
+  await first(p);
+  assert.equal('restricted' in json((await p.again()).run, 'run.json').targets[0], false);
+  assert.deepEqual(p.orders(), []);
+  const q = shop();
+  q.shared = true; q.targets = [{ ...q.targets[0], shared: false }];
+  await first(q, undefined, { effects: facts('local', true) });
+  const r = await q.again();
+  assert.deepEqual(r.calls.filter((c) => c.startsWith('create')), []);
+  assert.match(r.text, /^Writes to local did not go out: no run says whether local is restricted/m);
 });
 
 test('repeat on a shared target: a write that no earlier scope covers is held back with its reason and the way on, and the rest goes on', async () => {

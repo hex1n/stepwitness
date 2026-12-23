@@ -51,7 +51,7 @@ counts against `maxAttempts`.
 |---|---|
 | `local` | Neither the target nor any landing is shared. |
 | `rule` | The project declares this rule and all four properties hold. Cite its file and exact sentence. Proceed without asking. |
-| `repeat` | Made by `results rerun` alone. A delivered run of the feature fixed a scope for the operation on something shared, and the operation is still what that scope covered. Proceed without asking. RERUN.md, "Writes", gives the conditions. |
+| `repeat` | Made by `results rerun` alone. A delivered run of the feature fixed a scope for the operation on something shared, the operation is still what that scope covered, and `run.json` states `"restricted": false` for the target. Proceed without asking. RERUN.md, "Writes", gives the conditions. |
 | `approval` | On a shared target, ask once for all other writes, including any uncertain property. Without a project declaration include every in-scope read and write in that request. Pure reads need no write grant. |
 
 Ask in the user's language. Continue work independent of the answer. Save the

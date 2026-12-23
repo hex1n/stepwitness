@@ -56,7 +56,7 @@ against the code that runs now. Give each row that changed with `--effects FILE`
 | The operation | The repeat |
 |---|---|
 | Nothing it touches is shared | Sends it on the `local` basis. |
-| It touches something shared, and a delivered run of the feature fixed a scope for it | Sends it without asking again. The new scope names the earlier one. The target, the entry, the landings, the record rule and the limits must be the same, and what stood behind that scope must be unchanged: the reply, the plan, the project's rule and the guards. |
+| It touches something shared, a delivered run of the feature fixed a scope for it, and the target is stated not to be restricted | Sends it without asking again. The new scope names the earlier one. The target, the entry, the landings, the record rule and the limits must be the same, and what stood behind that scope must be unchanged: the reply, the plan, the project's rule and the guards. |
 | Any other, such as a new operation, a raised limit or a changed trace | Holds it back as a first write. The case is `blocked` with its reason, and the rest goes on. Clear the reason as WRITE.md says. Then run the printed command in the same run directory. |
 
 - Each repeat creates records again, up to `limits.creates` of each operation. They
@@ -64,8 +64,13 @@ against the code that runs now. Give each row that changed with `--effects FILE`
 - An attempt of an earlier run with no known outcome holds its operation back. Read
   the actual state first.
 - Production and restricted targets need the user's direction for this repeat, as
-  SKILL.md says. Without it add `--reads-only`. Set `restricted` on such a target in
-  `run.json`, and no repeat writes there by itself.
+  SKILL.md says. Without it add `--reads-only`. `"restricted": true` on such a target
+  in `run.json` keeps every repeat from writing there by itself.
+- When no run says whether a shared target is restricted, its writes are held back
+  and the rest goes on. Read what the project says about that environment, or ask the
+  user. A name such as `test` does not settle it. If it is not restricted, run the
+  command again with `--unrestricted ENV`. The new run records the answer, and later
+  repeats write there directly.
 
 A cleanup often lives in a script of the project. List it in
 `scenarios/{feature}/repeat.json`, and the command runs it last, also when a case

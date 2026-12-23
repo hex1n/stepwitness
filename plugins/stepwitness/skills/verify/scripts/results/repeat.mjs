@@ -1,7 +1,7 @@
 // What a repeat of a delivered run may write, and the project's scripts that belong to it.
 import fs from 'node:fs';
 import path from 'node:path';
-import { EFFECTS_FILE, changesState, coveringScope, ledgerState, readLedger, readScopes, repeatProblem, snapshot, unsettled } from './boundary.mjs';
+import { EFFECTS_FILE, changesState, coveringScope, ledgerState, readLedger, readScopes, repeatProblem, snapshot, unsettled, unstated } from './boundary.mjs';
 import { runSync } from './child.mjs';
 
 export const callKey = (o) => JSON.stringify([o.target, o.entry, o.operation]);
@@ -11,14 +11,27 @@ const isText = (x) => typeof x === 'string' && x.trim() !== '';
 const rowsOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, EFFECTS_FILE), 'utf8')).operations ?? []; } catch { return []; } };
 const rowIn = (dir, key) => rowsOf(dir).find((o) => o?.trace && callKey(o) === key);
 
-/** A target as the run to repeat names it, or the newest run that does. What a later run found shared or restricted stays so. */
-export function targetsOf(delivered, prior) {
+/**
+ * A target as the run to repeat names it, or the newest run that does. What a later run found shared stays so. Whether it is
+ * restricted comes from the runs that say so, delivered or not (`runs`, oldest first), where one that says yes settles it, or
+ * from `unrestricted`: the environments that the caller states are not. That cannot take back what a run recorded.
+ */
+export function targetsOf(delivered, prior, runs = delivered, unrestricted = []) {
+  const said = (environment) => {
+    const all = runs.flatMap((r) => r.run.targets.filter((t) => t.environment === environment && typeof t.restricted === 'boolean').map((t) => ({ run: r.name, restricted: t.restricted })));
+    return all.find((x) => x.restricted) ?? all[0];
+  };
+  for (const e of unrestricted) {
+    if (!delivered.some((r) => r.run.targets.some((t) => t.environment === e))) throw new Error(`--unrestricted ${e}: no delivered run of the feature names that target`);
+    if (said(e)?.restricted) throw new Error(`--unrestricted ${e}: run ${said(e).run} records it as restricted. A write there needs the user's direction and a run of its own, not a repeat`);
+  }
   return (environment) => {
     const named = [...delivered].reverse().flatMap((r) => r.run.targets.filter((t) => t.environment === environment).map((t) => ({ r, t })));
     const own = named.find((x) => x.r === prior) ?? named[0];
     if (!own) return null;
+    const restricted = said(environment)?.restricted ?? (unrestricted.includes(environment) ? false : undefined);
     const newer = named.filter((x) => delivered.indexOf(x.r) >= delivered.indexOf(own.r));
-    return { ...own.t, shared: newer.some((x) => x.t.shared === true || (x.t.build?.stores ?? []).some((s) => s.shared)), ...(named.some((x) => x.t.restricted === true) && { restricted: true }) };
+    return { ...own.t, shared: newer.some((x) => x.t.shared === true || (x.t.build?.stores ?? []).some((s) => s.shared)), ...(restricted !== undefined && { restricted }) };
   };
 }
 
@@ -28,10 +41,11 @@ export function targetsOf(delivered, prior) {
  * --effects, by call; companions: a script of the repeat writes, whatever the cases do. An operation goes out again when nothing it touches is shared, or when a delivered run fixed a scope for
  * it that still stands and that it still matches. The operations beside it in that scope, such as the deletion that cleans up,
  * come along. Returns { rows (for effects.json), groups (the scope versions to fix), guards, held: Map of call to reason,
- * dropped: [reason] for an operation that no case calls, environments }.
+ * dropped: [reason] for an operation that no case calls, environments, unstated: the shared targets that only lack the word on
+ * whether they are restricted }.
  */
 export function carryWrites({ delivered, prior, unsettledIn, calls, stated, targetOf, companions = false }) {
-  const held = new Map(), dropped = [], rows = new Map(), groups = new Map(), wanted = new Map(calls.map((c) => [callKey(c), true])), seen = new Set();
+  const held = new Map(), dropped = [], silent = new Set(), rows = new Map(), groups = new Map(), wanted = new Map(calls.map((c) => [callKey(c), true])), seen = new Set();
   const beside = (r) => { for (const v of readScopes(r.dir, readLedger(r.dir).records)) for (const o of v.scope?.operations ?? []) if (!wanted.has(callKey(o))) wanted.set(callKey(o), false); };
   for (const [k, row] of stated) if (changesState(row) && !wanted.has(k)) wanted.set(k, false);
   if (calls.length || stated.size || companions) beside(prior);
@@ -61,6 +75,7 @@ export function carryWrites({ delivered, prior, unsettledIn, calls, stated, targ
     if (!snapshot(row, run).shared) { guards ??= guard; add('local', null, key); return null; }
     if (!source) return 'no delivered run fixed a scope for it, so this is a first write';
     const why = repeatProblem(source, row, run, guard ?? undefined);
+    if (why === unstated(target)) silent.add(target);
     if (why) return why;
     guards ??= guard;
     add(source.file, source, key);
@@ -78,7 +93,7 @@ export function carryWrites({ delivered, prior, unsettledIn, calls, stated, targ
     if (wanted.get(key)) held.set(key, why); else { const [target, entry, operation] = JSON.parse(key); dropped.push(`${operation} via ${entry} on ${target}: ${why}`); }
   }
   const sent = [...groups.values()].flatMap((g) => g.keys);
-  return { rows, held, dropped, groups: [...groups.values()], guards, environments: [...new Set(sent.map((k) => JSON.parse(k)[0]))] };
+  return { rows, held, dropped, groups: [...groups.values()], guards, unstated: [...silent], environments: [...new Set(sent.map((k) => JSON.parse(k)[0]))] };
 }
 
 // ---------- the project's scripts ----------
