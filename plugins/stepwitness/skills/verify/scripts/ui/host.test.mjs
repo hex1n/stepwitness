@@ -144,6 +144,20 @@ test('an answer keeps no secret when it is cut, and one without named fields kee
   assert.deepEqual([kept[1].length, kept[5], kept[6]], [xml.length, true, []]);
 });
 
+test('JSON text inside a value is read for its field names, in the answer, the parameters and the message; text with nothing to hide stays as it was', async () => {
+  const inner = '{ "phone": "555-0100", "list": [{"accessToken":"token-in-text"}], "n": 1 }', plain = '{ "page": 1,  "size": 20 }';
+  const d = fake({ answer: () => ({ status: 200, body: JSON.stringify({ ok: false, msg: inner, data: JSON.stringify(JSON.stringify({ phone: '555-0100' })), note: 'seen token-in-text', plain }) }) });
+  const s = await start(d, { client: { redact: ['phone'], outcome: { success: 'ok', message: 'msg' } } });
+  const form = { method: 'POST', url: `${APP}/orders/query?q=${encodeURIComponent(inner)}`, headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ biz: inner, plain }).toString() };
+  const r = await s.run([{ do: 'click', control: 'C1', value: inner, request: form }]);
+  await s.close();
+  for (const v of ['555-0100', 'token-in-text']) assert.ok(!(recordsOf(s.out) + JSON.stringify(r)).includes(v), v);
+  const [kept] = lines(path.join(s.out, 'requests.jsonl')), hidden = { phone: '***', list: [{ accessToken: '***' }], n: 1 };
+  for (const text of [kept.params.q, kept.params.biz, kept.response.msg, kept.message]) assert.deepEqual(JSON.parse(text), hidden);
+  assert.deepEqual([JSON.parse(JSON.parse(kept.response.data)), kept.response.note], [{ phone: '***' }, 'seen ***']);
+  assert.deepEqual([kept.params.plain, kept.response.plain], [plain, plain]);
+});
+
 test('the names of secrets cover a session key and a new password, and a flag about one stays readable', () => {
   const s = createScrubber();
   assert.deepEqual(s.value({ session_key: 'k1', sessionId: 'i1', newPassword: 'p1', user_pwd: 'p2', needPassword: true, session: { page: 1 }, passwordless: 'yes' }),

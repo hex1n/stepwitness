@@ -93,17 +93,27 @@ export function outcomeOf(result, rule = {}) {
 
 // ---------- what is kept out of every record ----------
 
-/** Removes secrets by the name of their field, and every known secret value wherever it stands. */
+/** What a text that is itself JSON holds, else undefined: services pass a whole object as the text of one field, and its fields have names too. */
+const packed = (s) => (/^\s*["[{]/.test(s) ? parse(s) : undefined);
+
+/** Removes secrets by the name of their field, also inside a value that is itself JSON text, and every known secret value wherever it stands. */
 export function createScrubber(patterns = []) {
   const names = patterns.map((p) => new RegExp(p, 'i')), values = new Set(), whole = new Set();
   const learn = (v) => { if (typeof v === 'string' && v.length >= 8) { values.add(v); const e = encodeURIComponent(v); if (e !== v) values.add(e); } };
   const text = (s) => { let out = String(s); for (const v of [...values].sort((a, b) => b.length - a.length)) out = out.split(v).join(HIDDEN); return out; };
   const learnFrom = (v) => {
-    if (Array.isArray(v)) v.forEach(learnFrom);
+    if (typeof v === 'string') v = packed(v);
+    if (typeof v === 'string') learnFrom(v);
+    else if (Array.isArray(v)) v.forEach(learnFrom);
     else if (isObject(v)) for (const [k, x] of Object.entries(v)) { if (SECRET_NAME.test(k)) learn(x); learnFrom(x); }
   };
   const clean = (v) => {
-    if (typeof v === 'string') return whole.has(v) ? HIDDEN : text(v);
+    if (typeof v === 'string') {
+      if (whole.has(v)) return HIDDEN;
+      // Written anew only when something in it was hidden: otherwise the record keeps the text as it was sent.
+      const inner = packed(v), kept = inner === undefined ? undefined : clean(inner);
+      return isDeepStrictEqual(kept, inner) ? text(v) : JSON.stringify(kept);
+    }
     if (Array.isArray(v)) return v.map(clean);
     if (!isObject(v)) return v;
     return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_NAME.test(k) || names.some((n) => n.test(k)) ? (x === null || x === '' || typeof x === 'boolean' ? x : HIDDEN) : clean(x)]));
@@ -248,14 +258,17 @@ async function startSession({ client, driver, out, runDir, allowWrites = false, 
 
   function keep(entry, extra = {}) {
     const line = ++count.requests, { params, response, turn: sentIn, label: its, late, matched, ...rest } = entry;
-    const raw = { seq: line, ...rest, params: scrub.value(params), ...(response !== undefined && { response: scrub.value(response) }) };
+    // The answer goes first, so that a secret it names is known when its message is written.
+    const answer = response !== undefined && { response: scrub.value(response) };
+    for (const k of ['message', 'reason']) if (rest[k]) rest[k] = scrub.value(rest[k]);
+    const raw = { seq: line, ...rest, params: scrub.value(params), ...answer };
     add('requests.jsonl', { ...raw, url: scrub.text(raw.url) });
     for (const op of entry.operations) {
       add('capture.jsonl', { op, params: raw.params, ts: entry.at, ref: { file: 'requests.jsonl', line }, ...(its && { label: its }),
-        ...(entry.blocked ? { blocked: true } : { outcome: entry.outcome, ...(entry.code !== undefined && { code: entry.code }), ...(entry.message && { message: scrub.text(entry.message) }), ...(entry.reason && { reason: scrub.text(entry.reason) }) }), ...extra });
+        ...(entry.blocked ? { blocked: true } : { outcome: entry.outcome, ...(entry.code !== undefined && { code: entry.code }), ...(rest.message && { message: rest.message }), ...(rest.reason && { reason: rest.reason }) }), ...extra });
       count.capture++;
     }
-    seen.push({ turn: sentIn, late, matched, line: count.capture, operations: entry.operations, params: raw.params, status: entry.status, outcome: entry.outcome, code: entry.code, blocked: entry.blocked, reason: entry.reason, injected: entry.injected });
+    seen.push({ turn: sentIn, late, matched, line: count.capture, operations: entry.operations, params: raw.params, status: entry.status, outcome: entry.outcome, code: entry.code, blocked: entry.blocked, reason: rest.reason, injected: entry.injected });
   }
 
   /** The gate: every request of the client comes here before it leaves. A failure of the gate itself stops the request. */

@@ -81,7 +81,7 @@ the text of the snapshot, and checks it with `s.check` (INTERFACE-CHECK.md,
 | `outcome` | The field that says success, and those of the code and the message. `equals` gives the value that means success when it is not `true`. Give a list when services name a field differently; the first one present counts. A business response without a named field is `unavailable`, including an empty body, an array or a login page. Read-only document loads and WebSocket handshakes use transport status. Without `outcome`, HTTP status decides for reads. A write without a business rule stays unknown. |
 | `writeStatus` | Only for an operation whose contract defines HTTP 204 as success, e.g. `{"POST /orders/save": 204}`. |
 | `reads` | The operations proven read-only. `*` stands for any text. |
-| `redact` | Patterns of field names that hold personal data. Tokens, passwords and cookies are removed without it. |
+| `redact` | Patterns of field names that hold personal data. Tokens, passwords and cookies are removed without it. A name counts at any depth, also inside a value that is itself JSON text. A name in other text, such as XML in a JSON field, does not count: name the field that holds the text. |
 | `uncovered` | For a shared target, the basis for each kind of request that the driver cannot stop, by its ID. |
 | `options` | For `web`: `url`, `cookies` (a file that holds one Cookie header, and the address that it is for), `context` (viewport, locale, user agent), `initScript`, `proxy` (`auto`, `system`, `direct` or an address), `channel`, `executablePath`, `playwright`. |
 
