@@ -2010,6 +2010,18 @@ test('close: what a run reads is another expectation when the question, the sour
   assert.deepEqual([x.said.slice(0, 2), /on journal of test .*, now .* on journal of the copy /.test(x.lines.join())], [[1, 0], true]);
 });
 
+test('close: a reference or a source asked with a value read in the run is the same one while that value comes from the same place', async () => {
+  // A catalogue: the newest title differs each day, and two editions of the service are compared on it.
+  const shop = (id) => ({ app: () => ({ id, name: 'n' }), other: () => ({ id, name: 'n' }), feed: () => ({ items: [{ id }, { id: id + 1 }] }), store: (op, input) => ({ name: 'n', of: input.id }) });
+  const newest = (at) => async (s) => { const f = await s.call('feed', 'latest', {}), id = s.read(f, at); await s.compare('same', { adapter: 'app', operation: 'get', input: {} }, { adapter: 'other', operation: 'get', input: { id } }); };
+  const chained = (at) => async (s) => { const f = await s.call('feed', 'latest', {}), row = await s.call('store', 'byId', { id: s.read(f, at) }); s.check('name', await s.call('app', 'get', {}), derived({ of: s.read(row, 'of') }, { compare: { paths: ['of'], commonKeysOnly: true } })); };
+  for (const body of [newest, chained]) {
+    assert.equal((await secondRun([shop(3), body('items[0].id')], [shop(8), body('items[0].id')])).said[0], 0, String(body));
+    const x = await secondRun([shop(3), body('items[0].id')], [shop(8), body('items[1].id')]);
+    assert.deepEqual([x.said[0], x.lines.length], [1, 1], String(body));
+  }
+});
+
 test('close: a value cannot be called read when the record of the run does not hold it, and a read does not hide a result that was moved to', async () => {
   // The desk of a library: the due day is worked out, and the shelf keeps it.
   const desk = (due, shelf = due) => ({ app: () => ({ due }), shelf: () => ({ due: shelf }) });
