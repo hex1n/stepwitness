@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isEntry } from '../results/entry.mjs';
 import { openBoundary } from '../results/boundary.mjs';
 import { ORIGINS, PATH_MAX, caseFiles, checkRemarks, checkRules, fileTakenBy, loadAdapters, loadInventory, openRun, resultProblem } from './core.mjs';
 import { printRecheck, printSurface } from './recheck.mjs';
@@ -216,4 +217,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
+if (isEntry(import.meta.url)) main();

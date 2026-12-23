@@ -8,6 +8,7 @@ scenario script, converts its results to it.
 | File | Role |
 |---|---|
 | `scripts/results/results.mjs` | Library; its exports are the API. |
+| `scripts/results/entry.mjs` | Lets each `cli.mjs` run when its path goes through a link, such as a linked skill directory. |
 | `scripts/results/cli.mjs` | The entry points: `status`, `rerun`, `merge`, `reached`, `close` and those of the write boundary. |
 
 ## Inventory

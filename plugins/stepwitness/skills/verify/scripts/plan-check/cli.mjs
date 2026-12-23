@@ -2,8 +2,7 @@
 // Thin entry points over core.mjs: `lint` reports format findings, `resolve` writes each executable ID's facts, `coverage` reconciles Covers with an inventory,
 // `pin` writes the receipt of a plan version.
 import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isEntry } from '../results/entry.mjs';
 import { loadInventory } from '../results/results.mjs';
 import { coverageLines, coverageMarkdown, lintPlan, parsePlan, planCoverage, resolvePlan } from './core.mjs';
 import { pinPlan } from './pin.mjs';
@@ -109,4 +108,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
+if (isEntry(import.meta.url)) main();

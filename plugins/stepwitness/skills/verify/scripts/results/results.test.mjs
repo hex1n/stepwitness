@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { holds, seeded } from '../testing/random.mjs';
 import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, readActions, summaryLines, writeReached, FORMAT } from './results.mjs';
 import { openRun } from '../interface-check/core.mjs';
@@ -1767,4 +1767,22 @@ test('interface-check: a case table names where a stated value came from, from a
   assert.equal(c({ type: 'derived', basis: 'OrderService line 40', from: 'target-code', value }).case.expect.from, 'target-code');
   assert.equal(c({ type: 'specified', basis: 'contract 1.2', value }).case.expect.from, undefined);
   assert.deepEqual(c({ type: 'specified', basis: 'contract 1.2', from: 'code', value }).errors, ['case X-1: specified expectation from must be one of document, user, reference-system, store-query, invariant, calculation, target-code']);
+});
+
+test('command lines: each one runs through a linked skill directory, and an import runs none', () => {
+  const link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'link-')), 'scripts'), scripts = path.resolve(here, '..');
+  fs.symlinkSync(scripts, link, 'junction');
+  const tools = fs.readdirSync(scripts).filter((d) => fs.existsSync(path.join(scripts, d, 'cli.mjs')));
+  assert.deepEqual(tools.sort(), ['capture-check', 'interface-check', 'plan-check', 'results', 'ui']);
+  for (const tool of tools) {
+    const direct = spawnSync(process.execPath, [path.join(scripts, tool, 'cli.mjs')], { encoding: 'utf8' });
+    for (const flags of [[], ['--preserve-symlinks-main']]) {
+      const r = spawnSync(process.execPath, [...flags, path.join(link, tool, 'cli.mjs')], { encoding: 'utf8' });
+      assert.deepEqual([r.status, r.stderr], [2, direct.stderr], tool);
+    }
+    assert.match(direct.stderr, /usage/);
+    const url = JSON.stringify(pathToFileURL(path.join(link, tool, 'cli.mjs')).href);
+    const imported = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${url})`], { encoding: 'utf8' });
+    assert.deepEqual([imported.status, imported.stdout, imported.stderr], [0, '', ''], tool);
+  }
 });

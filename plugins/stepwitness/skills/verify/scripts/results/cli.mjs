@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
+import { isEntry } from './entry.mjs';
 import { mergeFiles, writeReached } from './results.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { printStatus } from './status.mjs';
@@ -174,4 +175,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
+if (isEntry(import.meta.url)) main();
