@@ -31,7 +31,9 @@ export function assess(record, result, run) {
   const caseKey = JSON.stringify([record.id, record.layer, environment, entries, kind, simulated]);
   const pathKey = JSON.stringify([caseKey, contract]);
   // Without the entry, which a record that did not reach the system cannot name.
-  const placeKey = JSON.stringify([record.id, record.layer, result.results.run?.target ?? null, contract]);
+  const target = result.results.run?.target ?? null, placeKey = JSON.stringify([record.id, record.layer, target, contract]);
+  // Without the text of the case either: the same case on the same target, also after an edit.
+  const siteKey = JSON.stringify([record.id, record.layer, target]);
   const checks = record.checks ?? [];
   const limits = new Set();
   const mixed = capture && entries.length > 1;
@@ -60,11 +62,33 @@ export function assess(record, result, run) {
     const ev = result.expectations.get(`${record.id}\u0000${c.name}`)?.expectation;
     return { check: c.name, status: c.status, basis: ev?.basis ?? c.basis ?? null, from: ev?.from ?? c.from ?? null, expectation: ev ?? null, diff: c.diffs?.[0] ?? null };
   });
-  return { ...record, environment, mixed, class: kind, simulated, caseKey, pathKey, placeKey, limits: [...limits], limitedChecks, asserted, versions, version: versions[environment] ?? null };
+  return { ...record, environment, mixed, class: kind, simulated, caseKey, pathKey, placeKey, siteKey, contract, table: result.table, limits: [...limits], limitedChecks, asserted, versions, version: versions[environment] ?? null };
 }
 
 export function assessed(result, run) {
   return result.records.map((s) => assess(s, result, run));
+}
+
+/** An earlier record as its own run found it: an edit of the case afterwards does not change what was found then. */
+export const asFound = (s) => ({ ...s, limits: s.limits.filter((l) => l !== 'case changed') });
+
+/** Whether the text of a case, in its table, changed between two records of it. */
+export const caseEdited = (was, now) => was.contract !== now.contract;
+
+/**
+ * For each earlier record, the record of a run that judged its case again: a Map without those that were not. It took the
+ * same path; or it reached the system where the earlier attempt did not; or the case was edited in between and still runs
+ * on the same dependencies. A stand-in where the real system answered, or another entry for the same text, is an
+ * observation of its own.
+ */
+export function judgedAgain(earlier, now) {
+  const by = new Map(earlier.flatMap((was) => { const s = now.find((x) => x.pathKey === was.pathKey); return s ? [[was, s]] : []; })), taken = new Set(by.values());
+  for (const was of earlier) {
+    const s = !by.has(was) && now.find((x) => x.triggered && !taken.has(x) && x.siteKey === was.siteKey
+      && (!was.triggered || (caseEdited(was, x) && x.class === was.class && x.environment === was.environment)));
+    if (s) { by.set(was, s); taken.add(s); }
+  }
+  return by;
 }
 
 export function comparableStatus(s) {
@@ -221,8 +245,9 @@ export function scenarioCounts(states) {
 }
 
 // Use rechecked records, never a saved count or the earlier report's prose.
-export function scenarioComparison(items, pin, earlier, current, changed, declared) {
-  const before = scenarioStates(items, earlier, pin, declared);
+// `edited`: the cases whose expectation is another one now, also in scenario code, which no case table shows.
+export function scenarioComparison(items, pin, earlier, current, changed, declared, edited = new Set()) {
+  const before = scenarioStates(items, earlier.map(asFound), pin, declared);
   // A case that did not reach the system took no path: its verdict says so, and it makes no other path.
   const otherPath = (a, b) => {
     const was = a.filter((s) => s.triggered), now = b.filter((s) => s.triggered);
@@ -238,9 +263,10 @@ export function scenarioComparison(items, pin, earlier, current, changed, declar
     else if ([...a, ...b].some((s) => s.limits.includes('unverified evidence'))) reason = '证据复核失败';
     else if (!earlier.some((s) => matchesItem(pin, s.pinnedInventory, id))
       || [...a, ...b].some((s) => !matchesItem(pin, s.pinnedInventory, id, s.covers))) reason = '清单已变更或未固定';
-    else if (a.some((s) => s.limits.includes('case changed'))) reason = '用例已变更';
     if (reason) return { id, reason };
-    if (otherPath(a, b)) reason = '用例、入口或依赖不同';
+    const other = [...new Set(a.filter((s) => s.limits.includes('case changed') || edited.has(s.id) || b.some((x) => x.siteKey === s.siteKey && caseEdited(s, x))).map((s) => s.id))];
+    if (other.length) reason = `用例或预期已变更：${other.join('、')}，新判定可能来自检查本身`;
+    else if (otherPath(a, b)) reason = '用例、入口或依赖不同';
     return { id, state, missing, ...(reason && { reason }) };
   });
 }

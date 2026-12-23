@@ -994,6 +994,15 @@ test('only the case whose expected result changed needs new evidence', async () 
   assert.doesNotMatch(status(p).text, /case changed|also failed/);
 });
 
+test('status: an edited case that now calls another operation leaves no trace of its earlier text, and until it runs its earlier status shows', async () => {
+  const a = one('A', 'a', 'A'), p = project({ answers: { a: 1, b: 1 }, inventory: { items: [op('A', 'a'), op('B', 'b')] }, cases: [a, one('B', 'b', 'B')] });
+  await run(p, '20261201-0900');
+  put(p.cases, { cases: [{ ...a, target: { ...a.target, operation: 'b' } }, one('B', 'b', 'B')] });
+  assert.match(status(p).text, /^- A on test: limited check \(case changed; passed in 20261201-0900, before the edit\); business correctness remains open$/m);
+  await run(p, '20261202-0900');
+  assert.doesNotMatch(status(p).text, /case changed/);
+});
+
 test('scenario revisions: an inferred operation change leaves the other step insufficient, a basis alone depends on every clause', async () => {
   const inventory = plan([scene('S1', 'flow', ['R1']), { ...scene('S2', 'rule'), basis: 'R' }], ['R1', 'R2']);
   const p = project({ inventory, answers: { a: 1, b: 1, z: 1 }, cases: [

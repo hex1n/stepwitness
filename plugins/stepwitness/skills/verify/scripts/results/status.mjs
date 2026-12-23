@@ -115,8 +115,10 @@ function newestRecords(runs) {
     }
   }
   const all = [...newest.values()];
-  const current = new Set(all.filter((s) => s.triggered && !s.limits.includes('case changed')).map((s) => s.caseKey));
-  const records = all.filter((s) => !s.limits.includes('case changed') || !current.has(s.caseKey));
+  // An edited case is its table's case of that ID, also when the edit gave it another operation. On other dependencies it is an observation of its own.
+  const caseOf = (s) => JSON.stringify([s.id, s.layer, s.table, s.environment, s.class, s.simulated]);
+  const current = new Set(all.filter((s) => s.triggered && !s.limits.includes('case changed')).map(caseOf));
+  const records = all.filter((s) => !s.limits.includes('case changed') || !current.has(caseOf(s)));
   const sceneRecords = reached.concat(pending).sort((a, b) => a.run.localeCompare(b.run));
   return { records, refused, sceneRecords };
 }
@@ -176,7 +178,7 @@ function featureLines(f, now, workspace) {
   const hidden = f.records.filter((s) => s.status === 'failed' && !s.limits.includes('case changed') && !shown.has(s));
   if (hidden.length) open.push(`also failed: ${some(hidden.map((s) => `${s.id} on ${s.environment}`))}`);
   for (const s of f.records) {
-    if ((s.status === 'passed' && s.limits.length) || s.limits.includes('case changed') || s.mixed) open.push(`${s.id} on ${s.environment}: limited check (${s.limits.join(', ')}); business correctness remains open`);
+    if ((s.status === 'passed' && s.limits.length) || s.limits.includes('case changed') || s.mixed) open.push(`${s.id} on ${s.environment}: limited check (${s.limits.join(', ')}${s.limits.includes('case changed') ? `; ${s.status} in ${s.run}, before the edit` : ''}); business correctness remains open`);
     if (s.status === 'passed' && s.class === 'stand-in' && f.records.some((x) => x.id === s.id && x.class === 'real' && x.status === 'failed')) open.push(`${s.id}: a stand-in pass does not settle the real failure`);
   }
   if (f.neverRun.length) open.push(`saved cases that no run has judged: ${some(f.neverRun)}`);

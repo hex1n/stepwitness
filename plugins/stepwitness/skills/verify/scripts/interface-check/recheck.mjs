@@ -4,6 +4,7 @@ import path from 'node:path';
 import { aggregate, compareResults, judgeReference, judgeValue, observationOfCall, reachedSystem, resultOf, vacuityFlags } from './core.mjs';
 import { FORMAT, countStatuses, coverage, loadInventory } from '../results/results.mjs';
 import { checkReceipt } from '../results/receipt.mjs';
+import { pathText, readHolds } from './reads.mjs';
 
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 
@@ -47,6 +48,7 @@ const VACUOUS = new Set(['empty-surface', 'rule-matches-nothing', 'unjudged-expe
  * Receipt codes come from checkReceipt. Verdict codes: evidence-unreadable, evidence-id-mismatch, check-not-rejudged,
  * check-status-mismatch (the evidence supports another status), record-check-mismatch (the record and its evidence
  * disagree on a check), record-status-mismatch, no-observation (a verdict with no call behind it),
+ * read-mismatch (a value kept as read in the run differs from the record of the call that returned it),
  * triggered-mismatch, called-mismatch (the operations a record says it called differ from the answered calls in its evidence), counts-mismatch, coverage-mismatch, inventory-unpinned (a receipted run counted coverage
  * against an inventory it did not pin).
  */
@@ -76,8 +78,13 @@ export function recheckResults(resultsFile, { runId } = {}) {
     const answered = [...new Set(calls.filter(reachedSystem).map((c) => `${c.adapter} ${c.operation}`))].sort();
     if (s.called && !same([...s.called.map((c) => `${c.adapter} ${c.operation}`)].sort(), answered)) bad('called-mismatch', `the record lists ${s.called.length} called operation(s); the evidence shows ${answered.length ? answered.join(', ') : 'none'}`);
 
+    // A value that stands as read is what the record of its call holds, in an expectation and in an input.
+    const unread = (value, reads, before) => (reads ?? []).filter((r) => !readHolds(value, r, calls, before)).map((r) => pathText(Array.isArray(r?.at) ? r.at : []) || 'the whole value');
+    calls.forEach((c, i) => { for (const at of unread(c.input, c.reads, i)) bad('read-mismatch', `call ${i} (${c.adapter} ${c.operation}): its input at ${at} is not what the call that it names returned`); });
+
     for (const c of checks) {
       summary.checks++;
+      for (const at of unread(c.expected, c.reads)) bad('read-mismatch', `the expected value at ${at} is not what the call that it names returned`, { check: c.name });
       if (c.kind !== 'reference' && !c.calls?.length && c.actual) summary.derived++;
       const again = rejudge(c, calls);
       if (again === null) { bad('check-not-rejudged', 'the evidence lacks the observation, expectation or rules a second judgment needs', { check: c.name }); continue; }

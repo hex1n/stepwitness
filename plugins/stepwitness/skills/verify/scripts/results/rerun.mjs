@@ -1,13 +1,14 @@
 // Run a delivered run's saved checks again: a new run directory, the same case tables, a comparison ID by ID, and the close preview.
 import fs from 'node:fs';
 import { comparisonTable } from './scenario-view.mjs';
-import { assessed, comparableStatus } from './assessment.mjs';
+import { asFound, assessed, caseEdited, comparableStatus } from './assessment.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases, runTable } from '../interface-check/cli.mjs';
 import { loadAdapters } from '../interface-check/core.mjs';
 import { EFFECTS_FILE, EFFECTS_FORMAT, LEDGER_FILE, changesState, createScope, effectsProblems, readLedger, sharingOf, traceTemplate, unstated, writeFacts } from './boundary.mjs';
 import { OUT_DIR, attemptsOf, closeRun, intactDelivery, loadResults, loadRun, openObligations, posix, RUN_FILE, RUN_FORMAT, walk } from './close.mjs';
+import { editedScenarios } from './expectation.mjs';
 import { sha256File } from './receipt.mjs';
 import { SCRIPTS_FILE, callKey, carryWrites, filesOf, repeatScripts, runScript, targetsOf } from './repeat.mjs';
 import { loadInventory } from './results.mjs';
@@ -79,25 +80,29 @@ function why(s) {
   return s.reason ?? (s.checks ?? []).find((c) => c.status !== 'passed')?.reason ?? '';
 }
 
-/** The verdicts of two runs side by side, as Markdown lines. */
-function comparison(before, after, others, changed, left) {
-  // A record that did not reach the system names no entry, so only its case and its target tell which one it belongs to.
+/** The verdicts of two runs side by side, as Markdown lines. `edited`: the scenarios whose expectation is another one now. */
+function comparison(before, after, others, changed, left, edited) {
+  // A record that did not reach the system names no entry, so only its case and its target tell which one it belongs to. An
+  // edited case belongs to its earlier text by the same two. The same text through another entry is another observation.
   const pairs = new Map(), rest = new Set(before);
   const pair = (s, was) => { if (was) { pairs.set(s, was); rest.delete(was); } };
   for (const s of after) pair(s, before.find((x) => rest.has(x) && x.pathKey === s.pathKey));
   for (const s of after) if (!pairs.has(s)) pair(s, before.find((x) => rest.has(x) && x.placeKey === s.placeKey && !(x.triggered && s.triggered)));
-  const rows = after.map((s) => ({ s, from: pairs.get(s)?.status ?? 'new' }));
+  for (const s of after) if (!pairs.has(s)) pair(s, before.find((x) => rest.has(x) && x.siteKey === s.siteKey && caseEdited(x, s)));
+  const all = after.map((s) => ({ s, from: pairs.get(s)?.status ?? 'new', edited: pairs.has(s) && (caseEdited(pairs.get(s), s) || edited.has(s.id)) }));
+  const rows = all.filter((r) => !r.edited), redone = all.filter((r) => r.edited);
   const groups = [
     ['Passed before, and not now', rows.filter((r) => r.from === 'passed' && r.s.status !== 'passed')],
     ['Passes now, and did not before', rows.filter((r) => !['passed', 'new'].includes(r.from) && r.s.status === 'passed')],
     ['Not passed in either run', rows.filter((r) => !['passed', 'new'].includes(r.from) && r.s.status !== 'passed')],
     ['New in this run', rows.filter((r) => r.from === 'new')],
+    ...(redone.length ? [['Case or expectation changed', redone, ', so the new verdict can come from the check and not from the system']] : []),
   ];
   const same = rows.filter((r) => r.from === 'passed' && r.s.status === 'passed').map((r) => r.s.id), gone = [...rest];
   const lines = [`Both passed: ${same.length}. ${groups.map(([t, l]) => `${t}: ${l.length}`).join('. ')}. Judged before and not now: ${gone.length}.`];
   if (changed.length) lines.push('', `Changed since the earlier run, so a new verdict can come from the check and not from the system: ${changed.join(', ')}`);
   if (left.length) lines.push('', `Saved cases outside the earlier run, so this repeat did not run them: ${left.join(', ')}`);
-  for (const [title, list] of groups) if (list.length) lines.push('', `${title}:`, ...list.map(({ s, from }) => `- ${s.id}: ${from} -> ${s.status}${s.status === 'passed' ? '' : ` -- ${why(s)} [${posix(path.join(path.dirname(s.file), s.evidence ?? ''))}]`}`));
+  for (const [title, list, note = ''] of groups) if (list.length) lines.push('', `${title}${note}:`, ...list.map(({ s, from }) => `- ${s.id}: ${from} -> ${s.status}${s.status === 'passed' ? '' : ` -- ${why(s)} [${posix(path.join(path.dirname(s.file), s.evidence ?? ''))}]`}`));
   if (gone.length) lines.push('', 'Judged before and not now:', ...gone.map((s) => `- ${s.id}: ${s.rawStatus} in ${s.file}`));
   const list = (title, l) => { if (l.length) lines.push('', title, ...l.map((o) => `- ${o.file} on ${o.target ?? 'a target not named'}: ${o.why}`)); };
   list(`Not run in this run directory yet. Run each here as the harness says, with its target in run.json, or give the reason under prior.notJudged. The next repeat runs a script itself once the feature's ${SCRIPTS_FILE} lists it:`, others.filter((o) => !o.writes));
@@ -126,8 +131,10 @@ export function compareRepeat(dir) {
   const here = new Set(me.results.flatMap((r) => r.records.filter((s) => !s.coverageOnly).map((s) => s.id)));
   const pending = others.filter((o) => (o.ids.length ? !o.ids.every((id) => here.has(id)) : !me.results.some((r) => r.rel === o.file))).sort((a, b) => a.at.localeCompare(b.at));
   const changed = [...new Set(jobs.flatMap((j) => Object.values(j.inputs)).filter((i) => fs.existsSync(i.file) && sha256File(i.file) !== i.sha256).map((i) => posix(path.relative(workspace, i.file))))];
-  const after = recordsOf(me.results, run), ran = new Set(after.filter((s) => s.triggered).map((s) => `${s.id} on ${s.environment ?? 'a target not named'}`));
-  const c = comparison(recordsOf(prior.results, prior.run), after, pending, changed, leftOut(all, prior, name).filter((x) => !ran.has(x)));
+  const before = recordsOf(prior.results, prior.run).map((s) => ({ ...s, status: comparableStatus(asFound({ ...s, status: s.rawStatus })) })), after = recordsOf(me.results, run), ran = new Set(after.filter((s) => s.triggered).map((s) => `${s.id} on ${s.environment ?? 'a target not named'}`));
+  const raw = (list) => list.map((s) => ({ ...s, status: s.rawStatus }));
+  const edited = editedScenarios({ dir, id: run.id, records: raw(after) }, { dir: prior.dir, id: prior.run.id, records: raw(before) });
+  const c = comparison(before, after, pending, changed, leftOut(all, prior, name).filter((x) => !ran.has(x)), edited);
   const { summary } = closeRun({ run: dir, mode: 'preview', log: () => {} });
   const lines = [...comparisonTable(summary), ...c.lines];
   fs.writeFileSync(path.join(dir, 'comparison.md'), [`# ${run.id} beside ${prior.run.id}`, '', ...lines, '', 'Passed in both runs:', '', c.same.join(', ') || 'none', ''].join('\n'));

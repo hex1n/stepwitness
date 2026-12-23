@@ -30,6 +30,7 @@ let b = ''; process.stdin.on('data', (d) => { b += d; }).on('end', () => {
   const create = () => { const id = db.next++; db.orders[id] = input; return ok({ id, state: how.state ?? 'NEW' }); };
   const out = operation === 'create' ? (input.qty > 0 || how.acceptsAny ? create() : no('QTY'))
     : operation === 'remove' ? (delete db.orders[input.id] ? ok({ removed: true }) : no('NONE'))
+    : operation === 'row' ? ok({ serial: 'N' + input.id * 7, state: db.orders[input.id] ? 'NEW' : 'NONE' })
     : operation === 'find' ? ok({ ids: Object.keys(db.orders).map(Number) }) : no('UNKNOWN');
   fs.writeFileSync(at('store.json'), JSON.stringify(db));
   console.log(JSON.stringify(how.lost === caseId ? { outcome: 'unavailable', reason: 'the connection broke' } : out));
@@ -346,12 +347,88 @@ test('repeat: a value that each run made itself is no change of an expectation; 
   assert.match(gapsOf(changed.run).join('\n'), /expectations: the expectation of 1 check\(s\) differs .* -- FLOW \/ ids: value;/);
 });
 
+test('repeat: a value read by the ID that the run made is asked for by that record, so neither the ID nor the value is a change; asked for another record it is', async () => {
+  const p = shop(), script = path.join(p.ws, 'scenarios', 'feat', 'order.mjs'), old = read(script), effects = facts(p.target, false);
+  put(p.adapters, { ...json(p.adapters), store: { command: [process.execPath, 'shop.mjs'], simulated: [] } });
+  effects.operations.push(...['app', 'store'].map((entry) => ({ id: `E-row-${entry}`, target: p.target, entry, operation: 'row', trace: { verdict: 'read-only', basis: ['only selects'] } })));
+  const [from, to] = [old.indexOf("  s.check('ids'"), old.indexOf('\n', old.indexOf("  s.check('ids'"))], asks = (id) => put(script, `${old.slice(0, from)}  const row = await s.call('store', 'row', { id: ${id} });
+  s.check('serial', await s.call('app', 'row', { id: made[0] }), { type: 'derived', from: 'store-query', basis: 'the row of the order', value: { outcome: 'ok', data: { serial: s.read(row, 'serial'), state: 'NEW' } } });${old.slice(to)}`);
+  asks('made[0]');
+  const one = await first(p, undefined, { effects }), r = await p.again(), said = summary(r.run);
+  assert.deepEqual([gapsOf(r.run).filter((g) => !g.startsWith('harness')), said.expectations.read, said.expectations.changed], [[], 1, 0], r.text);
+  assert.match(said.items.find((i) => /each run read itself/.test(i.detail)).ids[0], /^FLOW \/ serial: was "N4900007", now "N4900014", serial from store row \{"id":700002\}$/);
+  // Asked for the record before it, which gives the value of the earlier run.
+  asks('made[0] - 1');
+  const changed = await p.again({ from: one });
+  assert.match(gapsOf(changed.run).join('\n'), /differs .* -- FLOW \/ serial: reads; was serial from store row \{"id":700001\}/);
+});
+
+const PLANNED = (extra = {}) => ({ basis: [{ id: 'R', source: 'doc', numbered: false, clauses: [{ id: 'R1', text: 'an order starts as NEW' }] }],
+  items: [{ id: 'S1', kind: 'scenario', name: 'create', view: 'flow', expect: 'the order is NEW', clauses: ['R1'], requiredChecks: [{ case: 'create-one', check: 'result' }], ...extra }, ...['create', 'remove', 'find'].map((o) => ({ ...op(o), basis: 'R' }))], notApplicable: Object.fromEntries(['input', 'rule', 'state', 'failure', 'impact'].map((v) => [v, 'nothing here'])) });
+
+test('repeat: an edited case stands once in the comparison, with its earlier status, and its earlier pass is no evidence for the new text', async () => {
+  const p = shop({ scripts: false }), covers = ['S1', 'OP-create'], edited = (over) => put(p.cases, { cases: [{ ...CREATE, covers, ...over }, REJECT] });
+  put(p.inventory, PLANNED());
+  edited({});
+  const one = await first(p, undefined, { scripts: false }), sent = { ...CREATE.expect, value: { outcome: 'ok', data: { state: 'SENT' } } };
+  const count = /^Both passed: 1\. Passed before, and not now: 0\. Passes now, and did not before: 0\. Not passed in either run: 0\. New in this run: 0\. Case or expectation changed: 1\. Judged before and not now: 0\.$/m;
+  for (const [change, now, label] of [[{ expect: sent }, 'failed', '失败'], [{ target: { ...CREATE.target, input: { qty: 2 } } }, 'passed', '通过'], [{ compare: {}, expect: { ...sent, value: { outcome: 'ok', data: {} } } }, 'failed', '失败']]) {
+    edited(change);
+    const r = await p.again({ from: one }), text = read(r.run, 'comparison.md'), s = summary(r.run);
+    assert.match(text, count);
+    assert.match(text, new RegExp(`^Case or expectation changed, so the new verdict can come from the check and not from the system:\\n- create-one: passed -> ${now}`, 'm'));
+    assert.equal(text.match(/^- create-one:/gm).length, 1);
+    assert.match(text, new RegExp(`^\\| S1 create \\| 通过 \\| ${label} \\| 不可比（用例或预期已变更：create-one，新判定可能来自检查本身）`, 'm'));
+    assert.doesNotMatch(s.unfinished.join('\n'), /create-one: passed in the prior run, not judged/);
+    assert.ok(s.items.find((i) => /^judged again/.test(i.detail)).ids.includes(`create-one: passed -> ${now} (the case or its expectation changed, so the new status can come from the check)`));
+    assert.equal(s.scenarioVerdicts[0].state, now);
+    // The earlier pass was of the earlier text: with the new text not run, nothing is proven.
+    const reads = await p.again({ from: one, readsOnly: true });
+    assert.match(read(reads.run, 'comparison.md'), /^- create-one: passed -> skipped/m);
+    assert.notEqual(summary(reads.run).scenarioVerdicts[0].state, 'passed');
+    assert.ok(summary(reads.run).unfinished.includes('create-one: passed in the prior run, not judged in this run'));
+  }
+});
+
+test('repeat: scenario code whose expectation changed is marked like an edited case, and an edit that also leaves the real system is no new answer to its failure', async () => {
+  const p = shop(), covers = ['S1', 'OP-find'], script = path.join(p.ws, 'scenarios', 'feat', 'order.mjs');
+  put(p.inventory, PLANNED({ requiredChecks: [{ case: 'FLOW', check: 'ids' }] }));
+  put(script, read(script).replace("covers: ['OP-find'] }, async (s) => {\n  s.check('ids'", "covers: ['S1', 'OP-find'] }, async (s) => {\n  s.check('ids'"));
+  assert.ok(read(script).includes(JSON.stringify(covers).replaceAll('"', "'").replace(',', ', ')));
+  const one = await first(p);
+  put(script, read(script).replace('data: { ids: made }', 'data: { ids: [...made, 5] }'));
+  const text = read((await p.again({ from: one })).run, 'comparison.md');
+  assert.match(text, /^- FLOW: passed -> failed -- /m);
+  assert.match(text, /^\| S1 create \| 通过 \| 失败 \| 不可比（用例或预期已变更：FLOW/m);
+  // Two tables hold a case of the same ID: the one that did not run is not taken for judged by the other.
+  const d = shop({ scripts: false }), second = path.join(d.ws, 'scenarios', 'feat', 'more.json'), dir = d.dir('20261201-0900');
+  put(second, { cases: [{ ...CREATE, target: { ...CREATE.target, input: { qty: 5 } } }] });
+  await first(d, undefined, { scripts: false, deliver: false });
+  await runTable({ cases: second, adapters: d.adapters, inventory: d.inventory, out: path.join(dir, 'more'), 'run-id': 'feat/20261201-0900', target: 'local', boundary: dir, 'allow-writes': true, log: () => {} });
+  const { judgedAgain, assessed } = await import('./assessment.mjs'), { loadResults, walk } = await import('./close.mjs');
+  const all = loadResults(dir, walk(dir, () => false), 'feat/20261201-0900').flatMap((x) => assessed(x, json(dir, 'run.json'))).map((x) => ({ ...x, triggered: true }));
+  const mine = all.filter((x) => x.id === 'create-one'), again = judgedAgain(mine, mine.slice(0, 1));
+  assert.deepEqual([mine.length, again.size, again.get(mine[0]) === mine[0]], [2, 1, true]);
+  // The real system failed; the case is reworded and now meets a stand-in.
+  const q = shop({ scripts: false });
+  q.behave({ state: 'OPEN' });
+  await first(q, undefined, { scripts: false });
+  q.behave({});
+  put(q.cases, { cases: [{ ...CREATE, target: { ...CREATE.target, input: { qty: 3 } } }, REJECT] });
+  put(q.adapters, { app: { command: [process.execPath, 'shop.mjs'], simulated: ['the store'] } });
+  const r = await q.again();
+  assert.match(read(r.run, 'comparison.md'), /^- create-one: failed -> limited \(stand-in\)/m);
+  assert.ok(summary(r.run).unfinished.includes('create-one: failed in the prior run, not judged in this run'));
+});
+
 test('repeat: a comparison does not call a case that was not sent another path', async () => {
   const p = shop({ shared: true });
   await first(p);
   const r = await p.again({ readsOnly: true }), text = read(r.run, 'comparison.md');
   assert.match(text, /^- create-one: passed -> skipped -- write scenario/m);
-  assert.match(text, /New in this run: 0\. Judged before and not now: 1\.$/m);
+  assert.match(text, /New in this run: 0\. Case or expectation changed: 1\. Judged before and not now: 1\.$/m);
+  // The script expects the orders of its run, and this one made none: the pass is of another expectation.
+  assert.match(text, /^Case or expectation changed, so the new verdict can come from the check and not from the system:\n- FLOW: passed -> passed$/m);
 });
 
 test('repeat of a local build: the version that still runs keeps the evidence that it is loaded; without a version the run says what is missing', async () => {

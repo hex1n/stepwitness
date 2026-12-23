@@ -1343,3 +1343,46 @@ test('run: evidence keeps each input, expectation and difference as it was at th
   assert.deepEqual(results.scenarios[0].checks[1].diffs.map((d) => [d.path, d.expected, d.actual]), [['ids[0]', { id: 7 }, 1]]);
   assert.deepEqual(recheckResults(path.join(out, 'results.json'), { runId }).problems, []);
 });
+
+test('read: a value from an earlier answer goes into an expectation and an input as the record of the call holds it, and the evidence keeps where it was read', async () => {
+  const out = tmp(), runId = 'feat/20261223-0100', asked = [];
+  const adapters = { desk: { fn: async ({ operation, input }) => { asked.push([operation, input]); return { outcome: 'ok', data: operation === 'ticket.latest' ? { tickets: [{ no: 'T-9' }] } : { no: input.no, seat: '12A' }, raw: '' }; } },
+    store: { fn: async ({ input }) => (input.no === 'none' ? { outcome: 'error', code: 'GONE', raw: '' } : { outcome: 'ok', data: { rows: [{ seat: '12A', price: 30 }] }, raw: '' }) } };
+  const run = openRun({ outDir: out, adapters, log: quiet, runId });
+  const at = (body, id = `S-${asked.length}-${Math.random()}`) => run.scenario({ id, title: id, kind: 'read', covers: [] }, body);
+  const e = await at(async (s) => {
+    const latest = await s.call('desk', 'ticket.latest', {}), row = await s.call('store', 'ticket.byNo', { no: s.read(latest, 'tickets[0].no') });
+    // Changing the data that the script was given changes neither the record nor what is read from it.
+    row.data.rows[0].seat = '99Z';
+    const seen = await s.call('desk', 'ticket.get', { no: 'T-9' });
+    s.check('seat', seen, { type: 'derived', from: 'store-query', basis: 'the row of the ticket', value: { outcome: 'ok', data: { no: 'T-9', seat: s.read(row, 'rows[0].seat') } } });
+  }, 'TICKET');
+  assert.equal(e.status, 'passed', e.reason);
+  assert.deepEqual(asked.map(([o, i]) => [o, i]), [['ticket.latest', {}], ['ticket.get', { no: 'T-9' }]]);
+  const evidence = JSON.parse(fs.readFileSync(path.join(out, e.evidence), 'utf8'));
+  assert.deepEqual([evidence.calls[1].input, evidence.calls[1].reads, evidence.calls[1].stdout.data.rows[0].seat], [{ no: 'T-9' }, [{ at: ['no'], call: 0, path: ['tickets', 0, 'no'] }], '12A']);
+  assert.deepEqual([evidence.checks[0].expected.data, evidence.checks[0].reads], [{ no: 'T-9', seat: '12A' }, [{ at: ['data', 'seat'], call: 1, path: ['rows', 0, 'seat'] }]]);
+  // What cannot be a value read in the run is said, and judges nothing.
+  const says = async (body) => { const x = await at(body); return [x.status, x.category, x.reason]; };
+  const value = (v) => ({ type: 'derived', from: 'store-query', basis: 'b', value: { outcome: 'ok', data: v } });
+  const get = (s) => s.call('store', 'ticket.byNo', { no: 'T-9' });
+  assert.match((await says(async (s) => { const r = await get(s); s.check('c', r, value(s.read(r))); }))[2], /expects a value read from the answer that it checks/);
+  assert.match((await says(async (s) => { const r = await get(s); s.check('c', { ...r, data: r.data.rows[0].seat }, value(s.read(r, 'rows[0].seat'))); }))[2], /expects a value read from the answer that it checks/);
+  assert.match((await says(async (s) => { const r = await get(s); s.check('c', await get(s), { ...value(s.read(r)), type: 'specified' }); }))[2], /a value read in the run is derived, not specified/);
+  assert.match((await says(async (s) => { const r = await get(s); s.check('c', await get(s), value({ price: s.read(r, 'rows[0].price') * 2 })); }))[2], /goes into an expectation or an input as it is/);
+  assert.match((await says(async (s) => { s.read({ outcome: 'ok', data: 1, callIndex: 0 }); }))[2], /s\.read takes an observation that s\.call or s\.compare of this scenario returned/);
+  assert.match((await says(async (s) => { s.read(await get(s), 'rows.[0]'); }))[2], /use keys joined by "\."/);
+  assert.deepEqual(await says(async (s) => { s.read(await get(s), 'rows[1].seat'); }), ['blocked', 'tooling', 'store ticket.byNo: its answer holds no rows[1].seat, so there is nothing to read']);
+  assert.match((await says(async (s) => { s.read(await s.call('store', 'ticket.byNo', { no: 'none' })); }))[2], /its answer is the business error GONE/);
+  run.finish();
+  const file = path.join(out, 'results.json'), codes = () => recheckResults(file, { runId }).problems.map((p) => p.code);
+  assert.deepEqual(codes(), []);
+  // The record of a read, the value or the place edited afterwards: the evidence differs from its pin, and the value from its record.
+  const evFile = path.join(out, e.evidence), kept = fs.readFileSync(evFile, 'utf8');
+  for (const edit of [(v) => { v.calls[1].stdout.data.rows[0].seat = '12B'; }, (v) => { v.checks[0].expected.data.seat = '12B'; }, (v) => { v.checks[0].reads[0].path = ['rows', 0, 'price']; }, (v) => { v.calls[1].input.no = 'T-8'; }, (v) => { v.calls[1].reads[0].call = 1; }]) {
+    const v = JSON.parse(kept);
+    edit(v);
+    fs.writeFileSync(evFile, JSON.stringify(v));
+    assert.ok(codes().includes('evidence-changed') && codes().includes('read-mismatch'), String(edit));
+  }
+});

@@ -1809,7 +1809,7 @@ test('close: a later change to a case table is stated on the delivered run and n
   write(r2, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r2, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount', reason: 'contract 1.3 raises the fee to 100' }] });
   r = closeAt(r2);
   assert.deepEqual([r.exitCode, expItems(r, 'verified')[0].ids], [0, ['C1 / amount: value; was {"data":{"amount":90},"outcome":"ok"}, now {"data":{"amount":100},"outcome":"ok"} -- contract 1.3 raises the fee to 100']]);
-  assert.deepEqual(r.summary.expectations, { baseline: 'feat/r1', deliveredAt: r.summary.expectations.deliveredAt, compared: 1, changed: 1, explained: 1, unexplained: 0, own: 0, copied: 0 });
+  assert.deepEqual(r.summary.expectations, { baseline: 'feat/r1', deliveredAt: r.summary.expectations.deliveredAt, compared: 1, changed: 1, explained: 1, unexplained: 0, read: 0, own: 0, copied: 0 });
   assert.match(fs.readFileSync(path.join(r2, 'delivery', 'facts.md'), 'utf8'), /- Expectations against delivered run feat\/r1: 1 compared, 1 changed \(1 with a reason, 0 without\)\n/);
   // A run file entry must be whole.
   write(r2, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r2, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount' }] });
@@ -1934,6 +1934,151 @@ test('expectations: what a run made itself is taken out by its name, so the same
     return got !== want && `${own[at]},${extra} -> ${next[to]},${other}: ${got}, expected ${want}`;
   });
   assert.equal(withoutOwn(null, made.now), null);
+});
+
+// ---------- an expectation that each run reads itself ----------
+
+/** A run beside w.run with one scenario R: `body(s)` calls the adapters of `answers`, { adapter: (operation, input) => data }. */
+async function readRun(w, id, answers, body, { kind = 'read', targets = {}, ...over } = {}) {
+  const runId = `feat/${id}`, dir = path.join(w.ws, 'runs', 'feat', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const environments = ['local stub', ...Object.values(targets)];
+  write(dir, 'run.json', { format: 'verify-run/1', id: runId, request: { text: 'verify it', mode: 'run' }, scope: { layers: ['interface'], inventory: slashes(path.relative(dir, w.inv)) }, targets: environments.map((environment) => ({ environment, entry: 'rpc', shared: false })), ...over });
+  const adapters = Object.fromEntries(Object.entries(answers).map(([name, f]) => [name, { fn: async ({ operation, input }) => ({ outcome: 'ok', data: f(operation, input), raw: '' }), ...(targets[name] && { target: targets[name] }) }]));
+  const run = openRun({ outDir: path.join(dir, 'interface'), log: () => {}, runId, target: 'local stub', allowWrites: true, inputs: [{ role: 'inventory', path: w.inv }], adapters });
+  await run.scenario({ id: 'R', title: 'reads', kind, covers: ['OP1'] }, body);
+  run.finish(loadInventory(w.inv));
+  return dir;
+}
+/** What the close of a second run says of the expectations when the first run is delivered: [changes without a reason, values read afresh, moved to a contradicted result], and the lines. */
+async function secondRun(first, second) {
+  const w = oneOp();
+  await deliver(await readRun(w, '20261201-0900', ...first));
+  const r = closeAt(await readRun(w, '20261202-0900', ...second)), e = r.summary.expectations;
+  return { r, said: [e.unexplained, e.read, e.copied], lines: expItems(r).flatMap((i) => i.ids ?? []), text: expItems(r).map((i) => i.detail).join('\n'), facts: fs.readFileSync(path.join(w.ws, 'runs', 'feat', '20261202-0900', 'delivery', 'facts.md'), 'utf8') };
+}
+const derived = (data, over = {}) => ({ type: 'derived', from: 'store-query', basis: 'the row in the store', value: { outcome: 'ok', data }, ...over });
+
+test('close: a value that each run reads itself is expected by where it was read; the same value taken over by the script is a stated one', async () => {
+  // A warehouse: the stock moves between two runs, and the page shows what the store holds.
+  const stock = (n) => ({ app: () => ({ sku: 'K-1', left: n }), store: () => ({ rows: [{ left: n }] }) });
+  const body = (take) => async (s) => { const row = await s.call('store', 'stock.bySku', { sku: 'K-1' }); s.check('left', await s.call('app', 'stock.get', { sku: 'K-1' }), derived({ sku: 'K-1', left: take(s, row) })); };
+  const { numbersNotAsserted } = await import('./expectation.mjs');
+  const read = body((s, row) => s.read(row, 'rows[0].left')), plain = body((s, row) => row.data.rows[0].left);
+  let x = await secondRun([stock(5), read], [stock(7), read]);
+  assert.deepEqual([x.said, gaps(x.r).filter((g) => g.topic === 'expectations')], [[0, 1, 0], []]);
+  assert.deepEqual(x.lines, ['R / left: was 5, now 7, left from store stock.bySku {"sku":"K-1"} at rows[0].left']);
+  x = await secondRun([stock(5), plain], [stock(7), plain]);
+  assert.deepEqual(x.said, [1, 0, 0]);
+  assert.match(x.text, /A value that the script takes afresh from an earlier answer of its run needs no entry once it goes in with s\.read/);
+  // The first run after the script takes to s.read states the new form once; the run after it has nothing to state.
+  x = await secondRun([stock(5), plain], [stock(5), read]);
+  assert.deepEqual([x.said, x.lines], [[1, 0, 0], ['R / left: value, reads; was {"data":{"left":5,"sku":"K-1"},"outcome":"ok"}, now {"data":{"left":"<read>","sku":"K-1"},"outcome":"ok"} (nothing read; now left from store stock.bySku {"sku":"K-1"} at rows[0].left)']]);
+  // The table that a reader judges by names where the value came from.
+  assert.match(x.facts, /"left":5.* ← the row in the store（store-query），本轮现读 left from store stock\.bySku/);
+  // A planned number that the run only read is asserted by nothing: the check would pass on any other in the store.
+  const held = { kind: 'value', value: { outcome: 'ok', data: { left: 5, of: 8 } } }, asserted = (e) => numbersNotAsserted('5 of 8 are left', [{ expectation: e }]);
+  assert.deepEqual([asserted(held), asserted({ ...held, reads: [{ at: ['data', 'left'] }] })], [[], ['5']]);
+});
+
+test('close: what a run reads is another expectation when the question, the source, the place, the moment or a stated part beside it changed', async () => {
+  // A mail queue: a message is sent, its journal line carries a serial and a time of the day, and the status is fixed by the contract.
+  const mail = (serial) => ({ app: () => ({ id: serial, status: 'SENT' }), journal: (op, input) => ({ lines: [{ serial, before: serial - 1 }], of: input }), copy: () => ({ lines: [{ serial }] }) });
+  const check = ({ adapter = 'journal', operation = 'line.find', input = { box: 'out' }, path: at = 'lines[0].serial', status = 'SENT', late = false, expect = {} } = {}) => async (s) => {
+    const early = !late && await s.call(adapter, operation, input);
+    await s.call('app', 'mail.send', { to: 'a' });
+    const line = early || await s.call(adapter, operation, input);
+    s.check('line', await s.call('app', 'mail.get', {}), derived({ id: s.read(line, at), status }, expect));
+  };
+  const w = { kind: 'write' };
+  const says = async (change, a = 41, b = 57) => { const x = await secondRun([mail(a), check(), w], [mail(b), check(change), w]); return [...x.said, x.lines.join('\n')]; };
+  assert.deepEqual((await says({})).slice(0, 3), [0, 1, 0]);
+  const changed = async (change, line, ...n) => { const [unexplained, read, , lines] = await says(change, ...n); assert.deepEqual([unexplained, read], [1, 0], lines); assert.match(lines, line); };
+  await changed({ input: { box: 'archive' } }, /^R \/ line: reads; was id from journal line\.find \{"box":"out"\} at lines\[0\]\.serial, now id from journal line\.find \{"box":"archive"\}/);
+  await changed({ operation: 'line.last' }, /now id from journal line\.last/);
+  await changed({ adapter: 'copy' }, /now id from copy line\.find/);
+  await changed({ path: 'lines[0].before' }, /now id from journal .* at lines\[0\]\.before/);
+  // Read after the sending where it was read before it: the same question, and another answer is wanted.
+  await changed({ late: true }, /now id from journal line\.find .* after app mail\.send/);
+  await changed({ status: 'QUEUED' }, /^R \/ line: value; was \{"data":\{"id":"<read>","status":"SENT"\}.*, now \{"data":\{"id":"<read>","status":"QUEUED"\}/);
+  await changed({ expect: { basis: 'another rule' } }, /^R \/ line: basis;/);
+  await changed({ expect: { compare: { paths: ['id'] } } }, /^R \/ line: rules;/);
+  // The changed question shows also where it happens to give the same value.
+  await changed({ input: { box: 'archive' } }, /reads/, 41, 41);
+  // The source runs somewhere else now, although its name stayed.
+  const x = await secondRun([mail(41), check(), { ...w, targets: { journal: 'journal of test' } }], [mail(57), check(), { ...w, targets: { journal: 'journal of the copy' } }]);
+  assert.deepEqual([x.said.slice(0, 2), /on journal of test .*, now .* on journal of the copy /.test(x.lines.join())], [[1, 0], true]);
+});
+
+test('close: a value cannot be called read when the record of the run does not hold it, and a read does not hide a result that was moved to', async () => {
+  // A lending desk of a library: the due day is worked out, and the shelf keeps it.
+  const desk = (due, shelf = due) => ({ app: () => ({ due }), shelf: () => ({ due: shelf }) });
+  const read = async (s) => { const card = await s.call('shelf', 'card.get', {}); s.check('due', await s.call('app', 'loan.get', {}), derived({ due: s.read(card, 'due') })); };
+  const said = (n) => async (s) => { await s.call('shelf', 'card.get', {}); s.check('due', await s.call('app', 'loan.get', {}), { ...derived({ due: n }), reads: [{ at: ['data', 'due'], call: 0, path: ['due'] }] }); };
+  assert.deepEqual((await secondRun([desk(9), said(9)], [desk(12), said(12)])).said, [1, 0, 0], 'a label of the script is no record');
+  // A label written into the evidence counts only where the record bears it out, and the evidence no longer matches its pin.
+  const w = oneOp();
+  await deliver(await readRun(w, '20261201-0900', desk(9), read));
+  const dir = await readRun(w, '20261202-0900', desk(12, 10), said(12)), file = fs.readdirSync(path.join(dir, 'interface', 'evidence')).map((f) => path.join(dir, 'interface', 'evidence', f))[0];
+  const ev = JSON.parse(fs.readFileSync(file, 'utf8'));
+  ev.checks[0].reads = [{ at: ['data', 'due'], call: 0, path: ['due'] }];
+  fs.writeFileSync(file, JSON.stringify(ev));
+  const r = closeAt(dir);
+  assert.deepEqual([r.summary.expectations.unexplained, r.summary.expectations.read], [1, 0]);
+  assert.match(JSON.stringify(gaps(r)), /evidence-changed.*read-mismatch R \/ due/);
+  // An expectation that moves to the result it contradicted needs the user, whether it was stated, turned into a read or read all along.
+  const state = (n) => async (s) => s.check('due', await s.call('app', 'loan.get', {}), derived({ due: n }));
+  assert.deepEqual((await secondRun([desk(9), state(10)], [desk(9), read])).said, [1, 0, 1]);
+  const moved = await secondRun([desk(9, 10), read], [desk(9), read]);
+  assert.deepEqual([moved.said, gaps(moved.r).some((g) => /now equal what the target returned/.test(g.detail))], [[0, 1, 1], true]);
+});
+
+test('close: a value read in another answer of the entry under test shows that the system agrees with itself, and is counted so', async () => {
+  // A clock-in terminal: the answer to the stamp and the later list come from the same service.
+  const clock = { app: (op) => (op === 'stamp' ? { at: '08:01' } : { at: '08:01', kind: 'IN' }) };
+  const closeOf = async (over, data = (s, a) => s.read(a), answers = clock) => {
+    const w = oneOp(), r = closeAt(await readRun(w, '20261201-0900', answers, async (s) => {
+      const a = await s.call(answers.shelf ? 'shelf' : 'app', 'stamp', {}), b = await s.call('app', 'list', {});
+      s.check('at', b, derived(data(s, a), { compare: { paths: ['at'] }, ...over }));
+    }));
+    return [r.summary.passedBySource, items(r, 'origins').map((i) => i.detail.replace(/^\d+ passed check\(s\) /, '').slice(0, 44))];
+  };
+  const self = 'expect a value read from the code under test', twice = 'expect a value that this run read in another';
+  assert.deepEqual(await closeOf({}), [{ 'target-code': 1 }, [self, twice]]);
+  assert.deepEqual(await closeOf({ from: 'reference-system' }), [{ 'target-code': 1 }, [self, twice]]);
+  // With the invariant that links the two answers, or beside a stated part, it stands as the script says, and the report is told.
+  assert.deepEqual(await closeOf({ from: 'invariant' }), [{ derived: 1 }, [twice]]);
+  assert.deepEqual(await closeOf({ compare: {} }, (s, a) => ({ at: s.read(a, 'at'), kind: 'IN' })), [{ derived: 1 }, [twice]]);
+  assert.deepEqual(await closeOf({}, undefined, { ...clock, shelf: () => ({ at: '08:01' }) }), [{ derived: 1 }, []]);
+});
+
+test('invariant: read parts are expected by their place and stated parts by their value, wherever they stand in the expected value', async () => {
+  const { compareExpectations, expectationOf, fingerprint } = await import('./expectation.mjs');
+  const { fillReads, ReadValue, whollyRead, withoutRead } = await import('../interface-check/reads.mjs');
+  const R = seeded(44), J = JSON.stringify;
+  const tree = (leaf, d = 0) => (d >= 3 || R.chance(0.35) ? leaf() : R.chance(0.4) ? Array.from({ length: R.int(3) + 1 }, () => tree(leaf, d + 1)) : Object.fromEntries(['a', 'b.c', '7'].filter(() => R.chance(0.7)).map((k) => [k, tree(leaf, d + 1)])));
+  const entry = (value, reads, record) => {
+    const e = expectationOf({ kind: 'value', source: 'derived', basis: 'b', expected: value, reads, calls: [1], compare: {} }, [{ adapter: 'store', operation: 'q', input: {}, stdout: { outcome: 'ok', data: record } }, { adapter: 'app', operation: 'g', stdout: { outcome: 'ok', data: 0 } }]);
+    return new Map([['S\u0000c', { id: 'S', check: 'c', status: 'passed', scenarioStatus: 'passed', expectation: e, fingerprint: fingerprint(e), observed: null }]]);
+  };
+  await holds(800, () => {
+    // One shape, twice: the read leaves differ between the runs, and a stated leaf may.
+    const slots = [], shape = tree(() => { slots.push(R.chance(0.5)); return slots.length - 1; }), n = slots.length;
+    const other = R.chance(0.5) ? slots.findIndex((x) => !x) : -1;
+    const build = (record, bump) => { const fill = (v) => (typeof v === 'number' ? (slots[v] ? new ReadValue(0, [v], record[v]) : 100 + v + (v === other ? bump : 0)) : Array.isArray(v) ? v.map(fill) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]))); return fillReads({ outcome: 'ok', data: fill(shape) }); };
+    const one = Array.from({ length: n }, (_, i) => i), two = one.map((i) => i + 1000);
+    const a = build(one, 0), b = build(two, 1), cmp = compareExpectations(entry(b.value, b.reads, two), entry(a.value, a.reads, one));
+    const want = other >= 0 ? 'changed' : slots.some(Boolean) ? 'read' : 'same';
+    const got = cmp.unexplained.length ? 'changed' : cmp.read.length ? 'read' : 'same';
+    if (got !== want) return `${J(shape)} read ${J(slots)} other ${other}: ${got}, expected ${want}`;
+    // The same reads against a record that holds something else are stated values.
+    if (slots.some(Boolean) && expectationReads(entry(b.value, b.reads, one)) !== 0) return 'a value that its record does not hold counts as read';
+    const places = a.reads.map((r) => r.at);
+    if (J(withoutRead(a.value, places)).split('<read>').length - 1 !== places.length) return `not every read is taken out of ${J(a.value)}`;
+    const empty = (v) => v && typeof v === 'object' && (Object.keys(v).length === 0 || Object.values(v).some(empty));
+    return whollyRead(a.value.data, places.map((p) => p.slice(1))) !== (n > 0 && slots.every(Boolean) && !empty(shape)) && `whollyRead ${J(a)}`;
+  });
+  function expectationReads(m) { return m.get('S\u0000c').expectation.reads?.length ?? 0; }
 });
 
 // ---------- where a stated value came from ----------

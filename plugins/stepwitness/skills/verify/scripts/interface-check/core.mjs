@@ -8,6 +8,7 @@ import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../
 import { refused, stdioFiles } from '../results/child.mjs';
 import { idsAt, openGate } from '../results/boundary.mjs';
 import { assertNotSealed, buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
+import { ReadValue, fillReads, keysOf, valueAt } from './reads.mjs';
 
 // The results format, counts and coverage are shared by every layer; re-exported for existing importers.
 export { FORMAT, STATUSES, countStatuses, coverage, hiddenTotals, loadInventory, summaryLines } from '../results/results.mjs';
@@ -582,12 +583,24 @@ export function openRun(options) {
     const evidence = { id, title, calls: [], checks: [] };
     const checks = [], remarks = [...(meta.remarks ?? [])];
     const baselineFiles = new Map();
+    const logged = new WeakMap(); // each observation of this scenario, with the place of its call in the evidence
     let thrown = null;
 
     const s = {
       remark: (text) => remarks.push(text),
       /** The write boundary of the run, or null: scenario code registers what it created and records read-backs and cleanup on it. */
       get boundary() { return gate.boundary; },
+      /**
+       * What an earlier call of this scenario returned at `path` of its data (all of it without a path), to use as it is in
+       * an expectation or an input. The value comes from the record of the call, and the evidence keeps where it was read.
+       */
+      read(obs, path = '') {
+        const call = logged.get(obs), keys = keysOf(path);
+        if (call === undefined) throw new Error('s.read takes an observation that s.call or s.compare of this scenario returned, not a copy of one');
+        const { adapter, operation, stdout } = evidence.calls[call], value = valueAt(stdout.data, keys);
+        if (stdout.outcome !== 'ok' || value === undefined) throw new Blocked('tooling', `${adapter} ${operation}: its answer ${stdout.outcome === 'ok' ? `holds no ${path || 'data'}` : `is the business error ${stdout.code}`}, so there is nothing to read`);
+        return new ReadValue(call, keys, value);
+      },
       /** One call. opts: `ids`, the records that it touches; `rejection: true` when the system must reject it. */
       async call(adapterName, operation, input, opts = {}) {
         const obs = await invoke(adapterFor(adapterName), adapterName, operation, input, opts);
@@ -597,6 +610,9 @@ export function openRun(options) {
       },
       check(name, obs, expectation) {
         const { type, compare = {} } = expectation;
+        const { value: wanted, reads } = fillReads(expectation.value);
+        if (reads.length && type !== 'derived') throw new Blocked('plan', `check ${JSON.stringify(name)}: a value read in the run is derived, not ${type}`);
+        if (reads.some((r) => r.call === obs?.callIndex)) throw new Blocked('plan', `check ${JSON.stringify(name)} expects a value read from the answer that it checks`);
         let v;
         if (type === 'observed') {
           if (!o.baselineDir) throw new Error('observed expectations need baselineDir');
@@ -607,13 +623,14 @@ export function openRun(options) {
             scenario: id, check: name, update: o.updateBaseline, compare, target: o.target ?? null,
           });
         } else if (type === 'specified' || type === 'derived') {
-          v = judgeValue(obs, { source: type, basis: expectation.basis, value: expectation.value, compare, ...(expectation.from !== undefined && { from: expectation.from }) });
+          v = judgeValue(obs, { source: type, basis: expectation.basis, value: wanted, compare, ...(expectation.from !== undefined && { from: expectation.from }) });
         } else throw new Error(`scenario ${id}: unknown expectation type ${type}`);
         const { baseline, ...verdict } = v;
-        const expected = type === 'observed' ? baseline : expectation.value;
-        return record(name, verdict, { kind: type === 'observed' ? 'observed' : 'value', ...judgedFrom(obs), compare, ...(expected !== undefined && { expected }) });
+        const expected = type === 'observed' ? baseline : wanted;
+        return record(name, verdict, { kind: type === 'observed' ? 'observed' : 'value', ...judgedFrom(obs), compare, ...(expected !== undefined && { expected }), ...(reads.length && { reads }) });
       },
-      async compare(name, target, reference, opts = {}) {
+      async compare(name, targetSide, referenceSide, opts = {}) {
+        const [target, reference] = [targetSide, referenceSide].map((side) => { const { value, reads } = fillReads(side.input); return { ...side, input: value, reads }; });
         // Both sides run concurrently; evidence keeps target before reference.
         const ta = adapterFor(target.adapter), ra = adapterFor(reference.adapter);
         // Each side is decided on its own. When one side may not be sent, neither goes out: one half of a comparison
@@ -621,10 +638,10 @@ export function openRun(options) {
         const refusals = [target, reference].map((side) => decide(side.adapter, side.operation, side.input, { ids: side.ids, dry: true }));
         const stop = refusals.some((d) => d && !d.ok);
         const [t, r] = stop
-          ? [target, reference].map((side, i) => notSent(side.adapter, side.operation, side.input, refusals[i]?.ok === false ? refusals[i].reason : 'the other side of the comparison may not be sent'))
+          ? [target, reference].map((side, i) => notSent(side.adapter, side.operation, side.input, side.reads, refusals[i]?.ok === false ? refusals[i].reason : 'the other side of the comparison may not be sent'))
           : await Promise.all([
-            invoke(ta, target.adapter, target.operation, target.input, { ids: target.ids }),
-            invoke(ra, reference.adapter, reference.operation, reference.input, { ids: reference.ids }),
+            invoke(ta, target.adapter, target.operation, target.input, { ids: target.ids, reads: target.reads }),
+            invoke(ra, reference.adapter, reference.operation, reference.input, { ids: reference.ids, reads: reference.reads }),
           ]);
         logCall(t);
         logCall(r);
@@ -646,16 +663,18 @@ export function openRun(options) {
       return gate.decide({ target: targets[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, kind, rejection, dry });
     }
 
-    function notSent(adapterName, operation, input, reason) {
-      return { usable: false, category: 'authorization', reason: `not sent: ${reason}`, stdout: '', exitCode: null, durationMs: 0, notSent: true, request: { adapter: adapterName, operation, input: asRecorded(input) } };
+    function notSent(adapterName, operation, input, reads, reason) {
+      return { usable: false, category: 'authorization', reason: `not sent: ${reason}`, stdout: '', exitCode: null, durationMs: 0, notSent: true, reads, request: { adapter: adapterName, operation, input: asRecorded(input) } };
     }
 
-    async function invoke(adapter, adapterName, operation, input, opts = {}) {
+    async function invoke(adapter, adapterName, operation, asked, opts = {}) {
+      const { value: input, reads } = opts.reads ? { value: asked, reads: opts.reads } : fillReads(asked);
       const pass = decide(adapterName, operation, input, opts);
-      if (pass && !pass.ok) return notSent(adapterName, operation, input, pass.reason);
+      if (pass && !pass.ok) return notSent(adapterName, operation, input, reads, pass.reason);
       const sent = asRecorded(input);
       const obs = await callAdapter(adapter, { caseId: id, operation, input });
       obs.request = { adapter: adapterName, operation, input: sent };
+      obs.reads = reads;
       if (pass?.callId) {
         obs.callId = pass.callId;
         // A business result settles the attempt. Anything else leaves it unknown: a timeout does not show that nothing happened.
@@ -669,7 +688,10 @@ export function openRun(options) {
     function logCall(obs) {
       const { adapter, operation, input } = obs.request;
       obs.callIndex = evidence.calls.length;
-      evidence.calls.push({ adapter, operation, input, exitCode: obs.exitCode, durationMs: obs.durationMs, reason: obs.reason, stdout: obs.stdout, ...(obs.callId && { callId: obs.callId }), ...(obs.notSent && { notSent: true }) });
+      logged.set(obs, obs.callIndex);
+      // The answer is copied: scenario code may change the data it was given, and the record stays what came back.
+      const target = targets[adapter];
+      evidence.calls.push({ adapter, operation, ...(target && target !== o.target && { target }), input, ...(obs.reads?.length && { reads: obs.reads }), exitCode: obs.exitCode, durationMs: obs.durationMs, reason: obs.reason, stdout: asRecorded(obs.stdout), ...(obs.callId && { callId: obs.callId }), ...(obs.notSent && { notSent: true }) });
       fs.writeFileSync(evidenceFile, JSON.stringify(evidence, null, 1) + '\n');
     }
 
@@ -683,7 +705,7 @@ export function openRun(options) {
         const same = kept.usable === judged.usable && (!kept.usable || JSON.stringify(resultOf(kept)) === JSON.stringify(resultOf(obs)));
         if (same) return { calls: [obs.callIndex] };
       }
-      return { calls: [], actual: judged };
+      return { calls: [], actual: judged, ...(call && { builtFrom: obs.callIndex }) };
     }
 
     // `kept` is what only the evidence file needs: the expectation, the rules and what was judged.

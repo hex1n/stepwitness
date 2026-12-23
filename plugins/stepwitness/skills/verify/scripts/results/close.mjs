@@ -1,7 +1,7 @@
 // Close a run: reconcile what the request asked for with what the tools left in the run directory, and write the
 // delivery summary and the facts a report quotes. Preview, final and check share one reconciliation.
 import fs from 'node:fs';
-import { assessed, comparableStatus, declaredCases, dependenciesOf, scenarioComparison, scenarioCounts, scenarioStates } from './assessment.mjs';
+import { asFound, assessed, caseEdited, comparableStatus, declaredCases, dependenciesOf, judgedAgain, scenarioComparison, scenarioCounts, scenarioStates } from './assessment.mjs';
 import { assertionText, assertionsOf, missingNumbers, scenarioSummary, scenarioTable } from './scenario-view.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { runSync } from './child.mjs';
 import { FORMAT, KINDS, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory, planGaps, scenariosOf } from './results.mjs';
 import { caseHashes, checkReceipt, checkRunId, deliveredBy, inventoryPin, sha256File, toolIdentity, uiSession, withRunLock } from './receipt.mjs';
 import { conclusionLines, conclusionOf, withConclusion } from './conclusion.mjs';
-import { changeLine, compareExpectations, expectationsOfRun, madeBy } from './expectation.mjs';
+import { changeLine, compareExpectations, editedScenarios, expectationsOfRun, madeBy, readLine } from './expectation.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
@@ -145,7 +145,7 @@ export function loadResults(dir, files, runId) {
     const pinnedCases = table?.cases ?? (table && !changed ? caseHashes(path.resolve(path.dirname(file), table.path)) : null);
     let declared = [];
     if (table) try { declared = JSON.parse(fs.readFileSync(path.resolve(path.dirname(file), table.path), 'utf8')).cases.map((c) => ({ id: c.id, covers: c.covers ?? [] })); } catch { /* a table that is gone or unreadable holds no case; its input problem is on record */ }
-    return [{ file, rel, results, layers, declared, tool, rechecked, problems, vacuous, records, expectations, currentCases, pinnedCases, pinnedInventory }];
+    return [{ file, rel, results, layers, declared, tool, rechecked, problems, vacuous, records, expectations, currentCases, pinnedCases, pinnedInventory, ...(table && { table: path.resolve(path.dirname(file), table.path) }) }];
   });
 }
 
@@ -689,13 +689,14 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
       // Earlier verdicts: one that this run judged again is stated beside its earlier status; the others stand as they were.
       const priorRuns = loadResults(priorDir, priorFiles, then.run?.id);
       const earlier = attemptsOf(priorRuns.flatMap((r) => assessed(r, then.run))).records.filter((s) => !s.coverageOnly);
-      const nowByPath = new Map(judged.map((s) => [s.pathKey, s])), why = new Map((p.notJudged ?? []).map((x) => [x.id, x.reason]));
+      const againBy = judgedAgain(earlier, judged), why = new Map((p.notJudged ?? []).map((x) => [x.id, x.reason]));
       const owedAgain = earlier.filter((s) => p.intent === 'repeat' || s.status !== 'passed');
-      const again = owedAgain.filter((s) => nowByPath.has(s.pathKey)).map((s) => `${s.id}: ${comparableStatus(s)} -> ${comparableStatus(nowByPath.get(s.pathKey))}`);
+      const edited = editedScenarios({ dir, id: run.id, records: judged }, { dir: priorDir, id: then.run?.id, records: earlier });
+      const again = owedAgain.filter((s) => againBy.get(s)).map((s) => `${s.id}: ${comparableStatus(asFound(s))} -> ${comparableStatus(againBy.get(s))}${caseEdited(s, againBy.get(s)) || edited.has(s.id) ? ' (the case or its expectation changed, so the new status can come from the check)' : ''}`);
       if (again.length) add('judgment', 'prior', 'judged again in this run, by this run\'s own record; the report gives the new status beside the earlier one', again);
-      priorUnfinished.push(...owedAgain.filter((s) => !nowByPath.has(s.pathKey)).map((s) => `${s.id}: ${s.status} in the prior run, not judged in this run${why.has(s.id) ? ` -- ${why.get(s.id)}` : ''}`));
+      priorUnfinished.push(...owedAgain.filter((s) => !againBy.get(s)).map((s) => `${s.id}: ${s.status} in the prior run, not judged in this run${why.has(s.id) ? ` -- ${why.get(s.id)}` : ''}`));
       priorFacts = { run: then.run?.id ?? p.run, intent: p.intent, judgedAgain: again.length, standing: priorUnfinished.length };
-      if (states.size) priorFacts.scenarios = scenarioComparison(inventory.items, scopePin, earlier, judged, differs.length > 0, declaredCases(priorRuns, { asRun: true }));
+      if (states.size) priorFacts.scenarios = scenarioComparison(inventory.items, scopePin, earlier, judged, differs.length > 0, declaredCases(priorRuns, { asRun: true }), edited);
     }
     if (p.intent === 'fix') {
       const lacks = !p.fix ? ['loaded', 'reached'] : ['loaded', 'reached'].filter((k) => !fs.existsSync(path.resolve(dir, p.fix[k])));
@@ -738,14 +739,15 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
       const thenExp = expectationsOfRun(base.dir, recordsOf(base.dir, thenFiles));
       const cmp = compareExpectations(nowExp, thenExp, run?.expectationChanges ?? [], { now: madeBy(dir, run?.id), then: madeBy(base.dir, base.id) });
       const where = `delivered run ${base.id} (${base.generatedAt})`;
-      if (cmp.unexplained.length) add('gap', 'expectations', `the expectation of ${cmp.unexplained.length} check(s) differs from ${where}, and run.json expectationChanges gives no reason: record each change with its reason, or restore the expectation`, cmp.unexplained.map(changeLine));
-      if (cmp.copied.length) add('gap', 'expectations', `${cmp.copied.length} changed expectation(s) now equal what the target returned in ${where}, where the check failed: an expectation moved to the result it contradicted needs approvedBy, naming where the user approved it`, cmp.copied.map(changeLine));
+      if (cmp.unexplained.length) add('gap', 'expectations', `the expectation of ${cmp.unexplained.length} check(s) differs from ${where}, and run.json expectationChanges gives no reason: record each change with its reason, or restore the expectation${cmp.unexplained.some((x) => x.what.includes('value') && x.to?.kind === 'value') ? '. A value that the script takes afresh from an earlier answer of its run needs no entry once it goes in with s.read (INTERFACE-CHECK.md)' : ''}`, cmp.unexplained.map(changeLine));
+      if (cmp.copied.length) add('gap', 'expectations', `${cmp.copied.length} changed expectation(s) now equal what the target returned in ${where}, where the check failed: an expectation moved to the result it contradicted needs approvedBy, naming where the user approved it`, cmp.copied.map((x) => (cmp.read.includes(x) ? readLine(x) : changeLine(x))));
       if (cmp.explained.length) add('verified', 'expectations', `${cmp.explained.length} expectation change(s) since ${where}, each with its reason on record; the report states them`, cmp.explained.map(changeLine));
+      if (cmp.read.length) add('verified', 'expectations', `${cmp.read.length} expectation(s) hold a value that each run read itself, asked of the same source with the same question as in ${where}: no change, although what stood there differs`, cmp.read.map(readLine));
       if (cmp.own.length) add('verified', 'expectations', `${cmp.own.length} expectation(s) name a record that this run created, or its time, where ${where} named its own: no change`, cmp.own.map(changeLine));
       if (cmp.stale.length) add('judgment', 'expectations', `expectationChanges names a check whose expectation did not change since ${where}`, cmp.stale.map((x) => `${x.id} / ${x.check}`));
       const compared = [...nowExp.keys()].filter((k) => thenExp.get(k)?.expectation && nowExp.get(k).expectation).length;
       if (!cmp.unexplained.length && !cmp.explained.length) add('verified', 'expectations', `${compared} check(s) expect what they expected in ${where}`);
-      expectationFacts = { baseline: base.id, deliveredAt: base.generatedAt, compared, changed: cmp.explained.length + cmp.unexplained.length, explained: cmp.explained.length, unexplained: cmp.unexplained.length, own: cmp.own.length, copied: cmp.copied.length };
+      expectationFacts = { baseline: base.id, deliveredAt: base.generatedAt, compared, changed: cmp.explained.length + cmp.unexplained.length, explained: cmp.explained.length, unexplained: cmp.unexplained.length, read: cmp.read.length, own: cmp.own.length, copied: cmp.copied.length };
     }
   }
 
@@ -769,6 +771,9 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
   const passedChecks = [...nowExp.values()].filter((x) => x.status === 'passed' && x.scenarioStatus === 'passed' && x.expectation?.kind === 'value');
   const selfRead = passedChecks.filter((x) => x.expectation.from === 'target-code').map((x) => `${x.id} / ${x.check}`);
   if (selfRead.length) add('judgment', 'origins', `${selfRead.length} passed check(s) expect a value read from the code under test (from target-code): each shows that the code agrees with itself and catches a later change; whether the value is right is open, and a threshold, limit or state change needs its value from a document or the user`, selfRead);
+  // A value read in another answer of the same entry: two answers of the system agree, whoever is right.
+  const twice = passedChecks.filter((x) => x.ownAnswer).map((x) => `${x.id} / ${x.check}${x.ownAnswer === 'unknown' ? ' (the code built the value it checks and names no call)' : ''}`);
+  if (twice.length) add('judgment', 'origins', `${twice.length} passed check(s) expect a value that this run read in another answer of the entry they check: each shows that two answers agree, not that either is right`, twice);
   const unsaid = passedChecks.filter((x) => x.expectation.from === undefined).map((x) => `${x.id} / ${x.check}`);
   if (unsaid.length) add('judgment', 'origins', `${unsaid.length} passed check(s) on a stated value do not say where the value came from (from): the report names the source of each`, unsaid);
 
