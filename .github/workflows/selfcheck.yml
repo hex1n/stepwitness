@@ -41,6 +41,9 @@ jobs:
       - name: Feature status and rerun tests
         if: ${{ !cancelled() }}
         run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/status.test.mjs
+      - name: Repeats that write tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/rerun.test.mjs
       - name: Capture-check tests
         if: ${{ !cancelled() }}
         run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs

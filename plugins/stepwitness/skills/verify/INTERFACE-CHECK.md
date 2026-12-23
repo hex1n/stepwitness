@@ -75,9 +75,11 @@ A scenario not matching `grep` is not run and returns `null`; its `covers` still
 as mapped. A `write` scenario without `allowWrites`
 is `skipped` and its body never runs. `body(s)` receives:
 
-- `s.call(adapter, operation, input)` → the observation `{ outcome, code, message, data, ... }`
+- `s.call(adapter, operation, input, { ids, rejection })` → the observation `{ outcome, code, message, data, ... }`
   for `ok` or `error`. An unusable call (tooling or environment) ends the scenario as
-  `blocked`; an unknown adapter name blocks it with category `plan`.
+  `blocked`; an unknown adapter name blocks it with category `plan`. The options are
+  for the write boundary: `ids` names the records that the call touches, and
+  `rejection: true` says that the system must reject it.
 - `s.check(name, observation, expectation)` → records one check. To judge a value
   that the code built, pass `{ ...observation, data: value }`. `expectation` is
   `{ type: 'specified'|'derived', basis, value, compare }` or `{ type: 'observed', compare }`.
@@ -408,6 +410,11 @@ another environment names it as `target` in the adapter config file.
 because the run did not mean to write. With it, a call that the send point
 refuses makes its scenario `blocked`.
 
+Once the needed records exist, a further call of a creating operation goes out only
+when the system must reject it. A case whose stated result is an `error` says so by
+itself. A script passes `rejection: true`. RESULTS-FORMAT.md, "The send point", gives
+the limits.
+
 Both sides of a comparison are decided before either is sent. When the boundary
 refuses one side, neither goes out.
 
@@ -415,7 +422,7 @@ The result of an attempt goes on the ledger:
 
 | The call | Recorded outcome |
 |---|---|
-| Returned a business result | `answered`, with `rejected` for a business error. |
+| Returned a business result | `answered`, with `rejected` for a business error. With `createdId` in the facts, each new ID in the answer is registered as created. |
 | Timed out, exited with an error, or returned unusable output | `unknown`. Reconcile the attempt as in WRITE.md. A count alone permits no retry. |
 | The adapter never started, or it answered `unavailable` with `"sent": false` | `not-sent`. The attempt does not count against the cap. |
 

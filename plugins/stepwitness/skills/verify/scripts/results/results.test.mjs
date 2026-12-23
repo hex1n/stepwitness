@@ -15,7 +15,7 @@ import { closePlan, closeRun } from './close.mjs';
 import { pinPlan } from '../plan-check/pin.mjs';
 import { parseCloseArgs } from './cli.mjs';
 import { parseLedgerFields } from './cli.mjs';
-import { PROPERTIES, createScope, effectsProblems, effectsText, openBoundary, readLedger, writeFacts } from './boundary.mjs';
+import { PROPERTIES, createScope, effectsProblems, effectsText, idsAt, openBoundary, readLedger, writeFacts } from './boundary.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'results-'));
@@ -1223,6 +1223,60 @@ test('boundary: a call may touch only records that this run created and still ho
   assert.throws(() => b.record('note', {}), /record type must be one of/);
 });
 
+test('boundary: once the needed records exist only a call that must be rejected goes out, within the rejections stated; one that the system accepts is over the limit and ends it', () => {
+  const limits = { maxAttempts: 6, creates: 1, expectedRejections: 2 }, w = writeRun([GET, CREATE({ limits }), DELETE]);
+  w.approve();
+  const b = w.open({ guards: idGuard }), go = (over, answer) => { const d = b.admit(call('create', { input: over, ...over })); if (d.ok && answer) b.settle(d.callId, answer); return d; };
+  go({ scenario: 'one' }, { outcome: 'answered', created: ['N-1'] });
+  assert.deepEqual(w.ledger().slice(-2).map((r) => [r.type, r.ids ?? r.id]), [['result', ['N-1']], ['created', 'N-1']]);
+  // A plain second creation stays here, before and after.
+  assert.equal(go({ scenario: 'two' }).code, 'creates');
+  const bad = go({ scenario: 'bad', rejection: true }, { outcome: 'answered', rejected: true });
+  assert.deepEqual([bad.ok, w.ledger().find((r) => r.callId === bad.callId).expects], [true, 'rejection']);
+  assert.deepEqual(writeItems(close(w), 'gap').filter((g) => /more was created/.test(g)), []);
+  // The system accepts the next one: the record is registered, the run is over its limit, and nothing more of the kind goes out.
+  const wrong = go({ scenario: 'worse', rejection: true }, { outcome: 'answered', created: ['N-2'] });
+  assert.equal(wrong.ok, true);
+  assert.match(go({ scenario: 'third', rejection: true }).reason, new RegExp(`the system accepted ${wrong.callId}, which had to be rejected: remove what it created and send no other`));
+  const said = close(w);
+  assert.match(writeItems(said, 'gap').join('\n'), /more was created than the scope version states as needed -- E-create: 2 record\(s\) created, 1 needed/);
+  assert.match(writeItems(said, 'gap').join('\n'), /created, and not shown removed[^\n]*N-2/);
+  assert.match(writeItems(said, 'judgment').join('\n'), /sent to be rejected, and the system accepted it[^\n]*worse/);
+  assert.equal(b.admit(call('delete', { input: { id: 'N-2' } })).ok, true);
+});
+
+test('boundary: how many rejected calls may follow the creations comes from the scope, and an approval whose request did not say so covers none', () => {
+  const after = (limits, { old = false, shared = true, answered = 0 } = {}) => {
+    const w = writeRun([CREATE({ limits: { maxAttempts: 9, creates: 1, ...limits }, ...(!shared && { effects: [{ landing: 'own', shared: false }] }) })], { shared });
+    const a = shared ? w.approve(['E-create']) : createScope({ runDir: w.run, operations: ['E-create'], basis: 'local' });
+    if (old) {
+      // A version of an earlier release lacks the mark; its hash on the ledger is that of the file as it was.
+      const { rejectionsPastCreates, ...scope } = a.scope;
+      assert.equal(rejectionsPastCreates, true);
+      fs.writeFileSync(a.file, JSON.stringify(scope));
+      const file = path.join(w.run, 'ledger.jsonl'), [head, line] = fs.readFileSync(file, 'utf8').trim().split('\n');
+      fs.writeFileSync(file, `${head}\n${JSON.stringify({ ...JSON.parse(line), sha256: crypto.createHash('sha256').update(fs.readFileSync(a.file)).digest('hex') })}\n`);
+    }
+    const b = w.open();
+    b.settle(b.admit(call('create')).callId, { outcome: 'answered', created: ['N-1'] });
+    for (let i = 0; i < answered; i++) b.settle(b.admit(call('create', { rejection: true, scenario: `r${i}` })).callId, { outcome: 'answered', rejected: true });
+    return b.admit(call('create', { rejection: true, scenario: 'last', dry: true }));
+  };
+  assert.match(after({}).reason, /to send a call that must be rejected, state limits\.expectedRejections/);
+  assert.match(after({ expectedRejections: 2 }, { answered: 2 }).reason, /2 of 2 expected rejection\(s\) are used/);
+  assert.equal(after({ expectedRejections: 2 }, { answered: 1 }).ok, true);
+  assert.equal(after({ expectedRejections: 1, maxAttempts: 1 }).code, 'attempts');
+  assert.match(after({ expectedRejections: 1 }, { old: true }).reason, /scope A1 rests on a request that did not say/);
+});
+
+test('boundary: createdId belongs to a creation; it finds the IDs in the answer, and an ID that is no exact number is left out', () => {
+  assert.match(effectsProblems({ format: 'effects/1', operations: [CREATE({ createdId: '' })] })[0], /createdId is the path/);
+  assert.match(effectsProblems({ format: 'effects/1', operations: [{ ...DELETE, createdId: 'id' }] })[0], /with records "creates"/);
+  assert.deepEqual(idsAt({ id: 7 }, 'id'), ['7']);
+  assert.deepEqual(idsAt({ page: { items: [{ id: 'a' }, { id: 'b' }, {}, { id: 'a' }] } }, 'page.items[].id'), ['a', 'b']);
+  assert.deepEqual([idsAt(null, 'id'), idsAt({ id: 2 ** 60 }, 'id'), idsAt({ id: null }, 'id')], [[], [], []]);
+});
+
 test('boundary: an effect found after a call stays uncovered for that call; the version fixed afterwards covers only the calls after it', () => {
   const w = writeRun([GET, CREATE({ records: 'none', limits: { maxAttempts: 3 }, cleanup: [] })]);
   w.approve(['E-create']);
@@ -1456,7 +1510,7 @@ test('effects: the table and the request are generated from the facts, with caps
   assert.match(text, /The project declares no adoption of the four-property rule\./);
   assert.match(text, /\| E-create \| test, app \| create \| table orders \(shared\) \| fails \| holds \| holds \| holds \|/);
   assert.match(text, /- Limit, a cap: at most 2 send attempt\(s\), retries included; 1 record\(s\) to create\n- Business rejections expected: 3, an estimate, not a cap/);
-  assert.match(text, /## Authorization request\n\nRun feat\/20261214-0100 asks to send[^\n]*\n\n- E-create create via app on test: lands on table orders \(shared\); at most 2 attempt\(s\), 1 record\(s\) created; 3 business rejection\(s\) expected, an estimate; cleanup: [^\n]*; properties that do not hold or are not judged: own \(fails\)\n/);
+  assert.match(text, /## Authorization request\n\nRun feat\/20261214-0100 asks to send[^\n]*\n\n- E-create create via app on test: lands on table orders \(shared\); at most 2 attempt\(s\), 1 record\(s\) created; 3 business rejection\(s\) expected, an estimate\. Up to 3 call\(s\) must be rejected and may go out after the needed records exist\. If the system accepts one, 1 record more than the limit is created, no other such call follows, and the record is removed like the rest; cleanup: [^\n]*; properties that do not hold or are not judged: own \(fails\)\n/);
   assert.match(text, /\nRead-only operation\(s\) of the run, listed for information: E-get get via app on test\.\n/);
   const local = writeRun([CREATE({ effects: [{ landing: 'local table', shared: false }] })], { shared: false });
   assert.doesNotMatch(effectsText(local.run).join('\n'), /## Authorization request/);
@@ -1755,7 +1809,7 @@ test('close: a later change to a case table is stated on the delivered run and n
   write(r2, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r2, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount', reason: 'contract 1.3 raises the fee to 100' }] });
   r = closeAt(r2);
   assert.deepEqual([r.exitCode, expItems(r, 'verified')[0].ids], [0, ['C1 / amount: value; was {"data":{"amount":90},"outcome":"ok"}, now {"data":{"amount":100},"outcome":"ok"} -- contract 1.3 raises the fee to 100']]);
-  assert.deepEqual(r.summary.expectations, { baseline: 'feat/r1', deliveredAt: r.summary.expectations.deliveredAt, compared: 1, changed: 1, explained: 1, unexplained: 0, copied: 0 });
+  assert.deepEqual(r.summary.expectations, { baseline: 'feat/r1', deliveredAt: r.summary.expectations.deliveredAt, compared: 1, changed: 1, explained: 1, unexplained: 0, own: 0, copied: 0 });
   assert.match(fs.readFileSync(path.join(r2, 'delivery', 'facts.md'), 'utf8'), /- Expectations against delivered run feat\/r1: 1 compared, 1 changed \(1 with a reason, 0 without\)\n/);
   // A run file entry must be whole.
   write(r2, 'run.json', { ...JSON.parse(fs.readFileSync(path.join(r2, 'run.json'), 'utf8')), expectationChanges: [{ id: 'C1', check: 'amount' }] });
@@ -1850,6 +1904,36 @@ test('invariant: the changes named without a reason are exactly the changed or r
     return cmp.stale.length !== staleWant && `stale ${cmp.stale.length}, expected ${staleWant}`;
   });
   function J(x) { return JSON.stringify(x); }
+});
+
+test('expectations: what a run made itself is taken out by its name, so the same record in another place, a second record and any other value still show', async () => {
+  const { madeBy, withoutOwn, compareExpectations, fingerprint } = await import('./expectation.mjs');
+  const runOf = (ids, id) => { const w = writeRun([CREATE({ limits: { maxAttempts: 5, creates: 5 } })]); w.approve(['E-create']); const b = w.open(); for (const x of ids) b.settle(b.admit(call('create', { scenario: 'W-01', input: x })).callId, { outcome: 'answered', created: [x] }); return madeBy(w.run, id); };
+  const made = { then: runOf(['700001', '700002', '41'], 'feat/20261201-0900'), now: runOf(['700005', '700006', '42'], 'feat/20261202-1000') };
+  const differs = (then, now, basis = ['doc', 'doc']) => {
+    const of = (value, b) => { const expectation = { kind: 'value', source: 'derived', basis: b, value: { outcome: 'ok', data: value }, rules: {} }; return new Map([['S\u0000c', { id: 'S', check: 'c', status: 'passed', scenarioStatus: 'passed', expectation, fingerprint: fingerprint(expectation), observed: null }]]); };
+    const r = compareExpectations(of(now, basis[1]), of(then, basis[0]), [], made);
+    return [r.unexplained.length, r.own.length].join();
+  };
+  const no = '0,1', yes = '1,0';
+  assert.equal(differs({ id: 700001 }, { id: 700005 }), no);
+  assert.equal(differs({ id: '700001', by: 'order 700001' }, { id: '700005', by: 'order 700005' }), no);
+  assert.equal(differs(1, 1, ['read after run feat/20261201-0900, marker m-202612010900', 'read after run feat/20261202-1000, marker m-202612021000']), no);
+  // A short number is a record only when it is the whole value.
+  assert.equal(differs({ id: 41 }, { id: 42 }), no);
+  assert.equal(differs(1, 1, ['clause 41', 'clause 42']), yes);
+  // The second record where the first stood, a record where a plain value stood, and a changed amount beside an ID.
+  assert.equal(differs({ id: 700001 }, { id: 700006 }), yes);
+  assert.equal(differs({ id: 90 }, { id: 700005 }), yes);
+  assert.equal(differs({ id: 700001, fee: 90 }, { id: 700005, fee: 100 }), yes);
+  assert.equal(differs({ id: 700001 }, { id: 700001 }), '0,0');
+  const R = seeded(43), own = ['700001', '700002', '41'], next = ['700005', '700006', '42'];
+  await holds(500, () => {
+    const at = R.int(3), to = R.int(3), extra = R.int(50) + 100, other = R.chance(0.5) ? extra : extra + 1;
+    const want = at === to && extra === other ? no : yes, got = differs([own[at], extra], [next[to], other]);
+    return got !== want && `${own[at]},${extra} -> ${next[to]},${other}: ${got}, expected ${want}`;
+  });
+  assert.equal(withoutOwn(null, made.now), null);
 });
 
 // ---------- where a stated value came from ----------

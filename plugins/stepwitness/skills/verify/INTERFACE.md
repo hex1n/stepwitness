@@ -83,6 +83,8 @@ runner writes the shared `scenario-results/1` format. Give the run its ID with
 - `--allow-writes` opens writes for the whole run. It is not an authorization. Use
   `--grep` to select only the cases whose four properties hold, or that the user
   authorized.
+- A creation says where its answer holds the new ID (`createdId`), and the script that
+  removes the records is listed in `repeat.json`. A repeat then runs whole by itself.
 - Each runner command writes its own `results.json`. Give each command of a run
   its own `--out` directory. The delivery reads all of them.
 - After a write, read back the stored state for the selected record and for an
@@ -121,6 +123,9 @@ runner writes the shared `scenario-results/1` format. Give the run its ID with
 - Record each change in the run file's `expectationChanges`, with the scenario,
   the check and the reason. `results close` compares every check with the last
   delivered run of the feature: a change without its entry is a gap.
+- The ID of a record that the run created needs no entry when the ledger holds it:
+  register the record, then expect its ID. The close compares such IDs by what created
+  them. An expectation that also changes in another part still needs its entry.
 - A new expectation that equals what the target returned where the check failed
   before needs `approvedBy`, naming where the user approved it. Moving an
   expectation to the result it contradicted hides a defect unless the user

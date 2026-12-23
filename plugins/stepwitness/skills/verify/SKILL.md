@@ -49,8 +49,8 @@ review or handoff is needed except in the Formal plan row.
 
 ### Four properties
 
-On shared targets, only the project's declared rule can allow a write without
-asking. Establish Own, Contained, Needed and Recoverable for each operation.
+On shared targets, only the project's declared rule, or the scope of a delivered run
+that the user asks to repeat, can allow a write without asking. Establish Own, Contained, Needed and Recoverable for each operation.
 Follow [the decision table](WRITE.md#four-properties) before asking or sending.
 A purely read-only test run needs no write authorization.
 
@@ -87,7 +87,7 @@ that artifact. Recover any needed section lost from context.
 | Situation | Next step |
 |---|---|
 | Interruption or compaction | [After an interruption](CONTINUE.md#after-an-interruption). Read the run file, named files and latest records. Preview the same directory. Resolve [pending writes](WRITE.md#resume-before-sending) first. Keep completed work and use fresh output paths for remaining cases. |
-| Repeat after delivery and status offers `rerun` | [RERUN.md](RERUN.md) replaces the ordinary layer and report instructions for the saved scope. It runs read-only. Add `--affected` only for a requested incremental check. Use the relevant layer for additional work. |
+| Repeat after delivery and status offers `rerun` | [RERUN.md](RERUN.md) replaces the ordinary layer and report instructions for the saved scope. It sends the saved writes again. Add `--affected` only for a requested incremental check. Use the relevant layer for additional work. |
 | Other continuation of a delivered report | [CONTINUE.md](CONTINUE.md). Start a new directory, carry decisions and data obligations, then use Plan execution or the prior layer. |
 | Scenario plan | For `plan`, a whole feature, a changed requirement or a coverage question, use [SCENARIOS.md](SCENARIOS.md) and [Inventory](RESULTS-FORMAT.md#inventory). Keep stable IDs, the source and its total. List the independently testable outcomes first, then bind [required checks](RESULTS-FORMAT.md#required-checks) to each. No review or handoff. A plan never replaces page exploration. |
 | Harness | For `harness` or a missing recipe use [HARNESS.md](HARNESS.md). For a page add [Page driver](PAGE.md#3-page-driver) and [CLIENT.md](CLIENT.md). Apply the run and write rules to the proof. |
@@ -110,7 +110,8 @@ write `*` into its own `.gitignore`. Leave project ignore files alone.
 - Keep repeatable checks, inputs and expectations in `scenarios/{feature}/`.
   Pass target, sample and run marker as arguments. Keep run-specific IDs and
   times out of the code. Confirm project test discovery skips these files.
-  Report each file and invocation.
+  Report each file and invocation. List scripts, and the cleanup above all, in
+  [repeat.json](RESULTS-FORMAT.md#scripts-of-a-repeat) so that a repeat runs them.
 - Keep formal plans in `plans/{feature}/{yyyymmdd}-{feature}-e2e-test-plan.md`
   with receipts, resolution and check records beside them.
 - Use `runs/{feature}/{yyyymmdd-hhmm}/` in local time. Add `-2`, `-3` on collision.

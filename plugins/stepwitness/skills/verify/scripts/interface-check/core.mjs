@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
 import { refused, stdioFiles } from '../results/child.mjs';
-import { openGate } from '../results/boundary.mjs';
+import { idsAt, openGate } from '../results/boundary.mjs';
 import { assertNotSealed, buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 // The results format, counts and coverage are shared by every layer; re-exported for existing importers.
@@ -540,13 +540,14 @@ export function checkRemarks(remarks, where) {
  * a call traced read-only goes out, a state-changing call goes out under a scope version with its attempt on the ledger,
  * and any other call is not sent and blocks the scenario. A target that no run.json calls unshared counts as shared. With a
  * `boundary` (the write boundary of the run directory) every call is decided so, whatever its target. `targets` maps an
- * adapter name to its environment when it is not `target`.
+ * adapter name to its environment when it is not `target`. `held` maps the ID of a scenario that may not be sent to the reason:
+ * it is blocked and its body does not run. `openReads` lets a read on a target of the run's own go out untraced beside a boundary.
  */
 export function openRun(options) {
   const o = { layer: 'interface', log: console.log, allowWrites: false, updateBaseline: false, ...options };
   // Admission and the resulting evidence must agree on each adapter's target.
   const targets = Object.fromEntries(Object.entries(o.adapters ?? {}).map(([name, adapter]) => [name, o.targets?.[name] ?? adapter.target]));
-  const gate = openGate(o.outDir, { boundary: o.boundary, targets: [o.target ?? null, ...Object.values(targets).filter(Boolean)] });
+  const gate = openGate(o.outDir, { boundary: o.boundary, openReads: o.openReads, targets: [o.target ?? null, ...Object.values(targets).filter(Boolean)] });
   const receipted = o.runId !== undefined;
   if (receipted) checkRunId(o.runId);
   const startedAt = new Date().toISOString();
@@ -587,6 +588,7 @@ export function openRun(options) {
       remark: (text) => remarks.push(text),
       /** The write boundary of the run, or null: scenario code registers what it created and records read-backs and cleanup on it. */
       get boundary() { return gate.boundary; },
+      /** One call. opts: `ids`, the records that it touches; `rejection: true` when the system must reject it. */
       async call(adapterName, operation, input, opts = {}) {
         const obs = await invoke(adapterFor(adapterName), adapterName, operation, input, opts);
         logCall(obs);
@@ -640,8 +642,8 @@ export function openRun(options) {
     }
 
     // The decision on one call at the point of sending; null when nothing has to be decided.
-    function decide(adapterName, operation, input, { ids, dry = false } = {}) {
-      return gate.decide({ target: targets[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, dry });
+    function decide(adapterName, operation, input, { ids, rejection = false, dry = false } = {}) {
+      return gate.decide({ target: targets[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, kind, rejection, dry });
     }
 
     function notSent(adapterName, operation, input, reason) {
@@ -659,7 +661,7 @@ export function openRun(options) {
         // A business result settles the attempt. Anything else leaves it unknown: a timeout does not show that nothing happened.
         // So does an adapter that never started, or one that states the request was not sent (`sent: false`).
         const neverStarted = !obs.usable && (/^adapter did not start/.test(obs.reason ?? '') || obs.sent === false);
-        gate.boundary.settle(pass.callId, obs.usable ? { outcome: 'answered', rejected: obs.outcome === 'error' } : { outcome: neverStarted ? 'not-sent' : 'unknown', detail: obs.reason });
+        gate.boundary.settle(pass.callId, obs.usable ? { outcome: 'answered', rejected: obs.outcome === 'error', ...(obs.outcome === 'ok' && pass.createdId && { created: idsAt(obs.data, pass.createdId) }) } : { outcome: neverStarted ? 'not-sent' : 'unknown', detail: obs.reason });
       }
       return obs;
     }
@@ -692,7 +694,9 @@ export function openRun(options) {
       return c;
     }
 
-    if (kind === 'write' && !o.allowWrites) {
+    if (o.held?.has(id)) {
+      thrown = new Blocked('authorization', `not sent: ${o.held.get(id)}`);
+    } else if (kind === 'write' && !o.allowWrites) {
       thrown = 'skip';
     } else {
       try { await body(s); } catch (e) {

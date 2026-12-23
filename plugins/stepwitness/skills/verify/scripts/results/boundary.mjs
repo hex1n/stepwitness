@@ -15,7 +15,7 @@ export const SCOPE_DIR = 'scope';
 export const LEDGER_FILE = 'ledger.jsonl';
 const VERDICTS = ['read-only', 'writes', 'unknown'];
 export const PROPERTIES = ['own', 'contained', 'needed', 'recoverable'];
-const BASES = ['approval', 'rule', 'local'];
+const BASES = ['approval', 'rule', 'local', 'repeat'];
 const OUTCOMES = ['not-sent', 'answered', 'unknown'];
 const isText = (x) => typeof x === 'string' && x.trim() !== '';
 const texts = (x) => Array.isArray(x) && x.length > 0 && x.every(isText);
@@ -58,6 +58,7 @@ export function effectsProblems(e) {
     if (!(['creates', 'own', 'none'].includes(o.records) || texts(o.records?.fixed))) bad.push(`${at}: records must be "creates", "own", "none" or { "fixed": [record IDs] }`);
     if (!(Number.isInteger(o.limits?.maxAttempts) && o.limits.maxAttempts > 0)) bad.push(`${at}: limits.maxAttempts is the cap on send attempts, a positive integer`);
     if (o.records === 'creates' && !(Number.isInteger(o.limits?.creates) && o.limits.creates > 0)) bad.push(`${at}: limits.creates is how many records the run needs to create, a positive integer`);
+    if (o.createdId !== undefined && !(isText(o.createdId) && o.records === 'creates')) bad.push(`${at}: createdId is the path of the created record's ID in the data of the answer, for an operation with records "creates"`);
     if (o.limits?.expectedRejections !== undefined && !isCount(o.limits.expectedRejections)) bad.push(`${at}: limits.expectedRejections must be a count`);
     if (o.limits?.rejectionsAreLimit === true && !isCount(o.limits.expectedRejections)) bad.push(`${at}: limits.rejectionsAreLimit needs limits.expectedRejections`);
     if (!Array.isArray(o.cleanup) || !o.cleanup.every(isText) || (o.records === 'creates' && !o.cleanup.length)) bad.push(`${at}: cleanup lists how what the call leaves is removed and read back`);
@@ -92,7 +93,7 @@ function loadFacts(dir) {
 }
 
 /** What a scope version fixes of one operation: where it goes, what it lands on, which records it may touch, and its limits. */
-function snapshot(row, run) {
+export function snapshot(row, run) {
   const t = run.targets.find((x) => x.environment === row.target);
   if (!t) throw new Error(`${row.id} names target ${row.target}; run.json does not`);
   const effects = row.effects.map((x) => ({ landing: x.landing, shared: x.shared })).sort((a, b) => a.landing.localeCompare(b.landing));
@@ -106,7 +107,7 @@ function snapshot(row, run) {
 const FIXED = [['target', 'the target'], ['entry', 'the entry'], ['operation', 'the operation'], ['verdict', 'the trace verdict'], ['effects', 'where it lands'],
   ['targetShared', 'whether the target is shared'], ['records', 'which records it may touch'], ['limits', 'its limits']];
 /** The parts of an operation that differ between what a version fixed and the facts now on record. */
-const differences = (then, now) => FIXED.filter(([k]) => JSON.stringify(then[k]) !== JSON.stringify(now[k])).map(([, what]) => what);
+export const differences = (then, now) => FIXED.filter(([k]) => JSON.stringify(then[k]) !== JSON.stringify(now[k])).map(([, what]) => what);
 
 // ---------- the ledger ----------
 
@@ -147,7 +148,7 @@ export function ledgerState(records) {
   for (const r of records) {
     if (r.type === 'scope') scopes.push(r);
     else if (r.type === 'attempt') { const a = { ...r, outcome: undefined, rejected: false, resolved: null }; attempts.push(a); byCall.set(r.callId, a); }
-    else if (r.type === 'result') { const a = byCall.get(r.callId); if (a) Object.assign(a, { outcome: r.outcome, rejected: r.rejected === true, resultSeq: r.seq, detail: r.detail }); }
+    else if (r.type === 'result') { const a = byCall.get(r.callId); if (a) Object.assign(a, { outcome: r.outcome, rejected: r.rejected === true, resultSeq: r.seq, detail: r.detail, named: r.ids ?? [] }); }
     else if (r.type === 'created') { const c = { id: String(r.id), callId: r.callId, operation: byCall.get(r.callId)?.operation ?? null, seq: r.seq, cleaned: null, absent: null, kept: null }; created.push(c); byId.set(c.id, c); }
     // A cleanup resets the read-back: only a read after it shows that the record is gone.
     else if (r.type === 'cleaned') { const c = byId.get(String(r.id)); if (c) { c.cleaned = r.seq; c.absent = null; } }
@@ -165,7 +166,19 @@ export function ledgerState(records) {
 }
 
 /** An attempt whose effect is not known: no result came back, or the result was lost, and no read-back has settled it. */
-const unsettled = (a) => (a.outcome === undefined || a.outcome === 'unknown') && !a.resolved;
+export const unsettled = (a) => (a.outcome === undefined || a.outcome === 'unknown') && !a.resolved;
+/** A creation that the system accepted and no registered record stands for: what it made, if anything, is not on record. */
+const unregistered = (state, a, row) => row?.records === 'creates' && a.outcome === 'answered' && !a.rejected && a.lastRead?.found !== 0
+  && !state.created.some((c) => c.callId === a.callId) && !(a.named?.length && a.named.every((id) => state.created.some((c) => c.id === id)));
+/** A call that the case expected to be rejected, and that the system accepted. */
+const wronglyAccepted = (a) => a.expects === 'rejection' && a.outcome === 'answered' && !a.rejected;
+
+/** The IDs at `at` in the data of an answer; `[]` stands for every element. A number too long to be exact is no ID. */
+export function idsAt(data, at) {
+  let here = [data];
+  for (const key of at.split('.').flatMap((k) => k.split(/(\[\])/).filter(Boolean))) here = here.flatMap((v) => (key === '[]' ? (Array.isArray(v) ? v : []) : v !== null && typeof v === 'object' && Object.hasOwn(v, key) ? [v[key]] : []));
+  return [...new Set(here.filter((v) => isText(v) || Number.isSafeInteger(v)).map(String))];
+}
 
 // ---------- scope versions ----------
 
@@ -194,6 +207,12 @@ function basisProblem(v, dir, effects, guardsFile) {
     if (p && (!fs.existsSync(at(p)) || sha256File(at(p)) !== p.sha256)) return `the ${what} it cites is gone or changed`;
   }
   if (s.basis.kind === 'rule') { const why = ruleProblem(effects, dir); if (why) return why; }
+  if (s.basis.kind === 'repeat') {
+    const file = at(s.basis.source);
+    if (!fs.existsSync(file) || sha256File(file) !== s.basis.source.sha256) return `the scope of ${s.basis.run} that it repeats is gone or changed`;
+    const why = sourceProblem(file, null);
+    if (why) return why;
+  }
   if (s.plan) {
     if (!fs.existsSync(at(s.plan)) || sha256File(at(s.plan)) !== s.plan.sha256) return 'the plan receipt it cites is gone or changed';
     const p = checkPlanReceipt(at(s.plan));
@@ -206,9 +225,43 @@ function basisProblem(v, dir, effects, guardsFile) {
   return null;
 }
 
+/** Why a scope version of a delivered run cannot stand for a repeat, or null. `guards`: the module that the repeat loads, null when only the texts behind the version count. */
+function sourceProblem(file, guards) {
+  const dir = path.dirname(path.dirname(file)), version = path.basename(file, '.json'), name = `scope ${version} of ${path.basename(dir)}`;
+  let pinned;
+  try { pinned = readJson(path.join(dir, 'delivery', 'summary.json')).files.find((f) => f.path === `${SCOPE_DIR}/${version}.json`)?.sha256; } catch { /* no delivery */ }
+  if (deliveredBy(dir) !== 'final' || !pinned) return `${name} is not part of a delivered run`;
+  const { records } = readLedger(dir), v = readScopes(dir, records).find((x) => x.version === version), f = loadFacts(dir);
+  if (!v || v.problems.length || sha256File(file) !== pinned) return `${name}: ${v?.problems[0] ?? 'it changed after the delivery'}`;
+  if (f.problems.length) return `${name}: ${f.problems[0]}`;
+  const why = basisProblem(guards === null ? { ...v, scope: { ...v.scope, guards: null } } : v, dir, f.effects, guards ?? undefined);
+  return why && `${name}: ${why}`;
+}
+
+/** The newest scope version of a run that covers an operation, given by its target, entry and operation: { file, version, fixed, basis, guards }, or null. An effect found after it leaves none. */
+export function coveringScope(dir, call) {
+  const { records } = readLedger(dir), v = readScopes(dir, records).findLast((x) => x.scope?.operations.some((o) => keyOf(o) === keyOf(call)));
+  if (!v) return null;
+  const fixed = v.scope.operations.find((o) => keyOf(o) === keyOf(call));
+  if (records.some((r) => r.type === 'discovery' && r.operation === fixed.id && r.seq > v.seq)) return null;
+  // A repeat of a repeat goes back to the version that the user, the rule or the local target stood behind.
+  const root = v.scope.basis.kind === 'repeat' ? path.resolve(scopeDir(dir), v.scope.basis.source.path) : v.file;
+  return { file: root, run: path.basename(path.dirname(path.dirname(root))), version: path.basename(root, '.json'), fixed, basis: v.scope.basis.of ?? v.scope.basis.kind, guards: v.scope.guards && path.resolve(scopeDir(dir), v.scope.guards.path) };
+}
+
+/** Why an operation as it now stands may not be sent on what an earlier run's version covered, or null. */
+export function repeatProblem(source, row, run, guards) {
+  const now = snapshot(row, run), t = run.targets.find((x) => x.environment === row.target);
+  if (t.restricted === true) return `${row.target} is restricted: every write there needs the user's direction for this run`;
+  const diff = differences(source.fixed, now);
+  if (diff.length) return `it is not what scope ${source.version} of ${source.run} covered (${diff.join(', ')})`;
+  return sourceProblem(source.file, guards);
+}
+
 /**
- * Fix a version of the scope that may be sent. options: { runDir, operations: [effects ID], basis: 'approval' | 'rule' | 'local',
- * request, reply (files with the request sent and the user's reply), plan (a plan receipt), guards (the project's guard module) }.
+ * Fix a version of the scope that may be sent. options: { runDir, operations: [effects ID], basis: 'approval' | 'rule' | 'local' | 'repeat',
+ * request, reply (files with the request sent and the user's reply), plan (a plan receipt), guards (the project's guard module),
+ * source (for a repeat: what coveringScope gave for the operations) }.
  * The version copies the listed operations from effects.json as they stand, is written once and never rewritten, and its
  * hash goes on the ledger. Returns { version, file, scope }.
  */
@@ -216,7 +269,7 @@ export function createScope(options) {
   return withRunLock(options.runDir, () => fixScope(options));
 }
 
-function fixScope({ runDir, operations, basis, request, reply, plan, guards }) {
+function fixScope({ runDir, operations, basis, request, reply, plan, guards, source }) {
   const dir = path.resolve(runDir);
   assertOpen(dir);
   const { run, effects, problems } = loadFacts(dir);
@@ -233,8 +286,17 @@ function fixScope({ runDir, operations, basis, request, reply, plan, guards }) {
   const shared = snaps.filter((s) => s.shared).map((s) => s.id);
   fs.mkdirSync(scopeDir(dir), { recursive: true });
   const pin = (file) => ({ path: posix(path.relative(scopeDir(dir), path.resolve(file))), sha256: sha256File(file) });
-  let basisRecord, planRecord = null;
-  if (basis === 'local') {
+  let basisRecord, planRecord = null, pastCreates = true;
+  if (basis === 'repeat') {
+    if (run.prior?.intent !== 'repeat' || !source) throw new Error('a repeat basis belongs to a run of `results rerun`, and names the scope that it repeats');
+    const then = readJson(source.file);
+    for (const r of rows) {
+      const why = repeatProblem({ ...source, fixed: then.operations.find((o) => keyOf(o) === keyOf(r)) ?? {} }, r, run, guards);
+      if (why) throw new Error(`${r.id}: ${why}`);
+    }
+    pastCreates = then.basis.kind === 'local' || then.rejectionsPastCreates === true;
+    basisRecord = { kind: 'repeat', source: pin(source.file), run: then.run, version: source.version, of: then.basis.kind };
+  } else if (basis === 'local') {
     if (shared.length) throw new Error(`${shared.join(', ')} land on something shared: a local basis does not cover them`);
     basisRecord = { kind: 'local' };
   } else if (basis === 'rule') {
@@ -259,13 +321,29 @@ function fixScope({ runDir, operations, basis, request, reply, plan, guards }) {
   if (guards !== undefined && (!isText(guards) || !fs.existsSync(guards))) throw new Error(`the guards file ${JSON.stringify(guards)} does not exist`);
   const version = `A${readScopes(dir, []).length + 1}`, file = path.join(scopeDir(dir), `${version}.json`);
   const scope = { format: SCOPE_FORMAT, version, run: run.id, createdAt: new Date().toISOString(), basis: basisRecord, plan: planRecord,
-    guards: guards ? pin(guards) : null, effects: { sha256: sha256File(path.join(dir, EFFECTS_FILE)) }, operations: snaps };
+    guards: guards ? pin(guards) : null, ...(pastCreates && { rejectionsPastCreates: true }), effects: { sha256: sha256File(path.join(dir, EFFECTS_FILE)) }, operations: snaps };
   fs.writeFileSync(file, JSON.stringify(scope, null, 1) + '\n', { flag: 'wx' });
   append(dir, { type: 'scope', version, sha256: sha256File(file), basis, operations: snaps.map((s) => s.id) });
   return { version, file, scope };
 }
 
 // ---------- the send point ----------
+
+/**
+ * Why a call may not go out once the needed records exist: '' with nothing to add, a clause with the reason, or null when it
+ * may. Only a call that must be rejected may, within the rejections that the version states. When the system accepts one,
+ * one record is over the limit, and no other such call follows.
+ */
+function notPastCreates({ rejection, made, then, v, mine }) {
+  if (!rejection) return '';
+  const allowed = then.limits.expectedRejections, accepted = mine.find(wronglyAccepted), used = mine.filter((a) => a.rejected || a.expects === 'rejection').length;
+  if (accepted) return `, and the system accepted ${accepted.callId}, which had to be rejected: remove what it created and send no other`;
+  if (made > then.limits.creates) return ', more than the limit';
+  if (!allowed) return '; to send a call that must be rejected, state limits.expectedRejections and fix a new version';
+  if (used >= allowed) return `, and ${used} of ${allowed} expected rejection(s) are used`;
+  if (then.shared && !v.scope.rejectionsPastCreates) return `; scope ${v.version} rests on a request that did not say that a call which must be rejected can create one record more. Send it before the creations, or ask again`;
+  return null;
+}
 
 const digest = (input) => crypto.createHash('sha256').update(JSON.stringify(input ?? null)).digest('hex');
 function missingRegistration(state, attempt, row) {
@@ -330,11 +408,12 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
   }
 
   /**
-   * Decide one call at the point of sending. call: { target, entry, operation, input, ids, scenario, dry }.
+   * Decide one call at the point of sending. call: { target, entry, operation, input, ids, scenario, rejection, dry }.
+   * `rejection`: the case expects the system to reject the call, so it creates nothing.
    * Returns { ok: true, read: true } for a call traced read-only, { ok: true, callId, scope } for a write whose attempt
    * is now on the ledger, or { ok: false, code, reason }: nothing is sent. `dry` decides without recording.
    */
-  function admit({ target, entry, operation, input, ids, scenario, dry = false }) {
+  function admit({ target, entry, operation, input, ids, scenario, rejection = false, dry = false }) {
     const refuse = (code, reason) => ({ ok: false, code, reason });
     const { answer, f, row } = look({ target, entry, operation });
     if (answer) return answer;
@@ -374,7 +453,8 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
     }
     if (then.records === 'creates') {
       const made = st.created.filter((c) => c.operation === row.id).length;
-      if (made >= then.limits.creates) return refuse('creates', `${row.id}: ${made} of ${then.limits.creates} needed record(s) are created`);
+      const why = made >= then.limits.creates ? notPastCreates({ rejection, made, then, v, mine }) : null;
+      if (why !== null) return refuse('creates', `${row.id}: ${made} of ${then.limits.creates} needed record(s) are created${why}`);
     } else if (then.records !== 'none') {
       if (then.shared && !guard) return refuse('no-guard', `${row.id} changes existing records on something shared, and the project gives no guard for "${entry} ${operation}": with no check of the input before sending, the write stays blocked`);
       if (!Array.isArray(touched) || !touched.length) return refuse('ids', `${row.id}: name the record(s) that the call touches`);
@@ -384,8 +464,8 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
     }
     if (dry) return { ok: true, operation: row.id, scope: v.version };
     const rec = append(dir, { type: 'attempt', callId: `C-${st.attempts.length + 1}`, scope: v.version, operation: row.id, target, entry, name: operation,
-      scenario: scenario ?? null, ids: (touched ?? []).map(String), input: digest(input) });
-    return { ok: true, callId: rec.callId, scope: v.version, operation: row.id };
+      scenario: scenario ?? null, ids: (touched ?? []).map(String), input: digest(input), ...(rejection && { expects: 'rejection' }) });
+    return { ok: true, callId: rec.callId, scope: v.version, operation: row.id, ...(row.createdId && { createdId: row.createdId }) };
   }
 
   /** Append one ledger record of a type in RECORD_TYPES, after checking it against the ledger. */
@@ -407,8 +487,13 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
     dir,
     admit: (call) => look(call).answer ?? (call.dry ? admit(call) : withRunLock(dir, () => admit(call))),
     record,
-    /** What became of an attempt: 'answered' (a business result, `rejected` when it was a rejection), 'unknown', or 'not-sent' when the caller never sent it. */
-    settle: (callId, { outcome, rejected = false, detail } = {}) => record('result', { callId, outcome, ...(rejected && { rejected: true }), ...(isText(detail) && { detail }) }),
+    /** What became of an attempt: 'answered' (a business result, `rejected` when it was a rejection), 'unknown', or 'not-sent' when the caller never sent it. `created`: the IDs that the answer names; each new one is registered. */
+    settle: (callId, { outcome, rejected = false, detail, created = [] } = {}) => {
+      const rec = record('result', { callId, outcome, ...(rejected && { rejected: true }), ...(isText(detail) && { detail }), ...(created.length && { ids: created }) });
+      const known = new Set(ledgerState(readLedger(dir).records).created.map((c) => c.id));
+      for (const id of created) if (!known.has(id)) record('created', { callId, id });
+      return rec;
+    },
     register: (callId, id) => record('created', { callId, id }),
   };
 }
@@ -446,16 +531,20 @@ export function traceTemplate(calls, { whole }) {
  * The gate of an interface run that writes into `outDir`. With `boundary` given, every call is decided by it. Without one,
  * a call to a target that is not shared goes out, and any other needs its trace in the run directory's effects.json: a
  * traced read goes out, a write needs its scope, and what nobody traced stays here.
+ * `openReads`: a read case on a target that is not shared goes out without a trace also when a boundary is given.
  * decide(call) returns null (nothing to decide) or the answer of admit. notes() says what is missing, as lines.
  */
-export function openGate(outDir, { boundary, targets = [] } = {}) {
+export function openGate(outDir, { boundary, targets = [], openReads = false } = {}) {
   const dir = boundary ? boundary.dir : runDirOf(outDir), missing = new Map(), unnamed = new Set();
   let own = null;
   const readRun = () => { try { return readJson(path.join(dir, 'run.json')); } catch { return null; } };
   const current = () => boundary ?? (own ??= dir && openBoundary(dir));
   function decide(call) {
     let d = null;
-    if (boundary) d = boundary.admit(call);
+    if (boundary) {
+      d = boundary.admit(call);
+      if (openReads && call.kind === 'read' && d.code === 'no-trace' && !sharingOf(readRun(), call.target).shared) return null;
+    }
     else {
       const s = dir ? sharingOf(readRun(), call.target) : { shared: true, why: 'no run.json at or above the output directory' };
       if (!s.shared) return null;
@@ -484,6 +573,8 @@ export function openGate(outDir, { boundary, targets = [] } = {}) {
 
 // ---------- the table and the request ----------
 
+const overshoot = (o) => `Up to ${o.limits.expectedRejections} call(s) must be rejected and may go out after the needed records exist. If the system accepts one, 1 record more than the limit is created, no other such call follows, and the record is removed like the rest`;
+
 /** The four-property table and the draft of the authorization request, as markdown lines, generated from effects.json. */
 export function effectsText(runDir) {
   const dir = path.resolve(runDir), { run, effects, problems } = loadFacts(dir);
@@ -509,16 +600,17 @@ export function effectsText(runDir) {
       `- Need: ${o.need}`, `- Records: ${typeof o.records === 'string' ? o.records : `fixed: ${o.records.fixed.join(', ')}`}`,
       `- Limit, a cap: at most ${o.limits.maxAttempts} send attempt(s), retries included${o.limits.creates ? `; ${o.limits.creates} record(s) to create` : ''}`,
       ...(o.limits.expectedRejections !== undefined ? [`- Business rejections expected: ${o.limits.expectedRejections}, ${o.limits.rejectionsAreLimit ? 'a cap' : 'an estimate, not a cap'}`] : []),
+      ...(o.records === 'creates' && o.limits.expectedRejections ? [`- ${overshoot(o)}`] : []),
       `- Cleanup: ${o.cleanup.length ? o.cleanup.join('; ') : 'nothing to remove'}`,
       `- Basis to send on: ${basis === 'local' ? 'local (nothing shared)' : basis === 'rule' ? 'the project rule (all four properties hold)' : 'approval by the user'}`, '');
     if (basis === 'approval') asks.push(o);
   }
   if (asks.length) {
-    lines.push('## Authorization request', '', `Run ${run.id} asks to send the state-changing operation(s) below. Each number marked "a cap" is a limit; each estimate is marked as one.`, '',
+    lines.push('## Authorization request', '', `Run ${run.id} asks to send the state-changing operation(s) below. Each number marked "a cap" is a limit; each estimate is marked as one. A later repeat of the run sends the same again within these limits, without a new request, and creates the stated records again before its cleanup.`, '',
       ...asks.map((o) => {
         const open = PROPERTIES.filter((p) => o.properties?.[p]?.holds !== true).map((p) => `${p} (${cell(o.properties?.[p])})`);
         return `- ${o.id} ${o.operation} via ${o.entry} on ${o.target}: lands on ${o.effects.map((x) => `${x.landing}${x.shared ? ' (shared)' : ''}`).join('; ')}; at most ${o.limits.maxAttempts} attempt(s)${o.limits.creates ? `, ${o.limits.creates} record(s) created` : ''}`
-          + `${o.limits.expectedRejections !== undefined ? `; ${o.limits.expectedRejections} business rejection(s) expected, ${o.limits.rejectionsAreLimit ? 'a cap' : 'an estimate'}` : ''}; cleanup: ${o.cleanup.length ? o.cleanup.join('; ') : 'none'}; why: ${o.need}`
+          + `${o.limits.expectedRejections !== undefined ? `; ${o.limits.expectedRejections} business rejection(s) expected, ${o.limits.rejectionsAreLimit ? 'a cap' : 'an estimate'}${o.records === 'creates' && o.limits.expectedRejections ? `. ${overshoot(o)}` : ''}` : ''}; cleanup: ${o.cleanup.length ? o.cleanup.join('; ') : 'none'}; why: ${o.need}`
           + `${open.length ? `; properties that do not hold or are not judged: ${open.join(', ')}` : ''}`;
       }), '',
       ...(reads.length ? [`Read-only operation(s) of the run, listed for information: ${reads.map((o) => `${o.id} ${o.operation} via ${o.entry} on ${o.target}`).join('; ')}.`, ''] : []));
@@ -531,10 +623,10 @@ export function effectsText(runDir) {
 /**
  * What the write boundary of a run establishes, for `results close`. runs: the results files of the run directory, each
  * { rel, results }. `earlier`: the run was delivered before calls to a shared target needed a trace, so a missing one is
- * stated and not held against it. Returns { items: [{ kind, detail, ids? }], unfinished: [text], summary }; all empty for a
+ * stated and not held against it. `registers`: false for a run delivered before an accepted creation needed its record. Returns { items: [{ kind, detail, ids? }], unfinished: [text], summary }; all empty for a
  * run that wrote nothing and called nothing shared.
  */
-export function writeFacts(runDir, runs, { earlier = false } = {}) {
+export function writeFacts(runDir, runs, { earlier = false, registers = true } = {}) {
   const dir = path.resolve(runDir), items = [], unfinished = [];
   const add = (kind, detail, ids) => items.push({ kind, topic: 'writes', detail, ...(ids?.length && { ids }) });
   const calls = runs.flatMap((r) => (r.results.scenarios ?? []).filter((s) => !s.coverageOnly && s.triggered).flatMap((s) => (s.called ?? []).map((c) => ({ file: r.rel, scenario: s.id, kind: s.kind, target: c.target ?? r.results.run?.target ?? null, finishedAt: r.results.run?.finishedAt ?? null, entry: c.adapter, operation: c.operation }))));
@@ -585,7 +677,7 @@ export function writeFacts(runDir, runs, { earlier = false } = {}) {
     if (why) add('gap', `scope ${v.version}: ${why}`);
     if (s.plan && !s.plan.independent) add('judgment', `scope ${v.version}: the plan was checked by its author; the report says that no independent check was done`);
     else if (s.plan && s.plan.checked !== s.plan.plan) add('judgment', `scope ${v.version}: the plan was revised after its check; the report says whether the checker confirmed the revision`);
-    if (!why) add('verified', `scope ${v.version} (${s.basis.kind}${s.plan ? `, plan ${s.plan.path}` : ''}${s.guards ? `, guards ${s.guards.path}` : ''}) covered ${sent.filter((a) => a.scope === v.version).length} attempt(s): ${s.operations.map((o) => o.id).join(', ')}`);
+    if (!why) add('verified', `scope ${v.version} (${s.basis.kind}${s.basis.kind === 'repeat' ? ` of scope ${s.basis.version} of ${s.basis.run}, ${s.basis.of}` : ''}${s.plan ? `, plan ${s.plan.path}` : ''}${s.guards ? `, guards ${s.guards.path}` : ''}) covered ${sent.filter((a) => a.scope === v.version).length} attempt(s): ${s.operations.map((o) => o.id).join(', ')}`);
   }
 
   // Quantities, each kept apart: the cap on attempts, what was needed, what was made, the rejections expected and seen.
@@ -612,6 +704,11 @@ export function writeFacts(runDir, runs, { earlier = false } = {}) {
   }
   const settled = sent.filter((a) => (a.outcome === undefined || a.outcome === 'unknown') && a.resolved);
   if (settled.length) add('judgment', 'an attempt returned with no known outcome and was read back afterwards; the report states what the read found', settled.map((a) => `${a.callId}: ${a.resolved.found} found (${a.resolved.evidence})`));
+
+  const bare = sent.filter((a) => unregistered(st, a, rowOf.get(a.operation)));
+  if (bare.length) add(registers ? 'gap' : 'judgment', 'the system accepted a creation, and no created record is registered for it: read the state, then register each ID, or record a read-back of the call that found none', bare.map((a) => `${a.callId} (${a.operation}${a.scenario ? `, ${a.scenario}` : ''})${a.named?.length ? `: ${a.named.join(', ')}` : ''}`));
+  const accepted = sent.filter(wronglyAccepted);
+  if (accepted.length) add('judgment', 'sent to be rejected, and the system accepted it: the report states what it created and that this is gone', accepted.map((a) => `${a.callId} (${a.operation}${a.scenario ? `, ${a.scenario}` : ''})`));
 
   // What the run created is removed and read back, or stays for a stated reason.
   const left = st.created.filter((c) => !c.kept && !(c.cleaned !== null && c.absent !== null));
@@ -640,6 +737,6 @@ export function writeFacts(runDir, runs, { earlier = false } = {}) {
     if (!listed) add('gap', `the effect "${d.effect.landing}" found for ${d.operation} is not in ${EFFECTS_FILE}`);
   }
   const summary = { operations: operations.filter((o) => o.attempts || o.notSent || o.actualCreates), scopes: scopes.map((v) => ({ version: v.version, basis: v.scope?.basis.kind ?? null, operations: v.scope?.operations.map((o) => o.id) ?? [] })),
-    attempts: sent.length, unknown: open.map((a) => a.callId), created: st.created.length, left: left.map((c) => c.id), kept: st.created.filter((c) => c.kept).map((c) => c.id), discoveries: st.discoveries.length };
+    attempts: sent.length, unknown: open.map((a) => a.callId), unregistered: registers ? bare.map((a) => a.callId) : [], created: st.created.length, left: left.map((c) => c.id), kept: st.created.filter((c) => c.kept).map((c) => c.id), discoveries: st.discoveries.length };
   return { items, unfinished, summary };
 }

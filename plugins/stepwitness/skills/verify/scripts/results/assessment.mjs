@@ -30,6 +30,8 @@ export function assess(record, result, run) {
   const contract = result.pinnedCases?.[record.id];
   const caseKey = JSON.stringify([record.id, record.layer, environment, entries, kind, simulated]);
   const pathKey = JSON.stringify([caseKey, contract]);
+  // Without the entry, which a record that did not reach the system cannot name.
+  const placeKey = JSON.stringify([record.id, record.layer, result.results.run?.target ?? null, contract]);
   const checks = record.checks ?? [];
   const limits = new Set();
   const mixed = capture && entries.length > 1;
@@ -58,7 +60,7 @@ export function assess(record, result, run) {
     const ev = result.expectations.get(`${record.id}\u0000${c.name}`)?.expectation;
     return { check: c.name, status: c.status, basis: ev?.basis ?? c.basis ?? null, from: ev?.from ?? c.from ?? null, expectation: ev ?? null, diff: c.diffs?.[0] ?? null };
   });
-  return { ...record, environment, mixed, class: kind, simulated, caseKey, pathKey, limits: [...limits], limitedChecks, asserted, versions, version: versions[environment] ?? null };
+  return { ...record, environment, mixed, class: kind, simulated, caseKey, pathKey, placeKey, limits: [...limits], limitedChecks, asserted, versions, version: versions[environment] ?? null };
 }
 
 export function assessed(result, run) {
@@ -221,7 +223,13 @@ export function scenarioCounts(states) {
 // Use rechecked records, never a saved count or the earlier report's prose.
 export function scenarioComparison(items, pin, earlier, current, changed, declared) {
   const before = scenarioStates(items, earlier, pin, declared);
-  const paths = (rows) => JSON.stringify([...new Set(rows.map((s) => s.pathKey))].sort());
+  // A case that did not reach the system took no path: its verdict says so, and it makes no other path.
+  const otherPath = (a, b) => {
+    const was = a.filter((s) => s.triggered), now = b.filter((s) => s.triggered);
+    return a.some((s) => !b.some((x) => x.id === s.id)) || b.some((s) => !a.some((x) => x.id === s.id))
+      || now.some((s) => was.some((x) => x.id === s.id) && !was.some((x) => x.pathKey === s.pathKey))
+      || was.some((s) => now.some((x) => x.id === s.id) && !now.some((x) => x.pathKey === s.pathKey));
+  };
   return [...before.values()].map(({ id, state, missing }) => {
     const covers = (s) => s.covers?.includes(id);
     const a = earlier.filter(covers), b = current.filter(covers);
@@ -232,7 +240,7 @@ export function scenarioComparison(items, pin, earlier, current, changed, declar
       || [...a, ...b].some((s) => !matchesItem(pin, s.pinnedInventory, id, s.covers))) reason = '清单已变更或未固定';
     else if (a.some((s) => s.limits.includes('case changed'))) reason = '用例已变更';
     if (reason) return { id, reason };
-    if (paths(a) !== paths(b)) reason = '用例、入口或依赖不同';
+    if (otherPath(a, b)) reason = '用例、入口或依赖不同';
     return { id, state, missing, ...(reason && { reason }) };
   });
 }

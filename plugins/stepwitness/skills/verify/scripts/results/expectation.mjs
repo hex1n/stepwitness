@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { observationOfCall, resultOf } from '../interface-check/core.mjs';
+import { ledgerState, readLedger } from './boundary.mjs';
 
 /** JSON with object keys sorted, so two equal values give the same text whatever their key order. */
 export function canonical(v) {
@@ -130,21 +131,59 @@ export function numbersNotAsserted(text, asserted) {
   return [...new Set(numbersIn(text).filter((x) => !held.has(x.n) && !(x.percent && held.has(x.n / 100))).map((x) => x.text))];
 }
 
+// ---------- what a run made itself ----------
+
+/** From this many characters on, a record ID inside a longer text is taken for the record. A shorter one can be any number. */
+const ID_IN_TEXT = 6;
+
+/**
+ * What a run made and has on record, as { text, name, whole? }: each created record of its ledger by the operation and the
+ * scenario that created it and its place among them, and the ID and the time of the run. Two runs that each name their
+ * own thing in the same place expect the same. `whole`: recognised only as a whole value, not inside a longer text.
+ */
+export function madeBy(dir, runId) {
+  const { attempts, created } = ledgerState(readLedger(dir).records), count = new Map(), made = new Map();
+  for (const c of created) {
+    const a = attempts.find((x) => x.callId === c.callId);
+    if (!a || made.has(c.id)) continue;
+    const by = `${a.name} via ${a.entry} on ${a.target}${a.scenario ? `, ${a.scenario}` : ''}`, n = (count.get(by) ?? 0) + 1;
+    count.set(by, n);
+    made.set(c.id, { text: c.id, name: `<record ${n} of ${by}>`, whole: c.id.length < ID_IN_TEXT });
+  }
+  const time = /(\d{8})-(\d{4})(?:-\d+)?$/.exec(runId ?? '');
+  return [...made.values(), ...(runId ? [{ text: runId, name: '<this run>' }] : []), ...(time ? [{ text: time[0], name: '<time of this run>' }, { text: `${time[1]}-${time[2]}`, name: '<time of this run>' }, { text: time[1] + time[2], name: '<digits of the time of this run>' }] : [])]
+    .sort((a, b) => b.text.length - a.text.length);
+}
+
+const escaped = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** An expectation with everything that `made` lists replaced by its name, in the value, the basis and the input of a reference. */
+export function withoutOwn(expectation, made) {
+  if (!expectation || !made.length) return expectation;
+  const exact = new Map(made.map((m) => [m.text, m.name])), inside = made.filter((m) => !m.whole);
+  const re = inside.length && new RegExp(`(?<!\\w)(?:${inside.map((m) => escaped(m.text)).join('|')})(?!\\w)`, 'g');
+  const text = (t) => exact.get(t) ?? (re ? t.replace(re, (m) => exact.get(m)) : t);
+  const swap = (v) => (typeof v === 'string' ? text(v) : typeof v === 'number' ? exact.get(String(v)) ?? v : Array.isArray(v) ? v.map(swap)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), swap(x)])) : v);
+  return { ...expectation, ...(expectation.kind === 'value' && { value: swap(expectation.value) }), basis: swap(expectation.basis), ...(expectation.reference && { reference: swap(expectation.reference) }) };
+}
+
 const brief = (v) => { const t = canonical(v); return t.length > 80 ? `${t.slice(0, 77)}...` : t; };
 
 /**
  * Compare the expectations of this run with those of an earlier delivered run. `changes` are run.json's
- * expectationChanges ([{ id, check, reason, approvedBy? }]). Returns { explained, unexplained, copied, stale }:
+ * expectationChanges ([{ id, check, reason, approvedBy? }]). Returns { explained, unexplained, copied, own, stale }:
  * - a check whose expectation changed, or that is gone from a scenario this run judged (passed or failed), is
  *   explained by an entry with a reason, or unexplained;
  * - copied: a changed expectation whose value is what the target returned in the earlier run, where that check
  *   failed: the expectation moved to the result it once contradicted. An entry with approvedBy settles it;
+ * - own: the two differ only where each names what its own run made (`made`, a list of madeBy for each side). That is no
+ *   change, and an entry for it is not stale;
  * - stale: entries that name no change.
  * A check new in this run, or one with no expectation on either side, has no earlier version to compare.
  */
-export function compareExpectations(now, then, changes = []) {
+export function compareExpectations(now, then, changes = [], made = { now: [], then: [] }) {
   const said = new Map(changes.map((x) => [`${x.id}\u0000${x.check}`, x]));
-  const used = new Set(), explained = [], unexplained = [], copied = [];
+  const used = new Set(), explained = [], unexplained = [], copied = [], own = [];
   const judgedNow = new Set([...now.values()].filter((x) => x.scenarioStatus === 'passed' || x.scenarioStatus === 'failed').map((x) => x.id));
   for (const [key, old] of then) {
     if (!old.expectation) continue;
@@ -152,7 +191,12 @@ export function compareExpectations(now, then, changes = []) {
     let what;
     if (cur?.expectation) {
       if (cur.fingerprint === old.fingerprint) continue;
-      what = changedParts(old.expectation, cur.expectation);
+      what = changedParts(withoutOwn(old.expectation, made.then), withoutOwn(cur.expectation, made.now));
+      if (!what.length) {
+        used.add(key);
+        own.push({ id: old.id, check: old.check, what: changedParts(old.expectation, cur.expectation), from: old.expectation, to: cur.expectation });
+        continue;
+      }
     } else if (!cur && judgedNow.has(old.id)) what = ['removed'];
     else continue;
     const entry = said.get(key);
@@ -163,7 +207,7 @@ export function compareExpectations(now, then, changes = []) {
     if (value !== undefined && old.status === 'failed' && old.observed && canonical(value) === canonical(old.observed) && !entry?.approvedBy) copied.push(item);
   }
   const stale = changes.filter((x) => !used.has(`${x.id}\u0000${x.check}`));
-  return { explained, unexplained, copied, stale };
+  return { explained, unexplained, copied, own, stale };
 }
 
 /** One line per change, for the delivery: the check, what changed, and the earlier and the current value. */

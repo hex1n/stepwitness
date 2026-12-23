@@ -24,7 +24,7 @@ Use `results ledger` for each missing fact. Supply the call ID, count and
 evidence for a read-back. The executor verifies what the evidence proves.
 A new run, an expired lock or a negative query alone grants no retry. Keep a
 successful write when its script and expectation are unchanged. Reuse its data
-while debugging. Carry unsettled calls and outstanding cleanup across runs.
+while debugging. Only a repeat that the user asked for sends it again. Carry unsettled calls and outstanding cleanup across runs.
 
 ## Four properties
 
@@ -51,11 +51,13 @@ counts against `maxAttempts`.
 |---|---|
 | `local` | Neither the target nor any landing is shared. |
 | `rule` | The project declares this rule and all four properties hold. Cite its file and exact sentence. Proceed without asking. |
+| `repeat` | Made by `results rerun` alone. A delivered run of the feature fixed a scope for the operation on something shared, and the operation is still what that scope covered. Proceed without asking. RERUN.md, "Writes", gives the conditions. |
 | `approval` | On a shared target, ask once for all other writes, including any uncertain property. Without a project declaration include every in-scope read and write in that request. Pure reads need no write grant. |
 
 Ask in the user's language. Continue work independent of the answer. Save the
 request and reply in the run directory. Approval covers only the stated
-environments, landings and numbers. For each approved operation follow the
+environments, landings and numbers, and each repeat sends within them again: say in
+the request how many records a repeat creates before its cleanup. For each approved operation follow the
 Formal plan row of SKILL.md before executing it. Prepare the guards before the
 independent check. Recheck the plan if its guards or validation functions change.
 
@@ -85,9 +87,13 @@ independent check. Recheck the plan if its guards or validation functions change
 
 ## Data this run writes
 
-- Give each new record a run marker. Create exactly the declared quantity.
-  Register each ID before another write uses it. After each write read back
-  the footprint by marker and report it.
+- Give each new record a run marker. Create exactly the declared quantity. A call
+  that the case expects to be rejected can go out after it, within
+  `limits.expectedRejections`. If the system accepts one, remove that record too and
+  report that the limit was passed.
+- Register each ID before another write uses it. With `createdId` in `effects.json`
+  the runner registers it from the answer. An accepted creation with no registered
+  record is a gap. After each write read back the footprint by marker and report it.
 - Preserve a sanitized failure scene before cleanup. Delete this run's records
   after use on local and shared targets. Read the deletion back by ID. Include
   any retention of shared failure data in the authorization request.

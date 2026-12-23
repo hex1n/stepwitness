@@ -13,15 +13,16 @@ import { runSync } from './child.mjs';
 import { FORMAT, KINDS, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory, planGaps, scenariosOf } from './results.mjs';
 import { caseHashes, checkReceipt, checkRunId, deliveredBy, inventoryPin, sha256File, toolIdentity, uiSession, withRunLock } from './receipt.mjs';
 import { conclusionLines, conclusionOf, withConclusion } from './conclusion.mjs';
-import { changeLine, compareExpectations, expectationsOfRun } from './expectation.mjs';
+import { changeLine, compareExpectations, expectationsOfRun, madeBy } from './expectation.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
 /**
  * What a close holds a run to, counted up when it asks for something new. A sealed run is checked by what its own close
  * asked for. 2: a call to a shared target has its trace. 3: the conclusion of the report comes from the close.
+ * 4: a creation that the system accepted has its record registered.
  */
-const STANDARD = 3;
+const STANDARD = 4;
 export const RUN_FILE = 'run.json';
 export const OUT_DIR = 'delivery';
 const LAYERS = ['page', 'interface'];
@@ -62,6 +63,7 @@ export function runProblems(run) {
   for (const t of Array.isArray(run.targets) ? run.targets : []) {
     if (!isText(t?.environment) || !isText(t?.entry) || typeof t.shared !== 'boolean') bad.push('each target needs environment, entry and shared (true or false)');
     if (t?.simulated !== undefined && (!Array.isArray(t.simulated) || t.simulated.some((x) => !isText(x)))) bad.push('targets[].simulated lists each dependency that a stand-in replaces; an empty list states that none is');
+    if (t?.restricted !== undefined && typeof t.restricted !== 'boolean') bad.push('targets[].restricted is true for production and for any other target where each write needs the user\'s direction');
     if (t?.version !== undefined && !isText(t.version)) bad.push('targets[].version is the version that ran, as text');
     if (t?.build === undefined) continue;
     const b = t.build;
@@ -163,6 +165,12 @@ function deliveredDiffers(priorDir, then) {
   const priorFiles = walk(priorDir, (f) => f === path.join(priorDir, OUT_DIR)), now = new Map(pin(priorDir, priorFiles).map((f) => [f.path, f.sha256]));
   const was = new Map((then.files ?? []).map((f) => [f.path, f.sha256]));
   return { priorFiles, differs: [...[...was].filter(([f, h]) => now.get(f) !== h).map(([f]) => `${f}: ${now.has(f) ? 'changed' : 'gone'}`), ...[...now.keys()].filter((f) => !was.has(f)).map((f) => `${f}: added`)] };
+}
+
+/** What a delivered run left open on the systems: attempts with no known outcome, accepted creations with no record, records left or kept. */
+export function openObligations(dir) {
+  const w = writeFacts(dir, [], { registers: (finalOf(dir)?.standard ?? 1) >= 4 }).summary;
+  return [...new Set([...(w?.unknown ?? []), ...(w?.unregistered ?? []), ...(w?.left ?? []), ...(w?.kept ?? [])])];
 }
 
 const finalOf = (d) => { try { const x = JSON.parse(fs.readFileSync(path.join(d, OUT_DIR, 'summary.json'), 'utf8')); return x?.mode === 'final' ? x : null; } catch { return null; } };
@@ -477,6 +485,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
   if (run && !judged.length) add('gap', 'verdicts', 'nothing was judged: no scenario is selected');
   else if (!run && !runs.length) add('gap', 'verdicts', 'the directory holds no results file of any tool; a report in it has no tool evidence behind its verdicts');
   else if (judged.length && judged.every((s) => s.status === 'skipped')) add('gap', 'verdicts', 'every selected scenario was skipped; the run verified nothing');
+  else if (judged.length && judged.every((s) => s.status === 'skipped' || (s.category === 'authorization' && !s.triggered))) add('gap', 'verdicts', 'every selected scenario was skipped or held back before it was sent; the run verified nothing');
 
   // What stands behind the verdicts.
   for (const r of runs) {
@@ -673,7 +682,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
       if (differs.length) add('gap', 'prior', `the prior run ${then.run?.id ?? p.run} differs from what was delivered: a delivered run stays as it is`, differs);
       else add('verified', 'prior', `continues ${then.run?.id ?? p.run} (${p.intent}), delivered ${then.generatedAt}: its report and every pinned file are unchanged`);
       // What the earlier run left on the system is this run's to know before it writes.
-      const w = writeFacts(priorDir, []).summary, owed = [...(w?.unknown ?? []), ...(w?.left ?? []), ...(w?.kept ?? [])];
+      const owed = openObligations(priorDir);
       const carried = new Set((p.obligations ?? []).map((o) => o.id)), dropped = owed.filter((id) => !carried.has(id));
       if (dropped.length) add('gap', 'prior', 'the prior run left this open (a record not removed, or an attempt with no known outcome), and prior.obligations does not carry it', dropped);
       else if (owed.length) add('verified', 'prior', `the ${owed.length} open data obligation(s) of the prior run are carried: ${owed.join(', ')}`);
@@ -727,21 +736,22 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
     } else {
       const thenFiles = base.files ?? walk(base.dir, (f) => f === path.join(base.dir, OUT_DIR));
       const thenExp = expectationsOfRun(base.dir, recordsOf(base.dir, thenFiles));
-      const cmp = compareExpectations(nowExp, thenExp, run?.expectationChanges ?? []);
+      const cmp = compareExpectations(nowExp, thenExp, run?.expectationChanges ?? [], { now: madeBy(dir, run?.id), then: madeBy(base.dir, base.id) });
       const where = `delivered run ${base.id} (${base.generatedAt})`;
       if (cmp.unexplained.length) add('gap', 'expectations', `the expectation of ${cmp.unexplained.length} check(s) differs from ${where}, and run.json expectationChanges gives no reason: record each change with its reason, or restore the expectation`, cmp.unexplained.map(changeLine));
       if (cmp.copied.length) add('gap', 'expectations', `${cmp.copied.length} changed expectation(s) now equal what the target returned in ${where}, where the check failed: an expectation moved to the result it contradicted needs approvedBy, naming where the user approved it`, cmp.copied.map(changeLine));
       if (cmp.explained.length) add('verified', 'expectations', `${cmp.explained.length} expectation change(s) since ${where}, each with its reason on record; the report states them`, cmp.explained.map(changeLine));
+      if (cmp.own.length) add('verified', 'expectations', `${cmp.own.length} expectation(s) name a record that this run created, or its time, where ${where} named its own: no change`, cmp.own.map(changeLine));
       if (cmp.stale.length) add('judgment', 'expectations', `expectationChanges names a check whose expectation did not change since ${where}`, cmp.stale.map((x) => `${x.id} / ${x.check}`));
       const compared = [...nowExp.keys()].filter((k) => thenExp.get(k)?.expectation && nowExp.get(k).expectation).length;
       if (!cmp.unexplained.length && !cmp.explained.length) add('verified', 'expectations', `${compared} check(s) expect what they expected in ${where}`);
-      expectationFacts = { baseline: base.id, deliveredAt: base.generatedAt, compared, changed: cmp.explained.length + cmp.unexplained.length, explained: cmp.explained.length, unexplained: cmp.unexplained.length, copied: cmp.copied.length };
+      expectationFacts = { baseline: base.id, deliveredAt: base.generatedAt, compared, changed: cmp.explained.length + cmp.unexplained.length, explained: cmp.explained.length, unexplained: cmp.unexplained.length, own: cmp.own.length, copied: cmp.copied.length };
     }
   }
 
   // Writes: every state-changing call stood in the effect facts, went out under a fixed scope version, and what it
   // created is removed and read back. A read-only run has none of these files and gets no item.
-  const writes = writeFacts(dir, runs, { earlier: standard < 2 });
+  const writes = writeFacts(dir, runs, { earlier: standard < 2, registers: standard >= 4 });
   items.push(...writes.items);
 
   // A pass that judged little or nothing, as its evidence shows it now: the delivery states it apart from the others.

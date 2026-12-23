@@ -11,11 +11,12 @@ that part, in the same run directory.
 1. Read the output of `results status`. Under "Open", find what was never listed,
    never tested, or passed only with stand-ins. A rerun of the saved checks does
    not close these items.
-2. Run the `rerun` command that `results status` prints. Give it the request as
-   the user put it. It makes the run directory, runs the saved case tables, writes
-   `comparison.md` and prints the preview of the close. It repeats the widest saved
-   selection, not a later run of a part. If it names saved read cases that it did
-   not run, state them in the report or run them too.
+2. Check what the repeat may write, as "Writes" says. Then run the `rerun` command
+   that `results status` prints. Give it the request as the user put it. It makes
+   the run directory, runs the saved case tables with their write cases, then the
+   scripts of `repeat.json`. It writes `comparison.md` and prints the preview of the
+   close. It repeats the widest saved selection, not a later run of a part. If it
+   names saved cases that it did not run, state them in the report or run them too.
 
    If it stops because a read of a shared target has no trace, follow each
    operation that it lists from its entry to the data layer. Save the printed
@@ -25,9 +26,9 @@ that part, in the same run directory.
 
    For an incremental request, add `--affected`. Check that the saved
    assertions still express the current expectations. The command selects
-   read cases for changed or unresolved scenarios within the saved scope.
-   Review newly added IDs separately, even when the old filter matches.
-   It includes linked checks that need to run together. If no read case
+   the cases, reads and writes, for changed or unresolved scenarios within the
+   saved scope. Review newly added IDs separately, even when the old filter matches.
+   It includes linked checks that need to run together. If no case
    qualifies, report what remains open and stop the repeat. For a fresh
    verification after a fix or an unconfirmed deployment, run the full
    saved selection. A change in the system alone can escape detection.
@@ -37,19 +38,45 @@ that part, in the same run directory.
    unavailable. Unselected scenarios have no new verdict. When the entries or dependencies differ, the two results
    do not show that a defect was fixed. Check the evidence of each case
    that did not pass. Name the cause.
-4. Run each check that the output lists under "Not run by this command". The
-   harness gives its call. If you leave one out, give the reason under
-   `prior.notJudged` in `run.json`. A check under "Left out" stays out. Offer it to
-   the user as separate work.
-5. If the output lists a gap, close it as printed. Then run `close --preview`
-   again.
+4. Run each check that the output lists under "Not run in this run directory yet",
+   in that directory. The harness gives its call. If you leave one out, give the
+   reason under `prior.notJudged` in `run.json`. A check under "Left out" stays out.
+   Offer it to the user as separate work.
+5. Settle what the output lists under "Open on the systems" and "Held back". If it
+   lists a gap, close it as printed. Then run `close --preview` again. It also writes
+   `comparison.md` again, with what ran in the directory since.
 6. Write the report and deliver it with the command that the output ends with.
+
+## Writes
+
+A repeat sends the saved write cases again, on a ledger and under a scope of its
+own. Before it runs, read the traces of those operations in the saved `effects.json`
+against the code that runs now. Give each row that changed with `--effects FILE`.
+
+| The operation | The repeat |
+|---|---|
+| Nothing it touches is shared | Sends it on the `local` basis. |
+| It touches something shared, and a delivered run of the feature fixed a scope for it | Sends it without asking again. The new scope names the earlier one. The target, the entry, the landings, the record rule and the limits must be the same, and what stood behind that scope must be unchanged: the reply, the plan, the project's rule and the guards. |
+| Any other, such as a new operation, a raised limit or a changed trace | Holds it back as a first write. The case is `blocked` with its reason, and the rest goes on. Clear the reason as WRITE.md says. Then run the printed command in the same run directory. |
+
+- Each repeat creates records again, up to `limits.creates` of each operation. They
+  stand on the target until the cleanup. The output gives the number before it sends.
+- An attempt of an earlier run with no known outcome holds its operation back. Read
+  the actual state first.
+- Production and restricted targets need the user's direction for this repeat, as
+  SKILL.md says. Without it add `--reads-only`. Set `restricted` on such a target in
+  `run.json`, and no repeat writes there by itself.
+
+A cleanup often lives in a script of the project. List it in
+`scenarios/{feature}/repeat.json`, and the command runs it last, also when a case
+failed or the repeat stopped on an error. Its script saves the state of a record that
+a failed case used before it removes the record. RESULTS-FORMAT.md, "Scripts of a
+repeat", has the file. With no such script, the output names each record that stays
+and how to remove it. Remove it, record that, and add the script for the next repeat.
+A repeat that was killed leaves the same facts on its ledger. Go on in its directory.
 
 ## Limits
 
-- The command sends no write. It skips each write case. A write follows
-  "Authorization" in SKILL.md and the write boundary. Do not run a skipped write
-  case on a shared environment without its approval.
 - Do not change an expectation to make a case pass. The comparison names a case
   table that changed since the earlier run.
 - A fix needs a comparable pass of the failed case on the deployed system.

@@ -133,7 +133,7 @@ export function loadCases(file, ctx = {}) {
 
 /**
  * Run validated cases (from loadCases) and write the results. options: { dir, cases, adapters, inventory?, outDir,
- * grep?, allowWrites?, updateBaseline?, target?, log?, runId?, inputs?, boundary?, targets? }. A configuration error during the run means the validation
+ * grep?, allowWrites?, updateBaseline?, target?, log?, runId?, inputs?, boundary?, targets?, held?, openReads? }. A configuration error during the run means the validation
  * missed something, so it fails as an internal error instead of becoming a verdict.
  */
 export async function runCases(o) {
@@ -142,7 +142,7 @@ export async function runCases(o) {
     grep: o.grep, selection: o.grep ? `--grep ${o.grep.source}` : 'all',
     allowWrites: !!o.allowWrites, updateBaseline: !!o.updateBaseline, baselineDir: path.join(o.dir, 'baselines'),
     ...(o.runId !== undefined && { runId: o.runId, inputs: o.inputs }),
-    boundary: o.boundary, targets: o.targets,
+    boundary: o.boundary, targets: o.targets, held: o.held, openReads: o.openReads,
   });
   for (const c of o.cases) {
     const e = c.expect;
@@ -150,7 +150,7 @@ export async function runCases(o) {
       if (e.type === 'reference') {
         await s.compare('result', c.target, { adapter: e.adapter, operation: e.operation, input: e.input }, { compare: c.compare, expectedErrors: e.expectedErrors });
       } else {
-        const obs = await s.call(c.target.adapter, c.target.operation, c.target.input);
+        const obs = await s.call(c.target.adapter, c.target.operation, c.target.input, { rejection: e.value?.outcome === 'error' });
         s.check('result', obs, { ...e, compare: c.compare });
       }
     });
@@ -181,7 +181,7 @@ export async function runTable(opts) {
     if (!boundary) throw new Error(`--boundary ${opts.boundary}: the run directory holds no effects.json`);
   } else if (opts.guards) throw new Error('--guards goes with --boundary');
   const { exitCode } = await runCases({ dir, cases, adapters, inventory, outDir: opts.out, grep, target: opts.target, log: opts.log,
-    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'], boundary,
+    allowWrites: opts['allow-writes'], updateBaseline: opts['update-baseline'], boundary, held: opts.held, openReads: opts.openReads,
     ...(opts['run-id'] !== undefined && { runId: opts['run-id'], inputs }) });
   return exitCode;
 }

@@ -9,14 +9,14 @@ import { isEntry } from './entry.mjs';
 import { mergeFiles, writeReached } from './results.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { printStatus } from './status.mjs';
-import { rerun } from './rerun.mjs';
+import { compareRepeat, rerun } from './rerun.mjs';
 import { writePlan } from './plan.mjs';
 import { RECORD_TYPES, createScope, effectsText, openBoundary } from './boundary.mjs';
 
 const USAGE = `usage:
   node cli.mjs status [--workspace DIR] [--feature NAME]
   node cli.mjs plan --feature NAME [--workspace DIR]
-  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected] [--effects FILE]
+  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected] [--reads-only] [--effects FILE]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
                        [--evidence PATH] [--run-id ID]
@@ -26,7 +26,7 @@ const USAGE = `usage:
   node cli.mjs scope --run DIR --basis approval|rule|local --operations ID,ID... [--request FILE --reply FILE]
                      [--plan RECEIPT.json] [--guards FILE.mjs]
   node cli.mjs admit --run DIR --target ENV --entry NAME --operation NAME [--input FILE] [--ids ID,ID...]
-                     [--scenario ID] [--guards FILE.mjs] [--dry]
+                     [--scenario ID] [--guards FILE.mjs] [--rejection] [--dry]
   node cli.mjs ledger --run DIR TYPE key=value...     TYPE: ${RECORD_TYPES.join(', ')}`;
 
 /** Parse `merge` arguments: --inventory and --out take a value; the rest are results files. */
@@ -62,12 +62,23 @@ export function parseCloseArgs(argv) {
   return { run: opts.run, mode: modes[0], report: opts.report, requestFile: opts.request, outside: !!opts.outside };
 }
 
+/** The comparison of a repeat follows what ran in its directory since; a close goes on without it. */
+function refreshed(run) {
+  try { if (compareRepeat(fs.realpathSync(run))) console.log('comparison.md: written again from what the run directory holds now'); } catch (e) { console.log(`comparison.md is not refreshed: ${e.message}`); }
+}
+
+async function repeat(argv) {
+  const { 'reads-only': readsOnly, ...opts } = parseNamed(argv, ['workspace', 'feature', 'text', 'from', 'affected', 'reads-only', 'effects'], ['--affected', '--reads-only']);
+  return (await rerun({ ...opts, readsOnly })).exitCode;
+}
+
 function close(argv) {
   const o = parseCloseArgs(argv);
   if (o.plan) return closePlan({ receipt: o.plan }).exitCode;
   const request = o.requestFile ? JSON.parse(fs.readFileSync(o.requestFile, 'utf8')) : undefined;
   // A caller checking a request that produced no run directory gets that as the answer, not a usage error.
   if (o.mode === 'check' && request && !fs.existsSync(o.run)) { console.log(`no delivery: ${o.run} does not exist`); return 1; }
+  if (o.mode !== 'check') refreshed(o.run);
   return closeRun({ run: o.run, mode: o.mode, report: o.report, request, outside: o.outside }).exitCode;
 }
 
@@ -101,10 +112,10 @@ async function boundaryOf(opts) {
 /** Decide one call for a driver that is not this runner: prints the decision as one JSON line; exit 0 to send, 3 not to. */
 async function admit(argv) {
   // --dry decides without recording an attempt: a check of a scope version, not a send.
-  const dry = argv.includes('--dry'), opts = parseMergeArgs(argv.filter((a) => a !== '--dry'));
+  const opts = parseMergeArgs(argv, ['--dry', '--rejection']), { dry = false, rejection = false } = opts;
   for (const k of ['run', 'target', 'entry', 'operation']) if (!opts[k]) throw new Error(`--${k} is required`);
   const input = opts.input ? JSON.parse(fs.readFileSync(opts.input, 'utf8')) : null;
-  const d = (await boundaryOf(opts)).admit({ target: opts.target, entry: opts.entry, operation: opts.operation, input, ids: opts.ids ? list(opts.ids) : undefined, scenario: opts.scenario, dry });
+  const d = (await boundaryOf(opts)).admit({ target: opts.target, entry: opts.entry, operation: opts.operation, input, ids: opts.ids ? list(opts.ids) : undefined, scenario: opts.scenario, rejection, dry });
   console.log(JSON.stringify(d));
   return d.ok ? 0 : 3;
 }
@@ -153,7 +164,7 @@ async function main() {
   try {
     if (cmd === 'status') { process.exitCode = printStatus(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
     if (cmd === 'plan') { process.exitCode = writePlan(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
-    if (cmd === 'rerun') { process.exitCode = (await rerun(parseNamed(rest, ['workspace', 'feature', 'text', 'from', 'affected', 'effects'], ['--affected']))).exitCode; return; }
+    if (cmd === 'rerun') { process.exitCode = await repeat(rest); return; }
     if (cmd === 'effects') { process.exitCode = effects(rest); return; }
     if (cmd === 'scope') { process.exitCode = scope(rest); return; }
     if (cmd === 'admit') { process.exitCode = await admit(rest); return; }

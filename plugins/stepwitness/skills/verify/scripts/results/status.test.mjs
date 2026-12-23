@@ -592,7 +592,7 @@ test('status and rerun: a deployment after the verdicts makes them old; a rerun 
   assert.match(status(p).text, /now unknown: the command ended with exit code 3 and printed no version/);
 });
 
-test('rerun: the saved cases run again in a new directory beside the untouched earlier run; verdicts are compared, a write is not sent, and the run can be delivered', async () => {
+test('rerun: the saved cases run again in a new directory beside the untouched earlier run; verdicts are compared, a write that no run traced is held back, and the run can be delivered', async () => {
   const p = project({ answers: { a: 1, b: 2, c: 1, w: 1 }, cases: [one('A', 'a', 'OP-A'), one('B', 'b', 'OP-B'), one('C', 'c', 'OP-C'), one('W', 'w', 'OP-W', { kind: 'write' })],
     inventory: { items: [op('OP-A', 'a'), op('OP-B', 'b'), op('OP-C', 'c'), op('OP-W', 'w')] } });
   const first = await run(p, '20261201-0900');
@@ -607,7 +607,7 @@ test('rerun: the saved cases run again in a new directory beside the untouched e
   assert.match(compared, /^Both passed: 1\. Passed before, and not now: 1\. Passes now, and did not before: 1\. Not passed in either run: 1\. New in this run: 0\. Judged before and not now: 0\.$/m);
   assert.match(compared, /^- B: failed -> passed$/m);
   assert.match(compared, /^- C: passed -> failed -- .*expected 1, got 5 \[interface\/evidence\/.*\.json\]$/m);
-  assert.match(compared, /^- W: skipped -> skipped -- write scenario/m);
+  assert.match(compared, /^- W: skipped -> blocked -- not sent: w via app on test: no run traced it, so this is a first write/m);
   assert.equal(closeRun({ run: first, mode: 'check', log: quiet }).summary.items.at(-1).detail.endsWith('every pinned file are unchanged'), true);
   const done = closeRun({ run: r.run, mode: 'final', report: put(path.join(r.run, 'report.md'), '# Report\n'), log: quiet });
   assert.deepEqual([done.exitCode, done.summary.completeness], [0, 'verified-with-unfinished']);
@@ -632,7 +632,7 @@ test('rerun: it keeps what the earlier run selected, names a changed table and l
   const compared = fs.readFileSync(path.join(r.run, 'comparison.md'), 'utf8');
   assert.match(compared, /Changed since the earlier run, .*: scenarios\/feat\/cases\.json/);
   assert.match(compared, /^- P: passed in page\/results\.json$/m);
-  assert.match(compared, /^Not run by this command\. .*:\n- page\/results\.json on test: written by no tool on record$/m);
+  assert.match(compared, /^Not run in this run directory yet\. .*:\n- page\/results\.json on test: written by no tool on record$/m);
   // A check that wrote with no effect facts on record cannot run again as saved; its verdict stays open in the close.
   assert.match(compared, /^Left out: it writes, .*:\n- local\/results\.json on local: written by no tool on record$/m);
   assert.match(fs.readFileSync(path.join(r.run, 'delivery', 'facts.md'), 'utf8'), /^- L: failed in the prior run, not judged in this run$/m);
@@ -1011,12 +1011,16 @@ test('scenario revisions: an inferred operation change leaves the other step ins
   assert.equal(states.S2, 'open');
 });
 
-test('affected rerun: no saved read for a pending scenario leaves it open without creating a run', async () => {
+test('affected rerun: a pending scenario whose only case is a first write opens a run that holds it back; asked for reads alone, it creates none', async () => {
   const inventory = plan([scene('S1', 'flow', ['R1'])]);
   const p = project({ inventory, answers: { a: 1 }, cases: [one('write', 'a', 'S1', { kind: 'write' })] });
   const first = await run(p, '20261201-0900');
-  const options = { workspace: p.root, feature: 'feat', text: 'repeat', affected: true, log: quiet };
+  const options = { workspace: p.root, feature: 'feat', text: 'repeat', affected: true, readsOnly: true, log: quiet };
   assert.deepEqual(await rerun(options), { exitCode: 1, run: null });
+  const held = await rerun({ ...options, readsOnly: false });
+  assert.equal(held.exitCode, 1);
+  assert.match(fs.readFileSync(path.join(held.run, 'delivery', 'facts.md'), 'utf8'), /the run verified nothing/);
+  fs.rmSync(held.run, { recursive: true });
   put(path.join(first, 'report.md'), '# Different');
   await assert.rejects(rerun(options), /differs from its delivery/);
   assert.equal(fs.readdirSync(path.dirname(first)).length, 1);
@@ -1237,7 +1241,7 @@ test('rerun: a delivered run of a part does not become the scope, and what the r
   assert.equal(status(p).states.S1, 'failed');
   const one1 = await go({ from: part });
   assert.deepEqual(one1.calls, ['a']);
-  assert.match(fs.readFileSync(path.join(one1.r.run, 'comparison.md'), 'utf8'), /^Saved read cases outside the earlier run, so this repeat did not run them: B on test, C on test$/m);
+  assert.match(fs.readFileSync(path.join(one1.r.run, 'comparison.md'), 'utf8'), /^Saved cases outside the earlier run, so this repeat did not run them: B on test, C on test$/m);
 });
 
 test('rerun: neither of two runs holds the other, so the newest is repeated and the rest is named; a case that left the table widens nothing', async () => {
