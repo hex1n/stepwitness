@@ -48,11 +48,28 @@ function project({ inventory, cases, answers }) {
 }
 const TEST = { environment: 'test', entry: 'http', shared: true };
 const REAL = { ...TEST, simulated: [] };
+const readOnly = (dir, calls) => put(path.join(dir, 'effects.json'), { format: 'effects/1', operations: calls.map(([target, entry, operation], i) => ({ id: `E-${i + 1}`, target, entry, operation, trace: { verdict: 'read-only', basis: ['only selects'] } })) });
+/** Trace each read of the project's table in the run directory, as a run on a shared target needs it. */
+function trace(p, dir, target) {
+  const adapters = JSON.parse(fs.readFileSync(p.adapters, 'utf8')), rows = new Map();
+  for (const c of JSON.parse(fs.readFileSync(p.cases, 'utf8')).cases.filter((x) => x.kind === 'read')) {
+    for (const t of [c.target, ...(c.expect.type === 'reference' ? [{ operation: c.target.operation, ...c.expect }] : [])]) {
+      const row = { target: adapters[t.adapter]?.target ?? target, entry: t.adapter, operation: t.operation, trace: { verdict: 'read-only', basis: ['only selects'] } };
+      rows.set(JSON.stringify([row.target, row.entry, row.operation]), row);
+    }
+  }
+  if (rows.size) put(path.join(dir, 'effects.json'), { format: 'effects/1', operations: [...rows.values()].map((r, i) => ({ id: `E-${i + 1}`, ...r })) });
+}
 /** Run the project's table once in runs/feat/{name} and, unless told otherwise, deliver it. */
-async function run(p, name, { target = TEST, targets = [target], grep, deliver = true, exclusions } = {}) {
+async function run(p, name, { target = TEST, targets = [target], grep, deliver = true, exclusions, traced = true } = {}) {
   const dir = path.join(p.ws, 'runs', 'feat', name), id = `feat/${name}`;
   put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify it', mode: 'run' }, scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json', exclusions }, targets });
+  const file = path.join(dir, 'run.json'), said = fs.readFileSync(file, 'utf8');
+  if (traced) trace(p, dir, target.environment);
+  // A run of a version that sent without asking: the calls went out, and nothing on record says what they do.
+  else put(file, { ...JSON.parse(said), targets: targets.map((t) => ({ ...t, shared: false })) });
   await runTable({ cases: p.cases, adapters: p.adapters, inventory: p.inventory, out: path.join(dir, 'interface'), 'run-id': id, target: target.environment, grep, log: quiet });
+  put(file, said);
   if (deliver) closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
   return dir;
 }
@@ -129,6 +146,7 @@ test('multi-target cases inherit dependencies per call in either order and track
     const id = 'feat/' + (reverse ? '20261202-0900' : '20261201-0900'), dir = path.join(p.ws, 'runs', id);
     put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify', mode: 'run' },
       scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json' }, targets });
+    readOnly(dir, [['test', 'app', 'a'], ['service', 'api', 'a'], ['service', 'real', 'a'], ['test', 'stub', 'a']]);
     const runner = openRun({ runId: id, outDir: path.join(dir, 'interface'), adapters, target: 'test', log: quiet,
       targets: { real: 'service', file: 'local' }, inputs: [{ role: 'inventory', path: p.inventory }] });
     for (const [name, calls] of Object.entries(routes)) {
@@ -348,6 +366,7 @@ test('required checks: shared coverage alone proves no outcome and explicit name
   const id = 'feat/20261201-1120', dir = path.join(p.ws, 'runs', id);
   put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify', mode: 'run' },
     scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json' }, targets: [TEST] });
+  readOnly(dir, [['test', 'app', 'a']]);
   const runner = openRun({ runId: id, outDir: path.join(dir, 'interface'), target: 'test', log: quiet,
     inputs: [{ role: 'inventory', path: p.inventory }], adapters: { app: { fn: async () => ({ outcome: 'ok', data: 1, raw: '1' }) } } });
   await runner.scenario({ id: 'pair', title: 'pair', kind: 'read', covers: inventory.items.map((i) => i.id) }, async (s) => {
@@ -571,6 +590,37 @@ test('rerun: a call that the earlier run traced as state-changing is refused at 
   const r = await rerun({ workspace: p.root, feature: 'feat', text: 'again', log: quiet });
   const byId = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(r.run, 'interface', 'results.json'), 'utf8')).scenarios.map((s) => [s.id, s.status]));
   assert.deepEqual([byId, p.calls().filter((c) => c === 'b').length], [{ A: 'passed', B: 'blocked' }, before]);
+});
+
+test('rerun: an earlier run on a shared target with no trace is not repeated until its reads are traced; the traces then stay for the next repeat', async () => {
+  const p = project({ answers: { a: 1, b: 1 }, cases: [one('A', 'a', 'OP-A'), one('B', 'b', 'OP-B')], inventory: { items: [op('OP-A', 'a'), op('OP-B', 'b')] } });
+  await run(p, '20261201-0900', { target: REAL, traced: false });
+  const dirs = () => fs.readdirSync(path.join(p.ws, 'runs', 'feat')).length, sent = p.calls().length, go = (o) => rerun({ workspace: p.root, feature: 'feat', text: 'again', log: quiet, ...o });
+  let said;
+  await assert.rejects(go(), (e) => { said = e.message; return /^20261201-0900 called 2 operation\(s\) on a shared target with no trace on record.* No run was made\.\n.*--effects FILE:\n/.test(said); });
+  const file = path.join(p.root, 'traces.json'), facts = JSON.parse(said.slice(said.indexOf('{ "format"')));
+  put(file, facts);
+  await assert.rejects(go({ effects: file }), /--effects .*trace\.verdict must be one of/);
+  await assert.rejects(go({ effects: path.join(p.root, 'gone.json') }), /--effects .*gone\.json cannot be read: ENOENT/);
+  const [a, b] = facts.operations, read = (o) => ({ ...o, trace: { verdict: 'read-only', basis: ['Dao.select'] } });
+  put(file, { format: 'effects/1', operations: [read(a)] });
+  await assert.rejects(go({ effects: file }), /called 1 operation\(s\).*\n.*\n.*\n  .*"operation": "b"/);
+  const writes = { ...b, trace: { verdict: 'unknown', basis: ['the job is elsewhere'] }, effects: [{ landing: 'table t', shared: true }], need: 'x', records: 'none', limits: { maxAttempts: 1 }, cleanup: [] };
+  put(file, { format: 'effects/1', operations: [read(a), writes] });
+  await assert.rejects(go({ effects: file }), /traces\.json traces b via app as state-changing: case B is marked as a read/);
+  assert.deepEqual([dirs(), p.calls().length], [1, sent]);
+  put(file, { format: 'effects/1', operations: [read(a), read(b)] });
+  const r = await go({ effects: file });
+  assert.deepEqual([r.exitCode, p.calls().slice(sent)], [0, ['a', 'b']]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.run, 'effects.json'), 'utf8')).operations.map((o) => o.operation), ['a', 'b']);
+  closeRun({ run: r.run, mode: 'final', report: put(path.join(r.run, 'report.md'), '# Report\n'), log: quiet });
+  assert.equal((await go()).exitCode, 0);
+  // A repeat of the first run finds the traces where a later run left them.
+  assert.equal((await go({ from: path.join(p.ws, 'runs', 'feat', '20261201-0900') })).exitCode, 0);
+  // A target that nobody shares asks for nothing.
+  const local = project({ answers: { a: 1 }, cases: [one('A', 'a', 'OP-A')], inventory: { items: [op('OP-A', 'a')] } });
+  await run(local, '20261201-0900', { target: { environment: 'local', entry: 'http', shared: false, simulated: [] }, traced: false });
+  assert.equal((await rerun({ workspace: local.root, feature: 'feat', text: 'again', log: quiet })).exitCode, 0);
 });
 
 test('rerun: with nothing to repeat or an unusable table it says so and leaves no directory', async () => {
@@ -1149,7 +1199,7 @@ test('rerun: neither of two runs holds the other, so the newest is repeated and 
 test('rerun: what the runs after the repeated one put on record still holds', async () => {
   const hold = { holds: true, basis: ['read in the source'] }, a = one('A', 'a', 'OP-A'), b = one('B', 'b', 'OP-B');
   const p = project({ answers: { a: 1, b: 1 }, cases: [a, b], inventory: { items: [op('OP-A', 'a'), op('OP-B', 'b')] } });
-  await run(p, '20261201-0900', { target: REAL });
+  await run(p, '20261201-0900', { target: REAL, traced: false });
   // The later run changes an expectation with a reason: the repeat of the earlier one does not ask for it again.
   a.expect.value.data = 2;
   put(p.cases, { cases: [a, b] });

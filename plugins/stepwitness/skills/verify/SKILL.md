@@ -37,10 +37,11 @@ review or handoff is needed except in the Formal plan row.
   Never touch protected objects. Use entries named by the user, project or
   harness. Report how you found any other entry and ask before using it on a
   shared target. A local process reaching a shared store counts as shared.
-- Trace each shared query down to its effects before sending. Recheck when
-  the entry, environment or stores change. Treat an unknown effect as a write.
-  On discovering an untraced query stop before the next step and check its
-  landings. Follow [Writes and recovery](WRITE.md) for any possible write.
+- Trace each shared query down to its effects and put the trace into
+  `effects.json` before sending. The interface runner sends nothing else to a
+  shared target. Recheck when the entry, environment or stores change. Treat an
+  unknown effect as a write. On discovering an untraced query stop before the
+  next step and check its landings. Follow [Writes and recovery](WRITE.md) for any possible write.
 - Keep cookies, tokens, passwords and headers out of records and replies. Scan
   before sharing and scan all run records before delivery, including scripts'
   output. Keep product code, tracked files, tests and commits untouched without

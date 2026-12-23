@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases, runTable } from '../interface-check/cli.mjs';
 import { loadAdapters } from '../interface-check/core.mjs';
-import { EFFECTS_FILE, changesState, writeFacts } from './boundary.mjs';
+import { EFFECTS_FILE, EFFECTS_FORMAT, LEDGER_FILE, changesState, effectsProblems, sharingOf, traceTemplate, writeFacts } from './boundary.mjs';
 import { attemptsOf, closeRun, intactDelivery, loadResults, posix, RUN_FILE, RUN_FORMAT } from './close.mjs';
 import { sha256File } from './receipt.mjs';
 import { loadInventory } from './results.mjs';
@@ -19,14 +19,14 @@ const stampOf = (d) => `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDat
 
 /**
  * The table runs of an earlier run, one per table, adapters file and target with what each selected, and the results
- * files this command cannot repeat. `writes` marks one whose cases wrote with no effect facts on record: it cannot run
+ * files this command cannot repeat. `writes` marks one whose cases wrote in a run that kept no ledger: it cannot run
  * again as saved, because the close asks for the facts behind each write.
  */
-function jobsOf(results, traced = true) {
+function jobsOf(results, ledgered = true) {
   const jobs = new Map(), others = [];
   for (const r of results) {
     const inputs = Object.fromEntries((r.results.receipt?.inputs ?? []).map((i) => [i.role, { file: path.resolve(path.dirname(r.file), i.path), sha256: i.sha256 }]));
-    const target = r.results.run?.target ?? null, other = (why) => others.push({ file: r.rel, target, why, writes: !traced && (r.results.scenarios ?? []).some((s) => s.kind === 'write' && s.triggered) });
+    const target = r.results.run?.target ?? null, other = (why) => others.push({ file: r.rel, target, why, writes: !ledgered && (r.results.scenarios ?? []).some((s) => s.kind === 'write' && s.triggered) });
     if (r.tool !== 'interface-check' || !inputs.cases) { other(inputs.script ? `scenario code with arguments of its own: ${path.basename(inputs.script.file)}` : `written by ${r.tool ?? 'no tool on record'}`); continue; }
     const gone = ['cases', 'adapters', 'inventory'].filter((k) => inputs[k] && !fs.existsSync(inputs[k].file));
     if (gone.length || !inputs.adapters) { other(gone.length ? `its ${gone.join(' and ')} file is gone` : 'its receipt names no adapters file'); continue; }
@@ -48,15 +48,25 @@ function savedReads(r) {
   }));
 }
 
-/** The newest trace of each operation in the effect facts of `runs`, oldest first: whether it changes state, and the run. */
+const callKey = (o) => JSON.stringify([o.target, o.entry, o.operation]);
+/** The newest trace of each operation in the effect facts of `runs`, oldest first: whether it changes state, its row, and the run. */
 function tracesOf(runs) {
   const by = new Map();
   for (const r of runs) {
     let facts;
     try { facts = JSON.parse(fs.readFileSync(path.join(r.dir, EFFECTS_FILE), 'utf8')); } catch { continue; }
-    for (const o of facts.operations ?? []) if (o?.trace) by.set(JSON.stringify([o.target, o.entry, o.operation]), { writes: changesState(o), run: r.name });
+    for (const o of facts.operations ?? []) if (o?.trace) by.set(callKey(o), { writes: changesState(o), row: o, run: r.name });
   }
   return by;
+}
+
+/** The rows of a file of traces given to the repeat, by call. */
+function tracesGiven(file) {
+  let facts;
+  try { facts = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`--effects ${file} cannot be read: ${e.code ?? e.message}`); }
+  const bad = effectsProblems(facts);
+  if (bad.length) throw new Error(`--effects ${file}: ${bad.join('; ')}`);
+  return new Map(facts.operations.map((o) => [callKey(o), o]));
 }
 
 const recordsOf = (results, run) => attemptsOf(results.flatMap((r) => assessed(r, run))).records
@@ -87,7 +97,7 @@ function comparison(before, after, others, changed, left) {
   if (gone.length) lines.push('', 'Judged before and not now:', ...gone.map((s) => `- ${s.id}: ${s.rawStatus} in ${s.file}`));
   const list = (title, l) => { if (l.length) lines.push('', title, ...l.map((o) => `- ${o.file} on ${o.target ?? 'a target not named'}: ${o.why}`)); };
   list('Not run by this command. Run each in this run directory as the harness says, with its target in run.json, or give the reason under prior.notJudged:', others.filter((o) => !o.writes));
-  list('Left out: it writes, and the earlier run has no effect facts for it. Its earlier verdict stands, and the report says so. Do not repair it in this run unless the user asks:', others.filter((o) => o.writes));
+  list('Left out: it writes, and the earlier run has no record of what it sent. Its earlier verdict stands, and the report says so. Do not repair it in this run unless the user asks:', others.filter((o) => o.writes));
   return { lines, same };
 }
 
@@ -148,12 +158,13 @@ function affectedSelection(workspace, feature, all, runs, prior, jobs, versions)
 
 /**
  * Run a feature's saved checks again. options: { workspace?, feature, text (the request), from? (an earlier run directory),
- * now?, log }. The earlier run is the newest delivered one that ran a case table, passing over a run whose saved read cases
+ * effects? (a file of traces, effects/1, for the calls that no earlier run traced), now?, log }. The earlier run is the newest delivered one that ran a case table, passing over a run whose saved read cases
  * are only a part of another's: what a run left out is no smaller scope for the next. Write cases are skipped, as in any run
- * without --allow-writes; with effect facts on record, every call is also decided against them, under no scope version.
+ * without --allow-writes; with effect facts on record, every call is also decided against them, under no scope version. A
+ * read of a shared target needs its trace first: from any delivered run of the feature, or from `effects`.
  * Returns { exitCode, run }: 0 when the close preview has no gap, 1 otherwise.
  */
-export async function rerun({ workspace: given, feature, text, from, affected = false, now = new Date(), cwd, log = console.log }) {
+export async function rerun({ workspace: given, feature, text, from, affected = false, effects: effectsFile, now = new Date(), cwd, log = console.log }) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('--text is required: the request, as the user put it');
   const workspace = findWorkspace(given, cwd);
   if (!workspace) throw new Error('no .stepwitness here or above; give --workspace');
@@ -167,7 +178,7 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   // What the runs after it put on record still holds, although their narrower selection is not the one to repeat.
   const later = runs.slice(runs.indexOf(prior) + 1);
   const effects = path.join(prior.dir, EFFECTS_FILE), traced = fs.existsSync(effects);
-  let { jobs, others } = jobsOf(prior.results, traced);
+  let { jobs, others } = jobsOf(prior.results, fs.existsSync(path.join(prior.dir, LEDGER_FILE)));
 
   // Everything is read and checked before the run directory is made.
   const selected = new Set(jobs.map((j) => j.target));
@@ -207,15 +218,31 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
       return { exitCode: selection.scenarios.length ? 1 : 0, run: null };
     }
   }
-  const before = tracesOf([prior]), since = tracesOf(later);
+  const before = tracesOf([prior]), since = tracesOf(later), known = tracesOf(runs), stated = effectsFile === undefined ? new Map() : tracesGiven(path.resolve(cwd ?? '.', effectsFile));
+  const facts = traced ? JSON.parse(fs.readFileSync(effects, 'utf8')) : { format: EFFECTS_FORMAT, operations: [] }, untraced = new Map();
+  const put = (row) => {
+    const at = facts.operations.findIndex((o) => callKey(o) === callKey(row)), taken = new Set(facts.operations.map((o) => o.id));
+    let id = row.id;
+    for (let n = 2; at < 0 && taken.has(id); n++) id = `${row.id}-${n}`;
+    if (at < 0) facts.operations.push({ ...row, id }); else facts.operations[at] = { ...row, id: facts.operations[at].id };
+  };
   for (const j of jobs) {
     for (const c of j.reads.filter((x) => !j.ids || j.ids.has(x.id))) {
       for (const t of [c.target, ...(c.expect.type === 'reference' ? [c.expect] : [])]) {
-        const key = JSON.stringify([j.adapters[t.adapter].target ?? j.target, t.adapter, t.operation]), found = since.get(key);
-        // Facts of the earlier run that do not name the call stop it at the send point; no facts at all stop nothing.
-        if (found?.writes && (traced ? before.get(key)?.writes === false : true)) throw new Error(`${found.run} traced ${t.operation} via ${t.adapter} as state-changing, after ${prior.name}: case ${c.id} is marked as a read and would send it. Correct the kind of the case, then run this again`);
+        const call = { target: j.adapters[t.adapter].target ?? j.target, entry: t.adapter, operation: t.operation }, key = callKey(call), given = stated.get(key), found = since.get(key);
+        // The newest word on what the call does counts. What the earlier run itself traced as a write stops at the send point.
+        const says = given ? changesState(given) && `${effectsFile} traces ${t.operation} via ${t.adapter} as state-changing`
+          : found?.writes && before.get(key)?.writes !== true && `${found.run} traced ${t.operation} via ${t.adapter} as state-changing, after ${prior.name}`;
+        if (says) throw new Error(`${says}: case ${c.id} is marked as a read and would send it. Correct the kind of the case, then run this again`);
+        const row = given ?? (before.has(key) ? null : known.get(key)?.row);
+        if (row) put(row);
+        else if (!before.has(key) && sharingOf(prior.run, call.target).shared) untraced.set(key, call);
       }
     }
+  }
+  if (untraced.size) {
+    throw new Error([`${prior.name} called ${untraced.size} operation(s) on a shared target with no trace on record, so nothing shows that they only read. No run was made.`,
+      'Follow each from its entry to the data layer: does it write? Save this with what you found, then run the same command with --effects FILE:', ...traceTemplate([...untraced.values()], { whole: true })].join('\n'));
   }
   const targets = prior.run.targets.filter((t) => environments.includes(t.environment)).map(({ version, build, ...t }) => ({ ...t,
     ...(versions[t.environment]?.version && { version: versions[t.environment].version }),
@@ -231,7 +258,7 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
     ...(expectationChanges.length && { expectationChanges }) };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, RUN_FILE), JSON.stringify(run, null, 1) + '\n');
-  if (traced) fs.copyFileSync(effects, path.join(dir, EFFECTS_FILE));
+  if (facts.operations.length) fs.writeFileSync(path.join(dir, EFFECTS_FILE), JSON.stringify(facts, null, 1) + '\n');
 
   log(`Run ${run.id} repeats ${prior.name}: ${jobs.length} case table run(s) on ${environments.join(', ')}`);
   for (const j of jobs) {

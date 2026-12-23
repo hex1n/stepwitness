@@ -13,7 +13,12 @@ import { sha256File } from '../results/receipt.mjs';
 import { createScope, openBoundary, readLedger } from '../results/boundary.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
+/** A fresh directory. Its run file calls the targets of these tests unshared, so that a call needs no trace. */
+const tmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ifcheck-'));
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ format: 'verify-run/1', id: 'feat/r1', request: { text: 'x', mode: 'run' }, scope: { layers: ['interface'], noInventory: 'x' }, targets: ['t', 'local', 'test', 'local stub'].map((environment) => ({ environment, entry: 'app', shared: false })) }));
+  return dir;
+};
 // An adapter is any command; these run small inline Node programs.
 // Calls that must finish get a bound a loaded machine's process start cannot reach; tests that need a timeout set their own.
 const nodeAdapter = (code, timeoutMs = 120000) => ({ command: [process.execPath, '-e', code], cwd: process.cwd(), timeoutMs });
@@ -1024,6 +1029,69 @@ test('run: with a boundary a traced read goes out, and a call that is not traced
   // Without --allow-writes the write scenario was not meant to run: skipped, as before, and nothing is asked of the boundary.
   const dry = openRun({ outDir: path.join(dir, 'interface-2'), adapters: c.adapters, target: 'local', log: quiet, boundary: openBoundary(dir) });
   assert.equal((await dry.scenario({ id: 'W-1', title: 'save', kind: 'write', covers: [] }, async (s) => { await s.call('app', 'save', {}); })).status, 'skipped');
+});
+
+test('run: on a shared target a call that nobody traced stays here, whatever the case says it is; the run names what to trace, and a traced read goes out', async () => {
+  const dir = path.join(tmp(), 'run'), c = counting(), state = (targets) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ format: 'verify-run/1', id: 'feat/r1', targets })); };
+  const shared = { environment: 'test', entry: 'rpc', shared: true }, own = { environment: 'local', entry: 'rpc', shared: false };
+  const adapters = { ...c.adapters, near: { ...c.adapters.app, target: 'local' } };
+  let n = 0;
+  const go = async (body, { kind = 'read', target = 'test' } = {}) => {
+    const lines = [], out = path.join(dir, `out-${++n}`), run = openRun({ outDir: out, adapters, target, allowWrites: true, log: (l) => lines.push(l) });
+    const entry = await run.scenario({ id: 'S', title: 's', kind, covers: [] }, body);
+    run.finish();
+    return { status: entry.status, category: entry.category, reason: entry.reason, notes: lines.slice(lines.findIndex((l) => /^not sent/.test(l))).join('\n'), sent: c.seen.splice(0) };
+  };
+  const remove = (s) => s.call('app', 'remove', {}), look = async (s) => { s.check('n', await s.call('app', 'read', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } }); };
+  state([shared, own]);
+  for (const kind of ['read', 'write']) {
+    const r = await go(remove, { kind });
+    assert.deepEqual([r.status, r.category, r.sent], ['blocked', 'authorization', []]);
+    assert.match(r.reason, /^app remove: not sent: remove via app on test is not in effects\.json: trace it before the call$/);
+    // What it prints is a file to fill in, and it is no trace as it stands.
+    const file = JSON.parse(r.notes.slice(r.notes.indexOf('{ "format"')));
+    assert.deepEqual(file.operations.map((o) => [o.target, o.entry, o.operation]), [['test', 'app', 'remove']]);
+    fs.writeFileSync(path.join(dir, 'effects.json'), JSON.stringify(file));
+    assert.match((await go(remove, { kind })).reason, /trace\.verdict must be one of/);
+    fs.rmSync(path.join(dir, 'effects.json'));
+  }
+  // A comparison with one side on a shared target sends neither side.
+  const both = await go((s) => s.compare('same', { adapter: 'near', operation: 'read', input: {} }, { adapter: 'app', operation: 'read', input: {} }));
+  assert.deepEqual([both.status, both.sent], ['blocked', []]);
+  // A target of its own needs nothing, unless one of its stores is shared.
+  assert.deepEqual((await go(look, { target: 'local' })).sent, ['app read']);
+  state([shared, { ...own, build: { stores: [{ name: 'orders', shared: true }] } }]);
+  assert.deepEqual((await go(look, { target: 'local' })).sent, []);
+  // Nothing on record says whether the target is shared: it counts as shared.
+  state([shared]);
+  const unnamed = await go(look, { target: 'staging' });
+  assert.deepEqual([unnamed.status, unnamed.sent], ['blocked', []]);
+  assert.match(unnamed.notes, /^not sent: nothing on record says whether staging is shared\. Write .*run\.json: its targets name each environment/);
+  fs.rmSync(path.join(dir, 'run.json'));
+  fs.rmSync(path.join(dir, '..', 'run.json'));
+  assert.match((await go(look)).reason, /not sent: no run\.json at or above the output directory: a target that nothing on record calls unshared counts as shared/);
+  // Traced: the read goes out, and a write goes out under its scope with the attempt on the ledger, with no option given.
+  state([shared]);
+  const row = (operation, verdict, over) => ({ id: `E-${operation}`, target: 'test', entry: 'app', operation, trace: { verdict, basis: ['Service'] }, ...over });
+  const write = { effects: [{ landing: 'own table', shared: false }], need: 'one', records: 'none', limits: { maxAttempts: 1 }, cleanup: [] };
+  fs.writeFileSync(path.join(dir, 'effects.json'), JSON.stringify({ format: 'effects/1', operations: [row('read', 'read-only'), row('remove', 'writes', write)] }));
+  const read = await go(look);
+  assert.deepEqual([read.status, read.sent, fs.existsSync(path.join(dir, 'ledger.jsonl'))], ['passed', ['app read'], false]);
+  assert.match((await go(remove)).reason, /no version of the scope covers E-remove/);
+  const add = await go((s) => s.call('app', 'list', {}));
+  assert.match(add.notes, /Then add to "operations" of .*effects\.json, .*:\n  \{ "id": "R-01", "target": "test", "entry": "app", "operation": "list"/);
+});
+
+test('cli: a case table against a shared target sends only what the run directory traces', () => {
+  const dir = path.join(tmp(), 'run'), out = (n) => path.join(dir, n), file = (n, v) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, n), JSON.stringify(v)); return path.join(dir, n); };
+  file('run.json', { format: 'verify-run/1', id: 'feat/r1', targets: [{ environment: 'test', entry: 'rpc', shared: true }] });
+  const log = path.join(dir, 'sent.log'), code = `process.stdin.on('data', (d) => require('fs').appendFileSync(${JSON.stringify(log)}, JSON.parse(d).operation + '\\n')).on('end', () => console.log('{"outcome":"ok","data":1,"raw":1}'))`;
+  const adapters = file('adapters.json', { app: { command: [process.execPath, '-e', code] } });
+  const cases = file('cases.json', { cases: ['get', 'delete'].map((operation) => ({ id: operation, title: operation, kind: 'read', target: { adapter: 'app', operation, input: {} }, expect: { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: 1 } } })) });
+  file('effects.json', { format: 'effects/1', operations: [{ id: 'E-1', target: 'test', entry: 'app', operation: 'get', trace: { verdict: 'read-only', basis: ['Dao.get'] } }] });
+  const r = spawnSync(process.execPath, [path.join(here, 'cli.mjs'), 'run', '--cases', cases, '--adapters', adapters, '--out', out('interface'), '--target', 'test'], { encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stderr);
+  assert.deepEqual([fs.readFileSync(log, 'utf8'), /^PASSED +get/m.test(r.stdout), /^BLOCKED +delete/m.test(r.stdout), /^not sent: 1 operation\(s\) with no trace/m.test(r.stdout)], ['get\n', true, true, true]);
 });
 
 test('run: a write under a scope version carries its attempt in the evidence and its result on the ledger; a rejection, a timeout and an adapter that never started are told apart', async () => {

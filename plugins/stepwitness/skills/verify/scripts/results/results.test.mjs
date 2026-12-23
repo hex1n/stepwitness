@@ -480,7 +480,9 @@ test('close --check with the caller\'s request: another run, another text or a d
 
 /** One runner pass of one read through the named adapter, into `out` of the run `id` of workspace `w`. Returns the results file. */
 async function pass(w, { id = RUN, out = 'interface', adapter = 'app', target = 'local stub', reply = OK } = {}) {
-  const outDir = path.join(w.ws, 'runs', ...id.split('/'), out);
+  const dir = path.join(w.ws, 'runs', ...id.split('/')), outDir = path.join(dir, out);
+  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(path.join(dir, 'run.json'))) runFile({ ...w, run: dir }, { id, targets: [{ environment: target, entry: 'rpc', shared: false }] });
   const run = openRun({ outDir, log: () => {}, runId: id, target, inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }], adapters: { [adapter]: { fn: async () => reply } } });
   await run.scenario({ id: 'ONE', title: 'one', kind: 'read', covers: ['OP1', 'OP2'] }, async (s) => {
     s.check('n', await s.call(adapter, 'one', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { n: 1 } } });
@@ -1200,13 +1202,19 @@ const writeItems = (r, kind) => r.summary.items.filter((i) => i.topic === 'write
 test('close: a write that went out with no effect facts is a gap; through the boundary the run closes once each call has its version and what it made is removed, read back and swept', async () => {
   // No effects.json: the scenario wrote, and nothing on record covered the call.
   const bare = workspace([{ id: 'OP1', kind: 'operation', name: 'create', call: 'create' }]);
-  runFile(bare, { targets: [{ environment: 'test', entry: 'rpc', shared: true }] });
+  const says = (w, shared) => runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared }] });
+  says(bare, false);
   const plain = openRun({ outDir: path.join(bare.run, 'interface'), log: () => {}, runId: RUN, target: 'test', allowWrites: true, adapters: { app: { fn: async () => ({ outcome: 'ok', data: { id: 'N-1' }, raw: 'created' }) } },
     inputs: [{ role: 'inventory', path: bare.inv }, { role: 'cases', path: bare.cases }] });
   await plain.scenario({ id: 'W-01', title: 'create', kind: 'write', covers: ['OP1'] }, async (s) => { s.check('made', await s.call('app', 'create', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { id: 'N-1' } } }); });
+  await plain.scenario({ id: 'R-01', title: 'list', kind: 'read', covers: ['OP1'] }, async (s) => { s.check('made', await s.call('app', 'list', {}), { type: 'specified', basis: 'contract', value: { outcome: 'ok', data: { id: 'N-1' } } }); });
   plain.finish(loadInventory(bare.inv));
   cite(bare, `Drive through the app adapter. verified 2026-12-14 ([results](../runs/${RUN}/interface/results.json))`);
-  assert.deepEqual(writeItems(close(bare), 'gap'), ['a write scenario reached the system, and the run directory holds no effects.json: no trace, scope or ledger stands behind the call -- W-01 (interface/results.json)']);
+  const noFacts = 'a write scenario reached the system, and the run directory holds no effects.json: no trace, scope or ledger stands behind the call -- W-01 (interface/results.json)';
+  assert.deepEqual(writeItems(close(bare), 'gap'), [noFacts]);
+  // The run file corrected afterwards: a read that nobody traced is a gap too on a target that others use.
+  says(bare, true);
+  assert.deepEqual(writeItems(close(bare), 'gap'), [noFacts, 'called on a shared target, and no trace shows whether the call writes: trace each and put it into effects.json -- list via app on test (R-01)']);
   // A read-only run gets no item of the topic at all.
   const reads = workspace();
   runFile(reads);
@@ -1234,6 +1242,23 @@ test('close: a write that went out with no effect facts is a gap; through the bo
   assert.throws(() => boundary.record('sweep', { marker: 'run-', found: 0, evidence: 'x' }), /delivered and sealed/);
   assert.throws(() => w.approve(), /delivered and sealed/);
   assert.equal(close(w, { mode: 'check' }).exitCode, 0);
+});
+
+test('close: a run sealed before calls to a shared target needed a trace is checked by what its own close asked for', async () => {
+  const w = workspace(), says = (shared) => runFile(w, { targets: [{ environment: 'local stub', entry: 'rpc', shared }] });
+  says(false);
+  await attempt(w, 'interface', { one: OK, two: OK });
+  says(true);
+  assert.equal(writeItems(close(w), 'gap').length, 1);
+  assert.equal(close(w, { mode: 'final', report: report(w) }).exitCode, 1);
+  // The missing trace was a gap of this delivery, and stays one.
+  assert.equal(writeItems(close(w, { mode: 'check' }), 'gap').length, 1);
+  const file = path.join(w.run, 'delivery', 'summary.json'), { standard, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(standard >= 2);
+  fs.writeFileSync(file, JSON.stringify(older));
+  const r = close(w, { mode: 'check' });
+  assert.deepEqual([r.exitCode, writeItems(r, 'gap')], [0, []]);
+  assert.match(writeItems(r, 'judgment')[0], /no trace shows whether the call writes: the run was delivered before a trace was required -- one via app on local stub \(ONE\); two via app on local stub \(TWO\)$/);
 });
 
 test('close: what a run created and did not remove is named; the ledger says cleaned and the marker still finds a record is residue; kept needs a reason and, on something shared, an approval', async () => {
@@ -1284,11 +1309,13 @@ test('close: a call that is not in the facts or did not pass the send point is a
   const first = close(w);
   assert.equal(first.summary.counts.blocked, 1);
   assert.match(first.summary.unfinished.join('|'), /W-01: blocked -- app get: not sent: get via app on test is not in effects\.json/);
-  // A second pass that did not go through the boundary: its write is on no ledger.
+  // A second pass that did not go through the boundary, because the run file called the target unshared: its write is on no ledger.
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared: false }] });
   const loose = openRun({ outDir: path.join(w.run, 'interface-2'), log: () => {}, runId: RUN, target: 'test', allowWrites: true, adapters: { app: { fn: async () => ({ outcome: 'ok', data: {}, raw: 'done' }) } },
     inputs: [{ role: 'inventory', path: w.inv }, { role: 'cases', path: w.cases }] });
   await loose.scenario({ id: 'W-02', title: 'delete by hand', kind: 'write', covers: ['OP1'] }, async (s) => { await s.call('app', 'delete', { id: 'X-9' }); await s.call('app', 'purge', {}); });
   loose.finish(loadInventory(w.inv));
+  runFile(w, { targets: [{ environment: 'test', entry: 'rpc', shared: true }] });
   const gapsNow = writeItems(close(w), 'gap');
   assert.ok(gapsNow.includes('called, and not traced in effects.json -- purge via app on test (W-02)'), gapsNow.join('\n'));
   assert.ok(gapsNow.includes('a state-changing call reached the system with no attempt on the ledger: it did not pass the send point -- E-delete delete (W-02)'), gapsNow.join('\n'));

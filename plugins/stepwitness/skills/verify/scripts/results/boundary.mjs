@@ -319,6 +319,16 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
   const dir = path.resolve(runDir);
   if (!fs.existsSync(path.join(dir, EFFECTS_FILE))) return null;
 
+  /** What the facts alone decide of a call, without a lock: { answer } when they settle it, else the facts and the operation's row. */
+  function look({ target, entry, operation }) {
+    const refuse = (code, reason) => ({ answer: { ok: false, code, reason } });
+    const f = loadFacts(dir);
+    if (f.problems.length) return refuse('facts', `the effect facts cannot be used: ${f.problems[0]}`);
+    const row = f.effects.operations.find((o) => o.target === target && o.entry === entry && o.operation === operation);
+    if (!row) return refuse('no-trace', noTrace({ target, entry, operation }));
+    return changesState(row) ? { f, row } : { answer: { ok: true, read: true, operation: row.id } };
+  }
+
   /**
    * Decide one call at the point of sending. call: { target, entry, operation, input, ids, scenario, dry }.
    * Returns { ok: true, read: true } for a call traced read-only, { ok: true, callId, scope } for a write whose attempt
@@ -326,11 +336,8 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
    */
   function admit({ target, entry, operation, input, ids, scenario, dry = false }) {
     const refuse = (code, reason) => ({ ok: false, code, reason });
-    const f = loadFacts(dir);
-    if (f.problems.length) return refuse('facts', `the effect facts cannot be used: ${f.problems[0]}`);
-    const row = f.effects.operations.find((o) => o.target === target && o.entry === entry && o.operation === operation);
-    if (!row) return refuse('no-trace', `${operation} via ${entry} on ${target} is not in ${EFFECTS_FILE}: trace it before the call`);
-    if (!changesState(row)) return { ok: true, read: true, operation: row.id };
+    const { answer, f, row } = look({ target, entry, operation });
+    if (answer) return answer;
     const led = readLedger(dir);
     if (led.problems.length) return refuse('ledger', `the ledger cannot be used: ${led.problems[0]}`);
     const st = ledgerState(led.records);
@@ -398,11 +405,80 @@ export function openBoundary(runDir, { guards = {}, guardsFile } = {}) {
 
   return {
     dir,
-    admit: (call) => call.dry ? admit(call) : withRunLock(dir, () => admit(call)),
+    admit: (call) => look(call).answer ?? (call.dry ? admit(call) : withRunLock(dir, () => admit(call))),
     record,
     /** What became of an attempt: 'answered' (a business result, `rejected` when it was a rejection), 'unknown', or 'not-sent' when the caller never sent it. */
     settle: (callId, { outcome, rejected = false, detail } = {}) => record('result', { callId, outcome, ...(rejected && { rejected: true }), ...(isText(detail) && { detail }) }),
     register: (callId, id) => record('created', { callId, id }),
+  };
+}
+
+// ---------- the gate of an interface run ----------
+
+const noTrace = ({ target, entry, operation }) => `${operation} via ${entry} on ${target} is not in ${EFFECTS_FILE}: trace it before the call`;
+
+/** The run directory that `at` lies in: the nearest directory, itself included, that holds a run file; null when there is none. */
+export function runDirOf(at) {
+  for (let d = path.resolve(at); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'run.json'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+/**
+ * Whether other people use what a target reaches, as the run file states it: { shared, why? }. A store that a local build
+ * shares with others counts. `why` says that nothing on record settles it; such a target counts as shared.
+ */
+export function sharingOf(run, target) {
+  const all = Array.isArray(run?.targets) ? run.targets : [], mine = target === null || target === undefined ? all : all.filter((t) => t?.environment === target);
+  if (mine.length && mine.every((t) => t?.shared === false && !(t.build?.stores ?? []).some((s) => s?.shared !== false))) return { shared: false };
+  if (!mine.length) return { shared: true, why: `run.json names no target ${target ?? ''}`.trim() };
+  return { shared: true, ...((target === null || target === undefined) && { why: 'the run names no target of its own (--target)' }) };
+}
+
+/** What to add to the effect facts for calls that have no trace, as lines: the verdict and its basis stay open, because only a trace gives them. */
+export function traceTemplate(calls, { whole }) {
+  const rows = calls.map((c, i) => `  { "id": "R-${String(i + 1).padStart(2, '0')}", "target": ${JSON.stringify(c.target)}, "entry": ${JSON.stringify(c.entry)}, "operation": ${JSON.stringify(c.operation)}, "trace": { "verdict": "<read-only | writes | unknown>", "basis": ["<each step from the entry to the data layer, as class and method>"] } }${i + 1 < calls.length ? ',' : ''}`);
+  return whole ? [`{ "format": "${EFFECTS_FORMAT}", "operations": [`, ...rows, '] }'] : rows;
+}
+
+/**
+ * The gate of an interface run that writes into `outDir`. With `boundary` given, every call is decided by it. Without one,
+ * a call to a target that is not shared goes out, and any other needs its trace in the run directory's effects.json: a
+ * traced read goes out, a write needs its scope, and what nobody traced stays here.
+ * decide(call) returns null (nothing to decide) or the answer of admit. notes() says what is missing, as lines.
+ */
+export function openGate(outDir, { boundary, targets = [] } = {}) {
+  const dir = boundary ? boundary.dir : runDirOf(outDir), missing = new Map(), unnamed = new Set();
+  let own = null;
+  const readRun = () => { try { return readJson(path.join(dir, 'run.json')); } catch { return null; } };
+  const current = () => boundary ?? (own ??= dir && openBoundary(dir));
+  function decide(call) {
+    let d = null;
+    if (boundary) d = boundary.admit(call);
+    else {
+      const s = dir ? sharingOf(readRun(), call.target) : { shared: true, why: 'no run.json at or above the output directory' };
+      if (!s.shared) return null;
+      if (s.why) d = { ok: false, code: 'no-target', reason: `${s.why}: a target that nothing on record calls unshared counts as shared, and a call to it needs a trace` };
+      else d = current()?.admit(call) ?? { ok: false, code: 'no-trace', reason: noTrace(call) };
+    }
+    if (d.code === 'no-trace') missing.set(keyOf(call), { target: call.target, entry: call.entry, operation: call.operation });
+    if (d.code === 'no-target') unnamed.add(call.target ?? null);
+    return d;
+  }
+  return {
+    decide,
+    /** What scenario code records on: the boundary given, or the run directory's own when a target of the run is shared. */
+    get boundary() { return boundary ?? (dir && targets.some((t) => sharingOf(readRun(), t).shared) ? current() : null); },
+    notes() {
+      const lines = [];
+      if (unnamed.size) lines.push(`not sent: nothing on record says whether ${[...unnamed].map((t) => t ?? 'the target').join(', ')} is shared. Write ${dir ? path.join(dir, 'run.json') : 'run.json into the run directory, with --out inside it'}: its targets name each environment, with "shared" true or false, and --target gives one of them`);
+      if (missing.size) {
+        const file = path.join(dir, EFFECTS_FILE), whole = !fs.existsSync(file);
+        lines.push(`not sent: ${missing.size} operation(s) with no trace. Follow each from its entry to the data layer: does it write? Then ${whole ? `write ${file}` : `add to "operations" of ${file}`}, and run these cases again with another --out:`, ...traceTemplate([...missing.values()], { whole }));
+      }
+      return lines;
+    },
   };
 }
 
@@ -454,9 +530,11 @@ export function effectsText(runDir) {
 
 /**
  * What the write boundary of a run establishes, for `results close`. runs: the results files of the run directory, each
- * { rel, results }. Returns { items: [{ kind, detail, ids? }], unfinished: [text], summary }; all empty for a run that wrote nothing.
+ * { rel, results }. `earlier`: the run was delivered before calls to a shared target needed a trace, so a missing one is
+ * stated and not held against it. Returns { items: [{ kind, detail, ids? }], unfinished: [text], summary }; all empty for a
+ * run that wrote nothing and called nothing shared.
  */
-export function writeFacts(runDir, runs) {
+export function writeFacts(runDir, runs, { earlier = false } = {}) {
   const dir = path.resolve(runDir), items = [], unfinished = [];
   const add = (kind, detail, ids) => items.push({ kind, topic: 'writes', detail, ...(ids?.length && { ids }) });
   const calls = runs.flatMap((r) => (r.results.scenarios ?? []).filter((s) => !s.coverageOnly && s.triggered).flatMap((s) => (s.called ?? []).map((c) => ({ file: r.rel, scenario: s.id, kind: s.kind, target: c.target ?? r.results.run?.target ?? null, finishedAt: r.results.run?.finishedAt ?? null, entry: c.adapter, operation: c.operation }))));
@@ -465,6 +543,10 @@ export function writeFacts(runDir, runs) {
     const wrote = [...new Set(runs.flatMap((r) => (r.results.scenarios ?? []).filter((s) => s.kind === 'write' && s.triggered && !s.coverageOnly).map((s) => `${s.id} (${r.rel})`)))];
     if (wrote.length) add('gap', `a write scenario reached the system, and the run directory holds no ${EFFECTS_FILE}: no trace, scope or ledger stands behind the call`, wrote);
     if (hasLedger) add('gap', `the run directory holds a ledger and no ${EFFECTS_FILE}`);
+    let run = null;
+    try { run = readJson(path.join(dir, 'run.json')); } catch { /* the request topic names it */ }
+    const open = run && calls.filter((c) => { const s = sharingOf(run, c.target); return c.kind !== 'write' && s.shared && !s.why; });
+    if (open?.length) add(earlier ? 'judgment' : 'gap', `called on a shared target, and no trace shows whether the call writes: ${earlier ? 'the run was delivered before a trace was required' : `trace each and put it into ${EFFECTS_FILE}`}`, [...new Set(open.map((c) => `${c.operation} via ${c.entry} on ${c.target} (${c.scenario})`))]);
     return { items, unfinished, summary: null };
   }
   const f = loadFacts(dir);

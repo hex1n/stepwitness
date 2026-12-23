@@ -16,7 +16,7 @@ import { RECORD_TYPES, createScope, effectsText, openBoundary } from './boundary
 const USAGE = `usage:
   node cli.mjs status [--workspace DIR] [--feature NAME]
   node cli.mjs plan --feature NAME [--workspace DIR]
-  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected]
+  node cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected] [--effects FILE]
   node cli.mjs merge [--inventory FILE] [--out FILE] RESULTS.json...
   node cli.mjs reached (--items FILE | --actions FILE | both) --out FILE [--inventory FILE] [--id ID] [--layer page|interface]
                        [--evidence PATH] [--run-id ID]
@@ -153,7 +153,7 @@ async function main() {
   try {
     if (cmd === 'status') { process.exitCode = printStatus(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
     if (cmd === 'plan') { process.exitCode = writePlan(parseNamed(rest, ['workspace', 'feature'])).exitCode; return; }
-    if (cmd === 'rerun') { process.exitCode = (await rerun(parseNamed(rest, ['workspace', 'feature', 'text', 'from', 'affected'], ['--affected']))).exitCode; return; }
+    if (cmd === 'rerun') { process.exitCode = (await rerun(parseNamed(rest, ['workspace', 'feature', 'text', 'from', 'affected', 'effects'], ['--affected']))).exitCode; return; }
     if (cmd === 'effects') { process.exitCode = effects(rest); return; }
     if (cmd === 'scope') { process.exitCode = scope(rest); return; }
     if (cmd === 'admit') { process.exitCode = await admit(rest); return; }

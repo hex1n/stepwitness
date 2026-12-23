@@ -140,9 +140,9 @@ shell, follow the harness as written:
 5. Clean up.
 6. Confirm that the evidence is still readable after the cleanup.
 
-On a shared environment, judge each write of the proof by the four properties,
-like any other write. A recipe for an environment that the proof did not use
-stays `derived from source`.
+On a shared environment, trace the call first. Judge each write of the proof by
+the four properties, like any other write. A recipe for an environment that the
+proof did not use stays `derived from source`.
 
 The proof is a run like any other:
 

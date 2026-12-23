@@ -17,6 +17,12 @@ that part, in the same run directory.
    selection, not a later run of a part. If it names saved read cases that it did
    not run, state them in the report or run them too.
 
+   If it stops because a read of a shared target has no trace, follow each
+   operation that it lists from its entry to the data layer. Save the printed
+   rows with what you found. Then run the command again with `--effects FILE`.
+   Later repeats reuse these traces. Trace again when the entry, the environment
+   or the stores have changed.
+
    For an incremental request, add `--affected`. Check that the saved
    assertions still express the current expectations. The command selects
    read cases for changed or unresolved scenarios within the saved scope.

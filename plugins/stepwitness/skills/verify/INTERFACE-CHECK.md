@@ -374,22 +374,29 @@ one appear anyway, the run stops with an internal error to report, never a verdi
 
 ## Write boundary
 
-A run that writes has `effects.json` in its run directory. RESULTS-FORMAT.md,
-"Write boundary", gives that file and the scope versions. Give the runner the run
-directory:
+The runner decides each call to a shared target at the send point, before the
+adapter starts. It takes the run directory from `--out`: the nearest directory, at
+or above it, with a `run.json`. That file says whether the target is shared. A
+target that it does not name, a run with no `--target` and an output directory
+outside any run count as shared, and so does a local build with a shared store. A
+target with `"shared": false` needs no decision.
 
-- Command line: `--boundary RUN_DIR`, and `--guards FILE.mjs` for the project's
-  guards.
-- Library: `openRun({ boundary: openBoundary(runDir, { guards, guardsFile }) })`.
-  `scripts/results/boundary.mjs` exports `openBoundary`.
-
-The runner then decides every call at the send point, before the adapter starts:
+`effects.json` of the run directory settles the call. RESULTS-FORMAT.md, "Write
+boundary", gives that file and the scope versions:
 
 | The operation in `effects.json` | The runner |
 |---|---|
 | Traced `read-only` | Sends the call. It leaves no ledger record. |
 | Traced `writes` or `unknown`, and a scope version covers it | Records the attempt on the ledger, sends the call and records the result. |
-| Any other, or not listed | Does not send the call. The scenario is `blocked` with category `authorization`. The reason names what is missing. |
+| Any other, or not listed | Does not send the call. The scenario is `blocked` with category `authorization`. The reason names what is missing, and the end of the output gives the rows to add. |
+
+A run that writes names the run directory itself. Every call is then decided so,
+whatever its target:
+
+- Command line: `--boundary RUN_DIR`, and `--guards FILE.mjs` for the project's
+  guards.
+- Library: `openRun({ boundary: openBoundary(runDir, { guards, guardsFile }) })`.
+  `scripts/results/boundary.mjs` exports `openBoundary`.
 
 The gate is this send point. An adapter stays a transport and holds no gate.
 
@@ -398,8 +405,8 @@ the operation name. The target is the run's `--target`. An adapter that reaches
 another environment names it as `target` in the adapter config file.
 
 `--allow-writes` keeps its meaning. Without it, a `write` case is `skipped`,
-because the run did not mean to write. With it and a boundary, a call that the
-boundary refuses makes its scenario `blocked`.
+because the run did not mean to write. With it, a call that the send point
+refuses makes its scenario `blocked`.
 
 Both sides of a comparison are decided before either is sent. When the boundary
 refuses one side, neither goes out.
@@ -424,7 +431,7 @@ that throws or returns a promise refuses the call. When no guard names the
 records, a script names them: `s.call(adapter, operation, input, { ids })`.
 
 Scenario code reaches the ledger through `s.boundary`. It is `null` when the run
-has no boundary.
+has neither a boundary nor a shared target with `effects.json`.
 
 - `s.boundary.register(observation.callId, id)` registers a created record.
 - `s.boundary.record(type, fields)` adds a `read-back`, `cleaned`, `kept`, `sweep`

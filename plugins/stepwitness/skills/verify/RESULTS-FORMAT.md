@@ -176,7 +176,7 @@ file. The close still checks that all results used the same inventory.
 
 ```
 node scripts/results/cli.mjs status [--workspace DIR] [--feature NAME]
-node scripts/results/cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected]
+node scripts/results/cli.mjs rerun --feature NAME --text REQUEST [--workspace DIR] [--from RUN_DIR] [--affected] [--effects FILE]
 ```
 
 Without `--workspace`, both take the `.stepwitness` of the current directory or of
@@ -234,15 +234,19 @@ case that the chosen run leaves out. Use `--from` to select a particular deliver
 The new run file also carries the decisions, the open data obligations and the
 `expectationChanges` of the runs delivered after the chosen one. If one of them
 traced a call as state-changing and the chosen run does not say so, the command
-stops before it creates a run. Correct the kind of that case. It makes a new run directory with a `prior` of the intent `repeat`. It runs
+stops before it creates a run. Correct the kind of that case. It stops too when a
+saved read of a shared target has no trace in any delivered run of the feature. It
+prints the rows to fill in. Give them back with `--effects FILE`, an `effects/1`
+file. A trace in that file goes before the ones on record. The command makes a new
+run directory with a `prior` of the intent `repeat`. It runs
 each case table with the same adapters, target and selection, and without
-`--allow-writes`. If the earlier run has an `effects.json`, the new run gets a copy,
-and each call is decided against it under no scope version. For a scenario
+`--allow-writes`. The new run gets the `effects.json` of the earlier run with the
+traces added, and each call is decided against it under no scope version. For a scenario
 plan, `comparison.md` starts with the business outcomes at the time of the
 repeat. The preview records the earlier states and limits in `prior.scenarios`.
 It then compares the earlier and new case verdicts. It also lists the results files that
-the command cannot repeat. It leaves out one whose cases wrote with no
-`effects.json` in the earlier run. That verdict stands, as unfinished work. If no line of `HARNESS.md` proves an
+the command cannot repeat. It leaves out one whose cases wrote in an earlier run
+that kept no ledger. That verdict stands, as unfinished work. If no line of `HARNESS.md` proves an
 entry that answered, `rerun` adds one that cites the new results. The exit code is
 0 when the preview has no gap, 1 when it has one, and 2 when the command cannot
 start. Then it made no run directory.
@@ -450,8 +454,9 @@ executor writes it at the first step and adds to it as facts change.
 
 ## Write boundary
 
-A run that writes keeps its effect facts, its scope versions and its ledger in the
-run directory. A read-only run has none of these files.
+A run that calls a shared target keeps its effect facts in the run directory. A run
+that writes also keeps its scope versions and its ledger there. A read-only run on
+a target of its own has none of these files.
 
 ```
 node scripts/results/cli.mjs effects --run DIR [--out FILE]
@@ -465,7 +470,7 @@ node scripts/results/cli.mjs ledger --run DIR TYPE key=value...
 ### Effect facts (`effects/1`)
 
 `effects.json` lists each operation that the run calls. The executor writes it
-from the traces, before the first state-changing call.
+from the traces, before the first call to a shared target and before any write.
 
 ```
 { "format": "effects/1",
@@ -527,8 +532,8 @@ none, then sends no write under that version.
 
 ### The send point
 
-`admit` decides one call. The interface runner calls it for every call when it has
-`--boundary`. The command is for a driver that is not this runner. It prints one
+`admit` decides one call. The interface runner asks it for each call to a shared
+target, and for every call when it has `--boundary`. The command is for a driver that is not this runner. It prints one
 JSON line. Exit code 0 means "send", and 3 means "do not send".
 
 An admitted call has its attempt on the ledger. Send it, and record its result.
@@ -607,6 +612,10 @@ The three modes reconcile the run directory in the same way:
 | `--final` | The same, with the report and every file of the directory pinned by hash | Once, with the report, which lies in the run directory. The directory is then sealed and takes no further close. |
 | `--check` | Nothing | Anyone, later: reconciles again and names each file that changed, went missing or was added since the delivery. A directory that was never sealed has no formal delivery. An input the run read from outside its directory, such as the case table, may change with later work: that is listed for the report to state, since the verdicts stand on the pinned evidence. |
 
+`standard` in the summary counts up when the close asks for something new. `--check`
+holds a sealed run to the standard that its own close had, and lists what a later
+standard would ask for the report to state.
+
 `--request FILE` gives the caller's own copy of the request, `{ "id"?, "text"?,
 "layers"? }`. The check then also names a run that answers another request or
 dropped a layer. When the run directory does not exist, it prints `no delivery`
@@ -656,7 +665,7 @@ nothing judged cannot.
 | `repeatable checks` | The case tables the run read lie outside the run directory. The scenario code of the features that the run used holds no ID and no time of a run of this workspace. A comment may name one. The check reads code files, not case tables. It is not made again for a sealed run. |
 | `targets` | Each results file ran on a target that the run file names. A target of the run file with no results file is listed for the report to state. |
 | `harness` | Each entry that answered a call has a line of `harness/HARNESS.md` that holds `verified YYYY-MM-DD` and cites a results or evidence file in which that entry answered. An entry here is an adapter that answered on a target. A record of an earlier run counts. `entries` lists the entries. A results file of an earlier tool version names no adapter, and its target alone is matched. |
-| `writes` | Only when the run wrote, or holds `effects.json`. A write scenario that reached the system needs `effects.json`. Each call that reached the system is in it, and each state-changing call has its attempt on the ledger. Each attempt names a scope version that exists, is unchanged and covers its operation. An attempt with an unknown outcome needs a read-back and a conclusion. Each created record is cleaned and read back with nothing found, or kept with a reason and, on something shared, an approval. One query by the run marker follows the last cleanup and finds no more than the kept records. A call that went out before a `discovery` is listed for the report to state, whatever a later version covers. |
+| `writes` | Only when the run wrote, called a shared target, or holds `effects.json`. A write scenario that reached the system needs `effects.json`, and so does a call to a shared target. Each call that reached the system is in it, and each state-changing call has its attempt on the ledger. Each attempt names a scope version that exists, is unchanged and covers its operation. An attempt with an unknown outcome needs a read-back and a conclusion. Each created record is cleaned and read back with nothing found, or kept with a reason and, on something shared, an approval. One query by the run marker follows the last cleanup and finds no more than the kept records. A call that went out before a `discovery` is listed for the report to state, whatever a later version covers. |
 | `prior` | Only when the run file holds `prior`. The prior run is delivered, unchanged and another directory. Each record that it left and each of its attempts with no known outcome is in `prior.obligations`. An earlier verdict that this run judged again is listed with both statuses. An earlier verdict with no record in this run stays as it was and is listed as unfinished. With the intent `repeat`, that covers what passed before. With the intent `fix`, the two files of `prior.fix` exist. |
 | `build` | Only for a target with `build`. The evidence of `loaded` exists. When the run verifies a change or a fix, the evidence of `reached` exists. The stores are listed, and a shared store goes with a shared target. |
 | `interruption` | Only when the run file holds `interruptions`: each period is listed for the report to state. |

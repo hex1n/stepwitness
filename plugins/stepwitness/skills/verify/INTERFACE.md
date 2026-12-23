@@ -10,7 +10,8 @@ When the project's harness has an adapter for the entry, an interface run is fiv
 steps:
 
 1. Create the run directory and write `run.json`. RESULTS-FORMAT.md has its fields.
-2. On a shared environment, trace each query in scope ("Before the first call").
+2. On a shared environment, trace each query in scope and write `effects.json`
+   ("Before the first call").
 3. Write the inventory and the case table ("Scope and cases"). Put the path of the
    inventory into `run.json`.
 4. Run the cases on the runner. Use the `id` of `run.json` for `--run-id` and the
@@ -45,9 +46,14 @@ On a shared environment, trace each query in scope before you call it. Follow it
 from its entry to the data layer. Ask one question: does the query write? A list
 query on a real service refreshed a status on every non-empty page. If a query
 writes, or you cannot finish its trace, treat it as a state-changing operation.
-The four properties then apply, and the run is no longer read-only. Keep each
-trace in the run directory: the path to the data layer, and whether the query
-writes.
+The four properties then apply, and the run is no longer read-only.
+
+Put each trace into `effects.json` of the run directory: the operation, the path to
+the data layer, and whether it writes (RESULTS-FORMAT.md, "Effect facts"). The
+runner sends a call to a shared target only on such a trace, whatever the `kind` of
+its case. Without one, the case is `blocked` and the runner prints the rows to
+fill in. Do the trace before you fill them in: the runner cannot tell a trace from
+a guess.
 
 ## Scope and cases
 

@@ -16,6 +16,11 @@ import { changeLine, compareExpectations, expectationsOfRun } from './expectatio
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
+/**
+ * What a close holds a run to, counted up when it asks for something new. A sealed run is checked by what its own close
+ * asked for. 2: a call to a shared target has its trace.
+ */
+const STANDARD = 2;
 export const RUN_FILE = 'run.json';
 export const OUT_DIR = 'delivery';
 const LAYERS = ['page', 'interface'];
@@ -430,7 +435,7 @@ export function attemptsOf(all) {
  *   n-a       a check that does not apply, with the reason.
  * `unfinished` lists work the request called for that was not completed and is stated as such.
  */
-function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
+function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = STANDARD }) {
   const items = [];
   const add = (kind, topic, detail, ids) => items.push({ kind, topic, detail, ...(ids?.length && { ids }) });
   const { run, problems: runBad } = loadRun(dir);
@@ -735,7 +740,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
 
   // Writes: every state-changing call stood in the effect facts, went out under a fixed scope version, and what it
   // created is removed and read back. A read-only run has none of these files and gets no item.
-  const writes = writeFacts(dir, runs);
+  const writes = writeFacts(dir, runs, { earlier: standard < 2 });
   items.push(...writes.items);
 
   // A pass that judged little or nothing, as its evidence shows it now: the delivery states it apart from the others.
@@ -902,7 +907,7 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     if (!fs.readFileSync(real, 'utf8').trim()) throw new Error('the report is empty');
   }
 
-  const r = reconcile({ dir, outDir, request, outside, sealedAt: sealed && mode === 'check' ? prior.generatedAt : null });
+  const r = reconcile({ dir, outDir, request, outside, sealedAt: sealed && mode === 'check' ? prior.generatedAt : null, ...(sealed && { standard: prior.standard ?? 1 }) });
   if (mode === 'check') {
     if (!sealed) r.items.push({ kind: 'gap', topic: 'delivery', detail: 'this run has no formal delivery: close --final has not sealed it' });
     else {
@@ -917,7 +922,7 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     if (r.gaps.length) r.completeness = 'unverifiable';
   }
   const summary = {
-    format: DELIVERY_FORMAT, mode, generatedAt: new Date().toISOString(), tool: toolIdentity('results close', fileURLToPath(import.meta.url)),
+    format: DELIVERY_FORMAT, standard: STANDARD, mode, generatedAt: new Date().toISOString(), tool: toolIdentity('results close', fileURLToPath(import.meta.url)),
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
     completeness: r.completeness, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FORMAT, countStatuses, coverage, hiddenTotals, summaryLines } from '../results/results.mjs';
 import { refused, stdioFiles } from '../results/child.mjs';
+import { openGate } from '../results/boundary.mjs';
 import { assertNotSealed, buildReceipt, checkRunId, pinFile, toolIdentity } from '../results/receipt.mjs';
 
 // The results format, counts and coverage are shared by every layer; re-exported for existing importers.
@@ -535,14 +536,17 @@ export function checkRemarks(remarks, where) {
  * run.scenario(meta, body) runs one scenario; run.finish(inventory?) writes results.json and returns { results, exitCode }.
  * With a runId the results carry a receipt: the run pins `inputs` when it opens and each evidence file when it is written.
  * Each call is in its evidence file as soon as it returns, so a scenario that dies midway leaves the calls that went out.
- * With a `boundary` (the write boundary of the run directory), every call is decided before it is sent: a call traced
- * read-only goes out, a state-changing call goes out under a scope version with its attempt on the ledger, and any other
- * call is not sent and blocks the scenario. `targets` maps an adapter name to its environment when it is not `target`.
+ * A call to a shared target is decided before it is sent, by the effects.json of the run directory that `outDir` lies in:
+ * a call traced read-only goes out, a state-changing call goes out under a scope version with its attempt on the ledger,
+ * and any other call is not sent and blocks the scenario. A target that no run.json calls unshared counts as shared. With a
+ * `boundary` (the write boundary of the run directory) every call is decided so, whatever its target. `targets` maps an
+ * adapter name to its environment when it is not `target`.
  */
 export function openRun(options) {
   const o = { layer: 'interface', log: console.log, allowWrites: false, updateBaseline: false, ...options };
   // Admission and the resulting evidence must agree on each adapter's target.
   const targets = Object.fromEntries(Object.entries(o.adapters ?? {}).map(([name, adapter]) => [name, o.targets?.[name] ?? adapter.target]));
+  const gate = openGate(o.outDir, { boundary: o.boundary, targets: [o.target ?? null, ...Object.values(targets).filter(Boolean)] });
   const receipted = o.runId !== undefined;
   if (receipted) checkRunId(o.runId);
   const startedAt = new Date().toISOString();
@@ -582,7 +586,7 @@ export function openRun(options) {
     const s = {
       remark: (text) => remarks.push(text),
       /** The write boundary of the run, or null: scenario code registers what it created and records read-backs and cleanup on it. */
-      boundary: o.boundary ?? null,
+      get boundary() { return gate.boundary; },
       async call(adapterName, operation, input, opts = {}) {
         const obs = await invoke(adapterFor(adapterName), adapterName, operation, input, opts);
         logCall(obs);
@@ -635,10 +639,9 @@ export function openRun(options) {
       return adapter;
     }
 
-    // The decision of the write boundary on one call; null when the run has no boundary.
+    // The decision on one call at the point of sending; null when nothing has to be decided.
     function decide(adapterName, operation, input, { ids, dry = false } = {}) {
-      if (!o.boundary) return null;
-      return o.boundary.admit({ target: targets[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, dry });
+      return gate.decide({ target: targets[adapterName] ?? o.target ?? null, entry: adapterName, operation, input, ids, scenario: id, dry });
     }
 
     function notSent(adapterName, operation, input, reason) {
@@ -656,7 +659,7 @@ export function openRun(options) {
         // A business result settles the attempt. Anything else leaves it unknown: a timeout does not show that nothing happened.
         // So does an adapter that never started, or one that states the request was not sent (`sent: false`).
         const neverStarted = !obs.usable && (/^adapter did not start/.test(obs.reason ?? '') || obs.sent === false);
-        o.boundary.settle(pass.callId, obs.usable ? { outcome: 'answered', rejected: obs.outcome === 'error' } : { outcome: neverStarted ? 'not-sent' : 'unknown', detail: obs.reason });
+        gate.boundary.settle(pass.callId, obs.usable ? { outcome: 'answered', rejected: obs.outcome === 'error' } : { outcome: neverStarted ? 'not-sent' : 'unknown', detail: obs.reason });
       }
       return obs;
     }
@@ -735,7 +738,7 @@ export function openRun(options) {
       ...(receipted && { receipt: buildReceipt({ tool: toolIdentity('interface-check', fileURLToPath(import.meta.url)), runId: o.runId, target: o.target ?? null, inputs: pinnedInputs, evidence: pinnedEvidence }) }),
     };
     fs.writeFileSync(path.join(o.outDir, 'results.json'), JSON.stringify(results, null, 1) + '\n');
-    for (const line of summaryLines(results)) o.log(line);
+    for (const line of [...summaryLines(results), ...gate.notes()]) o.log(line);
     const exitCode = scenarios.length && scenarios.every((x) => x.status === 'passed') ? 0 : 1;
     return { results, exitCode };
   }
