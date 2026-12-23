@@ -82,7 +82,7 @@ codex plugin add stepwitness@stepwitness
 本版在验收产物里多出几样东西，旧的工作区照常可用：
 
 - 工具写的结果文件带凭证（`evidence-receipt/1`），交付前用 `results close` 核对运行目录，`--final` 之后目录封存，工具不再往里写。
-- `results status` 从所有运行的证据推导每个功能的现状，不写文件；`results rerun` 按上次已交付的运行重跑只读用例，写用例不发送。清单里的 `basis`（来源和总数）、运行文件里目标的 `simulated`（替身）与 `version`（版本）都是可选的，旧文件不用改。
+- `results status` 从所有运行的证据推导每个功能的现状，不写文件；`results rerun` 按已交付的运行重跑只读用例，默认跳过只跑了一部分用例的那次，仍没覆盖到的逐条列出，写用例不发送。局部复验通过不推翻之前的完整证据，局部失败会推翻，要整组重新通过才算恢复。场景没写 `requiredChecks` 时，要用例表里声明覆盖它的用例都有证据才算通过，所以以前只跑了一部分就显示通过的场景，升级后会显示未验证。清单里的 `basis`（来源和总数）、运行文件里目标的 `simulated`（替身）与 `version`（版本）都是可选的，旧文件不用改。
 - 带写入的运行多出 `effects.json`、`scope/` 与 `ledger.jsonl`：写调用在发送前按获批范围核对并登记，只读运行没有这些文件。
 - 计划用 `plan-check pin` 固定版本与检查记录（`plan-receipt/1`）；页面控件只按驱动写的动作记录（`control-actions/1`）计数。
 

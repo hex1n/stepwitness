@@ -6,11 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCases, runTable } from '../interface-check/cli.mjs';
 import { loadAdapters } from '../interface-check/core.mjs';
-import { EFFECTS_FILE, writeFacts } from './boundary.mjs';
+import { EFFECTS_FILE, changesState, writeFacts } from './boundary.mjs';
 import { attemptsOf, closeRun, intactDelivery, loadResults, posix, RUN_FILE, RUN_FORMAT } from './close.mjs';
 import { sha256File } from './receipt.mjs';
 import { loadInventory } from './results.mjs';
-import { applyVersions, currentVersions, featureStatus, findWorkspace, runsOf } from './status.mjs';
+import { applyVersions, caseIds, currentVersions, featureStatus, findWorkspace, runsOf } from './status.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = posix(path.join(here, 'cli.mjs')), GUIDE = posix(path.resolve(here, '../../RERUN.md'));
@@ -40,6 +40,25 @@ function jobsOf(results, traced = true) {
   return { jobs: [...jobs.values()].map((j) => ({ ...j, grep: j.all ? undefined : [...new Set(j.greps)].map((g) => `(?:${g})`).join('|') })), others };
 }
 
+/** The read cases that a run judged and its table still holds. A table that cannot be read rules none out: the repeat then names what is wrong with it. */
+function savedReads(r) {
+  return new Map(jobsOf(r.results).jobs.flatMap((j) => {
+    const held = caseIds(j.inputs.cases.file);
+    return [...j.savedReads].filter((id) => !held || held.has(id)).map((id) => [JSON.stringify([j.inputs.cases.file, j.target, id]), `${id} on ${j.target ?? 'a target not named'}`]);
+  }));
+}
+
+/** The newest trace of each operation in the effect facts of `runs`, oldest first: whether it changes state, and the run. */
+function tracesOf(runs) {
+  const by = new Map();
+  for (const r of runs) {
+    let facts;
+    try { facts = JSON.parse(fs.readFileSync(path.join(r.dir, EFFECTS_FILE), 'utf8')); } catch { continue; }
+    for (const o of facts.operations ?? []) if (o?.trace) by.set(JSON.stringify([o.target, o.entry, o.operation]), { writes: changesState(o), run: r.name });
+  }
+  return by;
+}
+
 const recordsOf = (results, run) => attemptsOf(results.flatMap((r) => assessed(r, run))).records
   .filter((s) => !s.coverageOnly).map((s) => ({ ...s, rawStatus: s.status, status: comparableStatus(s) }));
 const short = (v) => { const t = JSON.stringify(v) ?? 'nothing'; return t.length > 60 ? `${t.slice(0, 57)}...` : t; };
@@ -51,7 +70,7 @@ function why(s) {
 }
 
 /** The verdicts of two runs side by side, as Markdown lines. */
-function comparison(before, after, others, changed) {
+function comparison(before, after, others, changed, left) {
   const was = new Map(before.map((s) => [s.pathKey, s])), now = new Map(after.map((s) => [s.pathKey, s]));
   const rows = after.map((s) => ({ s, from: was.get(s.pathKey)?.status ?? 'new' }));
   const groups = [
@@ -63,6 +82,7 @@ function comparison(before, after, others, changed) {
   const same = rows.filter((r) => r.from === 'passed' && r.s.status === 'passed').map((r) => r.s.id), gone = before.filter((s) => !now.has(s.pathKey));
   const lines = [`Both passed: ${same.length}. ${groups.map(([t, l]) => `${t}: ${l.length}`).join('. ')}. Judged before and not now: ${gone.length}.`];
   if (changed.length) lines.push('', `Changed since the earlier run, so a new verdict can come from the check and not from the system: ${changed.join(', ')}`);
+  if (left.length) lines.push('', `Saved read cases outside the earlier run, so this repeat did not run them: ${left.join(', ')}`);
   for (const [title, list] of groups) if (list.length) lines.push('', `${title}:`, ...list.map(({ s, from }) => `- ${s.id}: ${from} -> ${s.status}${s.status === 'passed' ? '' : ` -- ${why(s)} [${posix(path.join(path.dirname(s.file), s.evidence ?? ''))}]`}`));
   if (gone.length) lines.push('', 'Judged before and not now:', ...gone.map((s) => `- ${s.id}: ${s.rawStatus} in ${s.file}`));
   const list = (title, l) => { if (l.length) lines.push('', title, ...l.map((o) => `- ${o.file} on ${o.target ?? 'a target not named'}: ${o.why}`)); };
@@ -73,7 +93,8 @@ function comparison(before, after, others, changed) {
 
 // Preserve the saved scope. A shared case joins scenarios that must be judged
 // together, since a set of required checks cannot be assembled across runs.
-function affectedSelection(workspace, feature, runs, prior, jobs, versions) {
+// `all` are the runs that status reads: what it shows as not passed is selected too, whichever run says so.
+function affectedSelection(workspace, feature, all, runs, prior, jobs, versions) {
   const history = runs.filter((r) => r === prior || r.run.scope.affected?.baseline === prior.run.id);
   for (const r of history) if (!intactDelivery(r.dir)) throw new Error(`${r.name} differs from its delivery; cannot choose --affected checks`);
   const f = featureStatus(workspace, feature, history);
@@ -81,8 +102,9 @@ function affectedSelection(workspace, feature, runs, prior, jobs, versions) {
       || jobs.some((j) => j.inputs.inventory?.file !== f.inventory)) {
     throw new Error('--affected needs a scenario plan in the feature inventory used by the saved tables');
   }
-  applyVersions(f, versions);
-  const needed = new Set([...f.states.values()].filter((s) => s.state !== 'passed').map((s) => s.id));
+  const shown = featureStatus(workspace, feature, all);
+  for (const x of [f, shown]) applyVersions(x, versions);
+  const needed = new Set([f, shown].flatMap((x) => [...x.states.values()].filter((s) => s.state !== 'passed').map((s) => s.id)));
   const byScene = new Map();
   const required = new Map(f.scopeItems.filter((s) => s.requiredChecks).map((s) => [s.id, new Set(s.requiredChecks.map((p) => p.case))]));
   for (const j of jobs) {
@@ -126,7 +148,8 @@ function affectedSelection(workspace, feature, runs, prior, jobs, versions) {
 
 /**
  * Run a feature's saved checks again. options: { workspace?, feature, text (the request), from? (an earlier run directory),
- * now?, log }. The earlier run is the newest delivered one that ran a case table. Write cases are skipped, as in any run
+ * now?, log }. The earlier run is the newest delivered one that ran a case table, passing over a run whose saved read cases
+ * are only a part of another's: what a run left out is no smaller scope for the next. Write cases are skipped, as in any run
  * without --allow-writes; with effect facts on record, every call is also decided against them, under no scope version.
  * Returns { exitCode, run }: 0 when the close preview has no gap, 1 otherwise.
  */
@@ -135,9 +158,14 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   const workspace = findWorkspace(given, cwd);
   if (!workspace) throw new Error('no .stepwitness here or above; give --workspace');
   if (!feature) throw new Error('--feature is required: a directory name under scenarios/ or runs/');
-  const runs = runsOf(workspace, feature).filter((r) => r.delivered === 'final' && r.run && jobsOf(r.results).jobs.length);
-  const prior = from === undefined ? runs.findLast((r) => !r.run.scope.affected) : runs.find((r) => r.dir.toLowerCase() === path.resolve(from).toLowerCase());
+  const all = runsOf(workspace, feature), runs = all.filter((r) => r.delivered === 'final' && r.run && jobsOf(r.results).jobs.length);
+  const saved = new Map(runs.map((r) => [r, savedReads(r)])), whole = runs.filter((r) => !r.run.scope.affected);
+  const partOf = (r, x) => saved.get(r).size < saved.get(x).size && [...saved.get(r).keys()].every((k) => saved.get(x).has(k));
+  const prior = from === undefined ? whole.findLast((r) => !whole.some((x) => partOf(r, x))) : runs.find((r) => r.dir.toLowerCase() === path.resolve(from).toLowerCase());
   if (!prior) throw new Error(`${from ?? `runs/${feature}`}: no delivered run with a case table that still exists; run the checks with interface-check, as INTERFACE-CHECK.md says`);
+  const left = [...new Map(whole.flatMap((r) => [...saved.get(r)])).entries()].filter(([k]) => !saved.get(prior).has(k)).map(([, name]) => name);
+  // What the runs after it put on record still holds, although their narrower selection is not the one to repeat.
+  const later = runs.slice(runs.indexOf(prior) + 1);
   const effects = path.join(prior.dir, EFFECTS_FILE), traced = fs.existsSync(effects);
   let { jobs, others } = jobsOf(prior.results, traced);
 
@@ -151,6 +179,7 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   for (const j of jobs) {
     const adapters = loadAdapters(j.inputs.adapters.file);
     const { cases } = loadCases(j.inputs.cases.file, { adapters, inventory: j.inputs.inventory && loadInventory(j.inputs.inventory.file), outDir: path.join(dir, j.out) });
+    j.adapters = adapters;
     const grep = j.grep && new RegExp(j.grep);
     j.reads = cases.filter((c) => c.kind === 'read' && (!grep || grep.test(c.id)));
     if (affected) {
@@ -168,25 +197,38 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   if (unnamed.length) throw new Error(`${prior.name}: run.json does not name the target ${unnamed.join(', ')} of its results`);
 
   const versions = currentVersions(workspace, environments);
-  const selection = affected && affectedSelection(workspace, feature, runs, prior, jobs, versions);
+  const selection = affected && affectedSelection(workspace, feature, all, runs, prior, jobs, versions);
   if (selection) {
     log(`Affected scenarios: ${selection.scenarios.join(', ') || 'none'}. Saved read cases: ${selection.cases.join(', ') || 'none'}.`);
     jobs = jobs.filter((j) => j.ids.size);
     if (!jobs.length) {
+      if (left.length) log(`Saved read cases outside ${prior.name}, not considered here: ${left.join(', ')}`);
       log('No run created. Unselected checks and write obligations remain as recorded.');
       return { exitCode: selection.scenarios.length ? 1 : 0, run: null };
+    }
+  }
+  const before = tracesOf([prior]), since = tracesOf(later);
+  for (const j of jobs) {
+    for (const c of j.reads.filter((x) => !j.ids || j.ids.has(x.id))) {
+      for (const t of [c.target, ...(c.expect.type === 'reference' ? [c.expect] : [])]) {
+        const key = JSON.stringify([j.adapters[t.adapter].target ?? j.target, t.adapter, t.operation]), found = since.get(key);
+        // Facts of the earlier run that do not name the call stop it at the send point; no facts at all stop nothing.
+        if (found?.writes && (traced ? before.get(key)?.writes === false : true)) throw new Error(`${found.run} traced ${t.operation} via ${t.adapter} as state-changing, after ${prior.name}: case ${c.id} is marked as a read and would send it. Correct the kind of the case, then run this again`);
+      }
     }
   }
   const targets = prior.run.targets.filter((t) => environments.includes(t.environment)).map(({ version, build, ...t }) => ({ ...t,
     ...(versions[t.environment]?.version && { version: versions[t.environment].version }),
     // The evidence of a build belongs to the run that collected it.
     ...(build && { build: { stores: build.stores, ...(build.verifiesChange !== undefined && { verifiesChange: build.verifiesChange }) } }) }));
-  const w = writeFacts(prior.dir, []).summary, owed = [...new Set([...(w?.unknown ?? []), ...(w?.left ?? []), ...(w?.kept ?? [])])];
+  const obligations = [prior, ...later].flatMap((r) => { const w = writeFacts(r.dir, []).summary; return [...new Set([...(w?.unknown ?? []), ...(w?.left ?? []), ...(w?.kept ?? [])])].map((id) => ({ id, state: `open since ${r.name}; not read back by the rerun` })); });
+  const decisions = [...new Set([prior, ...later].flatMap((r) => r.run.prior?.decisions ?? []))], expectationChanges = later.flatMap((r) => r.run.expectationChanges ?? []);
   const { inventory, ...scope } = prior.run.scope;
   const run = { format: RUN_FORMAT, id: `${feature}/${name}`, request: { text, mode: 'run' },
     scope: { ...scope, ...(selection && { affected: selection }), ...(inventory !== undefined && { inventory: rel(path.resolve(prior.dir, inventory)) }) }, targets,
-    prior: { run: rel(prior.dir), intent: 'repeat', decisions: prior.run.prior?.decisions ?? [], obligations: owed.map((id) => ({ id, state: `open since ${prior.name}; not read back by the rerun` })), notJudged: selection ? recordsOf(prior.results, prior.run).filter((s) => !selection.cases.includes(s.id))
-        .map((s) => ({ id: s.id, reason: 'outside the affected read selection' })) : [] } };
+    prior: { run: rel(prior.dir), intent: 'repeat', decisions, obligations, notJudged: selection ? recordsOf(prior.results, prior.run).filter((s) => !selection.cases.includes(s.id))
+        .map((s) => ({ id: s.id, reason: 'outside the affected read selection' })) : [] },
+    ...(expectationChanges.length && { expectationChanges }) };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, RUN_FILE), JSON.stringify(run, null, 1) + '\n');
   if (traced) fs.copyFileSync(effects, path.join(dir, EFFECTS_FILE));
@@ -198,7 +240,7 @@ export async function rerun({ workspace: given, feature, text, from, affected = 
   }
   const changed = [...new Set(jobs.flatMap((j) => Object.values(j.inputs)).filter((i) => sha256File(i.file) !== i.sha256).map((i) => posix(path.relative(workspace, i.file))))];
   const after = recordsOf(loadResults(dir, jobs.map((j) => path.join(dir, j.out, 'results.json')), run.id), run);
-  const c = comparison(recordsOf(prior.results, prior.run), after, others, changed);
+  const c = comparison(recordsOf(prior.results, prior.run), after, others, changed, left);
   const { summary } = closeRun({ run: dir, mode: 'preview', log: () => {} });
   c.lines.unshift(...comparisonTable(summary));
   fs.writeFileSync(path.join(dir, 'comparison.md'), [`# ${run.id} beside ${prior.run.id}`, '', ...c.lines, '', 'Passed in both runs:', '', c.same.join(', ') || 'none', ''].join('\n'));

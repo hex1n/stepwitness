@@ -47,6 +47,7 @@ function project({ inventory, cases, answers }) {
   return p;
 }
 const TEST = { environment: 'test', entry: 'http', shared: true };
+const REAL = { ...TEST, simulated: [] };
 /** Run the project's table once in runs/feat/{name} and, unless told otherwise, deliver it. */
 async function run(p, name, { target = TEST, targets = [target], grep, deliver = true, exclusions } = {}) {
   const dir = path.join(p.ws, 'runs', 'feat', name), id = `feat/${name}`;
@@ -1023,4 +1024,167 @@ test('outcomes: a pending result stays visible even with every check bound and p
   assert.match(full.open.join(), /S1.*order.*预期待定/);
   await run(p, '20261201-0900');
   assert.equal(status(p).states.S1, 'open');
+});
+
+test('declared cases: without required checks a scenario needs every case that its table holds for it', async () => {
+  const p = project({ inventory: plan([scene('S1', 'flow', ['R1'])]), answers: { a: 1, b: 1 }, cases: [one('A', 'a', 'S1', { covers: ['S1', 'OP-A'] }), one('B', 'b', 'S1')] });
+  const dir = await run(p, '20261201-0900', { target: REAL, grep: '^A$' });
+  const verdict = () => JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8')).scenarioVerdicts[0];
+  assert.deepEqual([verdict().state, verdict().missing], ['open', ['B 缺少证据']]);
+  assert.equal(status(p).states.S1, 'open');
+  await run(p, '20261202-0900', { target: REAL });
+  assert.equal(status(p).states.S1, 'passed');
+  // A case that joins the table later is owed now. The delivery of the earlier run speaks for the table that it ran.
+  const full = path.join(p.ws, 'runs', 'feat', '20261202-0900');
+  put(p.cases, { cases: [...JSON.parse(fs.readFileSync(p.cases)).cases, one('C', 'a', 'S1')] });
+  assert.match(status(p, { feature: 'feat' }).text, /^\| S1 .*未验证（C 缺少证据）/m);
+  assert.equal(closeRun({ run: full, mode: 'check', log: quiet }).summary.scenarioVerdicts[0].state, 'passed');
+});
+
+test('partial repeat: a pass keeps the earlier complete evidence, a failure ends it until the whole set passes again', async () => {
+  for (const explicit of [false, true]) {
+    const job = { ...scene('S1', 'flow', ['R1']), ...(explicit && { requiredChecks: ['A', 'B'].map((id) => ({ case: id, check: 'result' })) }) };
+    const p = project({ inventory: plan([job]), answers: { a: 1, b: 1 }, cases: [one('A', 'a', 'S1', { covers: ['S1', 'OP-A'] }), one('B', 'b', 'S1')] });
+    const s1 = () => status(p, { feature: 'feat' }), row = () => s1().text.split('\n').find((l) => l.startsWith('| S1 '));
+    await run(p, '20261201-0900', { target: REAL });
+    await run(p, '20261202-0900', { target: REAL, grep: '^A$' });
+    assert.equal(s1().states.S1, 'passed');
+    p.answer({ a: 2, b: 1 });
+    await run(p, '20261203-0900', { target: REAL, grep: '^A$' });
+    assert.equal(s1().states.S1, 'failed');
+    // The system changed after the complete run, so a pass of the repaired case alone does not bring that run back.
+    p.answer({ a: 1, b: 1 });
+    await run(p, '20261204-0900', { target: REAL, grep: '^A$' });
+    assert.equal(s1().states.S1, 'open');
+    assert.match(row(), /未验证（.*B/);
+    await run(p, '20261205-0900', { target: REAL });
+    assert.equal(s1().states.S1, 'passed');
+  }
+});
+
+test('partial repeat: a failure of the case under another revision of the scenario still ends the evidence', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1'])]), job = inventory.items.at(-1);
+  const p = project({ inventory, answers: { a: 1, b: 1 }, cases: [one('A', 'a', 'S1'), one('B', 'b', 'S1')] });
+  await run(p, '20261201-0900', { target: REAL });
+  job.expect = 'reworded';
+  put(p.inventory, inventory);
+  p.answer({ a: 2, b: 1 });
+  await run(p, '20261202-0900', { target: REAL, grep: '^A$' });
+  job.expect = 'a is 1';
+  put(p.inventory, inventory);
+  assert.equal(status(p).states.S1, 'open');
+  assert.match(status(p, { feature: 'feat' }).text, /^\| S1 .*A 在 20261202-0900 失败过/m);
+});
+
+test('partial repeat: another version on record, or another environment, is no repeat of the complete run', async () => {
+  const at = (environment, version) => ({ ...REAL, environment, version });
+  const make = () => project({ inventory: plan([scene('S1', 'flow', ['R1'])]), answers: { a: 1, b: 1 }, cases: [one('A', 'a', 'S1'), one('B', 'b', 'S1')] });
+  // The complete evidence is of version 1, and a later run says that version 2 is deployed.
+  let p = make();
+  await run(p, '20261201-0900', { target: at('test', '1') });
+  await run(p, '20261202-0900', { target: at('test', '1'), grep: '^A$' });
+  assert.equal(status(p).states.S1, 'passed');
+  await run(p, '20261203-0900', { target: at('test', '2'), grep: '^A$' });
+  assert.equal(status(p).states.S1, 'open');
+  // A pass elsewhere takes nothing away. A failure elsewhere is current until it passes there.
+  p = make();
+  await run(p, '20261201-0900', { target: at('test', '1') });
+  await run(p, '20261202-0900', { target: at('staging', '2'), grep: '^A$' });
+  assert.equal(status(p).states.S1, 'passed');
+  p.answer({ a: 2, b: 1 });
+  await run(p, '20261203-0900', { target: at('staging', '2'), grep: '^A$' });
+  assert.equal(status(p).states.S1, 'failed');
+  p.answer({ a: 1, b: 1 });
+  await run(p, '20261204-0900', { target: at('staging', '2'), grep: '^A$' });
+  assert.equal(status(p).states.S1, 'passed');
+  // Known to run another version now, the old evidence is due again; the failure that a later pass settled stays settled.
+  put(path.join(p.ws, 'harness', 'versions.json'), Object.fromEntries(['test', 'staging'].map((e) => [e, { command: [process.execPath, '-e', 'console.log("3")'] }])));
+  assert.equal(status(p).states.S1, 'open');
+});
+
+test('partial repeat: an attempt that did not arrive keeps the evidence and is named', async () => {
+  const p = project({ inventory: plan([scene('S1', 'flow', ['R1'])]), answers: { a: 1, b: 1 }, cases: [one('A', 'a', 'S1'), one('B', 'b', 'S1')] });
+  await run(p, '20261201-0900', { target: REAL });
+  p.answer({ a: 1, b: 'down' });
+  await run(p, '20261202-0900', { target: REAL });
+  assert.equal(status(p).states.S1, 'passed');
+  assert.match(status(p).text, /^- S1: its evidence is of 20261201-0900; a later attempt did not reach the system: B \(blocked\) in 20261202-0900$/m);
+  p.answer({ a: 1, b: 1 });
+  await run(p, '20261203-0900', { target: REAL, grep: '^B$' });
+  assert.doesNotMatch(status(p).text, /did not reach the system/);
+});
+
+test('rerun: a delivered run of a part does not become the scope, and what the repeat leaves out is named', async () => {
+  const p = project({ inventory: plan([scene('S1', 'flow', ['R1'])]), answers: { a: 1, b: 1, c: 1 }, cases: [one('A', 'a', 'S1'), one('B', 'b', 'S1'), one('C', 'c', 'S1')] });
+  const go = async (over = {}) => { const from = p.calls().length, lines = [], r = await rerun({ workspace: p.root, feature: 'feat', text: 'again', log: (l) => lines.push(l), ...over }); return { r, calls: p.calls().slice(from), text: lines.join('\n') }; };
+  await run(p, '20261201-0900', { target: REAL });
+  const part = await run(p, '20261202-0900', { target: REAL, grep: '^A$' });
+  p.answer({ a: 1, b: 2, c: 2 });
+  const whole = await go();
+  assert.deepEqual(whole.calls, ['a', 'b', 'c']);
+  assert.match(whole.text, /repeats 20261201-0900/);
+  assert.doesNotMatch(whole.text, /did not run them/);
+  assert.equal(status(p).states.S1, 'failed');
+  const one1 = await go({ from: part });
+  assert.deepEqual(one1.calls, ['a']);
+  assert.match(fs.readFileSync(path.join(one1.r.run, 'comparison.md'), 'utf8'), /^Saved read cases outside the earlier run, so this repeat did not run them: B on test, C on test$/m);
+});
+
+test('rerun: neither of two runs holds the other, so the newest is repeated and the rest is named; a case that left the table widens nothing', async () => {
+  const cases = [one('A', 'a', 'OP-A'), one('B', 'b', 'OP-A'), one('C', 'c', 'OP-A')];
+  const p = project({ inventory: { items: [op('OP-A', ['a', 'b', 'c'])] }, answers: { a: 1, b: 1, c: 1 }, cases });
+  await run(p, '20261201-0900', { target: REAL, grep: '^(A|B)$' });
+  await run(p, '20261202-0900', { target: REAL, grep: '^(B|C)$' });
+  const go = async () => { const n = p.calls().length, lines = []; const r = await rerun({ workspace: p.root, feature: 'feat', text: 'again', log: (l) => lines.push(l) }); fs.rmSync(r.run, { recursive: true }); return [p.calls().slice(n), lines.join('\n')]; };
+  let [calls, text] = await go();
+  assert.deepEqual(calls, ['b', 'c']);
+  assert.match(text, /did not run them: A on test$/m);
+  await run(p, '20261203-0900', { target: REAL, grep: '^B$' });
+  put(p.cases, { cases: cases.slice(1, 2) });
+  [calls, text] = await go();
+  assert.deepEqual(calls, ['b']);
+  assert.match(text, /repeats 20261203-0900/);
+});
+
+test('rerun: what the runs after the repeated one put on record still holds', async () => {
+  const hold = { holds: true, basis: ['read in the source'] }, a = one('A', 'a', 'OP-A'), b = one('B', 'b', 'OP-B');
+  const p = project({ answers: { a: 1, b: 1 }, cases: [a, b], inventory: { items: [op('OP-A', 'a'), op('OP-B', 'b')] } });
+  await run(p, '20261201-0900', { target: REAL });
+  // The later run changes an expectation with a reason: the repeat of the earlier one does not ask for it again.
+  a.expect.value.data = 2;
+  put(p.cases, { cases: [a, b] });
+  p.answer({ a: 2, b: 1 });
+  const dir = await run(p, '20261202-0900', { target: REAL, grep: '^A$', deliver: false }), file = path.join(dir, 'run.json');
+  put(file, { ...JSON.parse(fs.readFileSync(file)), expectationChanges: [{ id: 'A', check: 'result', reason: 'the rule changed' }] });
+  const traced = path.join(dir, 'effects.json');
+  put(traced, { format: 'effects/1', operations: [{ id: 'E-a', target: 'test', entry: 'app', operation: 'a', trace: { verdict: 'read-only', basis: ['selects only'] } },
+    { id: 'E-b', target: 'test', entry: 'app', operation: 'b', trace: { verdict: 'writes', basis: ['updates a counter'] }, effects: [{ landing: 'table t', shared: true }],
+      properties: { own: hold, contained: hold, needed: hold, recoverable: hold }, need: 'to read it', records: 'none', limits: { maxAttempts: 1 }, cleanup: ['none'] }] });
+  closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
+  // It also found that B writes. The earlier run has no effect facts, so nothing at the send point would stop the call.
+  const again = () => rerun({ workspace: p.root, feature: 'feat', text: 'again', log: quiet }), sent = p.calls().length;
+  await assert.rejects(again(), /20261202-0900 traced b via app as state-changing, after 20261201-0900: case B is marked as a read/);
+  assert.equal(p.calls().length, sent);
+  assert.equal(fs.readdirSync(path.join(p.ws, 'runs', 'feat')).length, 2);
+  put(p.cases, { cases: [a, { ...b, kind: 'write' }] });
+  const r = await again();
+  assert.deepEqual(p.calls().slice(sent), ['a']);
+  const summary = JSON.parse(fs.readFileSync(path.join(r.run, 'delivery', 'summary.json')));
+  assert.deepEqual(summary.items.filter((i) => i.kind === 'gap' && i.topic === 'expectations'), []);
+});
+
+test('affected rerun: it selects what status shows as not passed, also when a run outside the baseline says so', async () => {
+  const p = project({ inventory: plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]), answers: { a: 1, b: 1, c: 1 }, cases: [one('A', 'a', 'S1'), one('B', 'b', 'S1'), one('C', 'c', 'S2')] });
+  const go = async () => { const n = p.calls().length, r = await rerun({ workspace: p.root, feature: 'feat', text: 'again', affected: true, log: quiet }); return { ...r, calls: p.calls().slice(n) }; };
+  await run(p, '20261201-0900', { target: REAL });
+  await run(p, '20261202-0900', { target: REAL, grep: '^A$' });
+  assert.equal(status(p).states.S1, 'passed');
+  assert.deepEqual(await go(), { exitCode: 0, run: null, calls: [] });
+  p.answer({ a: 2, b: 1, c: 1 });
+  await run(p, '20261203-0900', { target: REAL, grep: '^A$' });
+  assert.equal(status(p).states.S1, 'failed');
+  p.answer({ a: 1, b: 1, c: 1 });
+  const r = await go();
+  assert.deepEqual(r.calls, ['a', 'b']);
+  assert.deepEqual(status(p).states, { S1: 'passed', S2: 'passed', 'OP-A': 'untested' });
 });

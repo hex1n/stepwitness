@@ -13,7 +13,9 @@ that part, in the same run directory.
    not close these items.
 2. Run the `rerun` command that `results status` prints. Give it the request as
    the user put it. It makes the run directory, runs the saved case tables, writes
-   `comparison.md` and prints the preview of the close.
+   `comparison.md` and prints the preview of the close. It repeats the widest saved
+   selection, not a later run of a part. If it names saved read cases that it did
+   not run, state them in the report or run them too.
 
    For an incremental request, add `--affected`. Check that the saved
    assertions still express the current expectations. The command selects

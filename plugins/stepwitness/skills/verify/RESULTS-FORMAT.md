@@ -116,9 +116,11 @@ it open. A simulated dependency limits the result even when every check
 passed. A case shared by several scenarios needs explicit links before
 its verdict can count for any of them. Older plans without `outcomes` keep
 their existing case and check pairs. Without either list, a scenario needs
-each distinct case ID on record for it. The tool cannot infer a
-case that was never recorded. Declare the checks before selecting part of
-a plan. Use the same ID for a diagnostic retry.
+every case whose `covers` names it in a case table that the runs read, and each
+case ID on record for it. A run of some of these cases leaves the scenario open
+and names the others. The delivery of a run counts the cases that its table held
+then. `status` counts those that the table holds now. Declare the checks before
+selecting part of a plan. Use the same ID for a diagnostic retry.
 
 For a scenario plan, `summary.json` gives the business results first in
 `scenarioCounts`: `total`, `passed`, `failed`, `stand-in`, `unstated`, `open`
@@ -185,7 +187,21 @@ over all runs of the feature. Keep each entry and set of stand-ins apart. A
 different path cannot retire an earlier failure. A check against the code under
 test, a recorded baseline or an empty comparison keeps its raw result. Its
 limits appear in the delivery, status and rerun. A changed case or a known
-change of deployed version needs fresh evidence. A receipt may hold one hash
+change of deployed version needs fresh evidence.
+
+A scenario keeps the evidence of its newest complete run while nothing later
+speaks against it:
+
+- A later run of a part that passes takes nothing away.
+- A later failure of one of its cases on the same path fails the scenario. When
+  only that case passes again, the scenario is open. The system changed after
+  the complete run, so the whole set has to pass in one run again.
+- A later answer that gave no verdict, or a later run that recorded another
+  version of the environment, leaves the scenario open.
+- An attempt that did not reach the system takes nothing away. `status` names it
+  beside the evidence that stands.
+
+A receipt may hold one hash
 per case under the cases input. Changes of title and remarks leave it intact.
 With only the file hash, a change leaves each case in that file to verify.
 
@@ -211,8 +227,14 @@ The command only reads, and it prints the version that runs there as its first
 line. `rerun` records that version in the run file, and `status` compares it with
 the version that the verdicts rest on.
 
-`rerun` uses the latest delivered case table run outside incremental repeats.
-Use `--from` to select a particular delivery. It makes a new run directory with a `prior` of the intent `repeat`. It runs
+`rerun` uses the latest delivered case table run outside incremental repeats. It
+passes over a run whose saved read cases are only a part of another run's. When
+neither of two runs holds the other, it takes the newer. It names each saved read
+case that the chosen run leaves out. Use `--from` to select a particular delivery.
+The new run file also carries the decisions, the open data obligations and the
+`expectationChanges` of the runs delivered after the chosen one. If one of them
+traced a call as state-changing and the chosen run does not say so, the command
+stops before it creates a run. Correct the kind of that case. It makes a new run directory with a `prior` of the intent `repeat`. It runs
 each case table with the same adapters, target and selection, and without
 `--allow-writes`. If the earlier run has an `effects.json`, the new run gets a copy,
 and each call is decided against it under no scope version. For a scenario
@@ -226,7 +248,8 @@ entry that answered, `rerun` adds one that cites the new results. The exit code 
 start. Then it made no run directory.
 
 With `--affected`, the baseline and its delivered incremental repeats
-supply the evidence. The saved tables must use the feature's scenario
+supply the evidence. A scenario that `status` shows as not passed is selected
+too, whichever run says so. The saved tables must use the feature's scenario
 plan. Select read cases for scenarios without a current real pass and
 for changed checks. Only IDs selected as reads in the baseline and still
 matching its filter qualify. Review new cases separately. Include the other

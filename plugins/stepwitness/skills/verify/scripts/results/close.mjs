@@ -1,7 +1,7 @@
 // Close a run: reconcile what the request asked for with what the tools left in the run directory, and write the
 // delivery summary and the facts a report quotes. Preview, final and check share one reconciliation.
 import fs from 'node:fs';
-import { assessed, comparableStatus, dependenciesOf, scenarioComparison, scenarioCounts, scenarioStates } from './assessment.mjs';
+import { assessed, comparableStatus, declaredCases, dependenciesOf, scenarioComparison, scenarioCounts, scenarioStates } from './assessment.mjs';
 import { scenarioSummary, scenarioTable } from './scenario-view.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,7 +135,9 @@ export function loadResults(dir, files, runId) {
     const changed = table && problems.some((p) => p.path === table.path && p.code.startsWith('input-'));
     const currentCases = changed ? caseHashes(path.resolve(path.dirname(file), table.path)) ?? {} : null;
     const pinnedCases = table?.cases ?? (table && !changed ? caseHashes(path.resolve(path.dirname(file), table.path)) : null);
-    return [{ file, rel, results, layers, tool, rechecked, problems, vacuous, records, expectations, currentCases, pinnedCases, pinnedInventory }];
+    let declared = [];
+    if (table) try { declared = JSON.parse(fs.readFileSync(path.resolve(path.dirname(file), table.path), 'utf8')).cases.map((c) => ({ id: c.id, covers: c.covers ?? [] })); } catch { /* a table that is gone or unreadable holds no case; its input problem is on record */ }
+    return [{ file, rel, results, layers, declared, tool, rechecked, problems, vacuous, records, expectations, currentCases, pinnedCases, pinnedInventory }];
   });
 }
 
@@ -641,7 +643,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
   // A run after a delivered report: the earlier run is delivered and unchanged, what it left open is carried, and an
   // earlier verdict changes only by a record of this run.
   const scopePin = inventory && inventoryPin(inventoryFile);
-  const states = scenarioStates(inventory?.items ?? [], judged, scopePin);
+  const states = scenarioStates(inventory?.items ?? [], judged, scopePin, declaredCases(runs, { asRun: true }));
   const priorUnfinished = [];
   let priorFacts = null;
   if (run?.prior) {
@@ -678,7 +680,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null }) {
       if (again.length) add('judgment', 'prior', 'judged again in this run, by this run\'s own record; the report gives the new status beside the earlier one', again);
       priorUnfinished.push(...owedAgain.filter((s) => !nowByPath.has(s.pathKey)).map((s) => `${s.id}: ${s.status} in the prior run, not judged in this run${why.has(s.id) ? ` -- ${why.get(s.id)}` : ''}`));
       priorFacts = { run: then.run?.id ?? p.run, intent: p.intent, judgedAgain: again.length, standing: priorUnfinished.length };
-      if (states.size) priorFacts.scenarios = scenarioComparison(inventory.items, scopePin, earlier, judged, differs.length > 0);
+      if (states.size) priorFacts.scenarios = scenarioComparison(inventory.items, scopePin, earlier, judged, differs.length > 0, declaredCases(priorRuns, { asRun: true }));
     }
     if (p.intent === 'fix') {
       const lacks = !p.fix ? ['loaded', 'reached'] : ['loaded', 'reached'].filter((k) => !fs.existsSync(path.resolve(dir, p.fix[k])));

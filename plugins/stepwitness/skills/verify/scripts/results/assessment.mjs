@@ -99,8 +99,39 @@ function proofFor(s, scene, names, kinds) {
 
 const classes = ['real', 'stand-in', 'unstated'];
 
-// Use one attempt per case and one run for the whole set of required checks.
-function judgeScene(scene, records, kinds) {
+/** The cases that the tables of these results files hold for each scenario. `asRun` leaves out a case that joined its table after the run. */
+export function declaredCases(results, { asRun = false } = {}) {
+  const by = new Map();
+  for (const r of results) for (const c of r.declared ?? []) {
+    if (asRun && !Object.hasOwn(r.pinnedCases ?? {}, c.id)) continue;
+    for (const id of c.covers) by.set(id, (by.get(id) ?? new Set()).add(c.id));
+  }
+  return by;
+}
+
+const isLater = (a, b) => a.run !== undefined && b.run !== undefined && a.run.localeCompare(b.run) > 0;
+
+/**
+ * Why a check that a run proved no longer stands, or null. `attempts` are all that reached the system for the scenario.
+ * A later pass, or an attempt that did not arrive, takes nothing away. A later failure on the same path does, even when a
+ * pass of that case alone follows it: the system changed in between. So does a newest answer that gave no verdict, and a
+ * later run on another version.
+ */
+function overturned({ record }, attempts) {
+  const later = attempts.filter((x) => isLater(x.record, record)), same = later.filter((x) => x.record.pathKey === record.pathKey);
+  const failed = same.findLast((x) => x.failed);
+  if (failed) return `在 ${failed.record.run} 失败过`;
+  if (same.at(-1)?.reason) return `在 ${same.at(-1).record.run} 未得出结论（${same.at(-1).reason}）`;
+  for (const [env, version] of Object.entries(record.versions ?? {})) {
+    const newest = later.findLast((x) => x.record.versions?.[env])?.record;
+    if (version && newest && newest.versions[env] !== version) return `${env} 在 ${newest.run} 已是另一版本`;
+  }
+  return null;
+}
+
+// Use one attempt per case and one run for the whole set of required checks. `records` are the attempts that match the
+// scenario as it stands, of every run, oldest first; `claimed` also holds those made for another revision of it.
+function judgeScene(scene, records, kinds, claimed, declared = []) {
   const required = new Map();
   if (scene.requiredChecks) {
     for (const point of scene.requiredChecks) {
@@ -108,8 +139,12 @@ function judgeScene(scene, records, kinds) {
       required.get(point.case).push(point.check);
     }
   } else {
-    for (const s of records) required.set(s.id, null);
+    for (const id of [...records.map((s) => s.id), ...declared]) required.set(id, null);
   }
+  const attempts = claimed.filter((s) => s.triggered && required.has(s.id)).map((s) => ({ record: s,
+    // What the attempt showed when it ran: a deployment after it does not turn its pass into an answer without a verdict.
+    ...proofFor({ ...s, limits: s.limits.filter((l) => l !== 'version changed') }, scene, required.get(s.id), kinds) }));
+  const settled = (x) => attempts.some((l) => !l.failed && !l.reason && l.record.pathKey === x.record.pathKey && isLater(l.record, x.record));
   const byRun = new Map();
   for (const s of records) {
     if (!required.has(s.id)) continue;
@@ -126,11 +161,11 @@ function judgeScene(scene, records, kinds) {
       const options = group.get(id) ?? [];
       const label = names ? names.map((name) => id + '/' + name).join(', ') : id;
       const best = classes.map((c) => options.filter((x) => x.record.class === c)).find((l) => l.length) ?? options;
-      const failed = best.filter((x) => x.failed);
-      const passed = best.find((x) => !x.reason && !x.failed);
+      const failed = best.filter((x) => x.failed && !settled(x));
+      const proofs = best.filter((x) => !x.reason && !x.failed), passed = proofs.find((x) => !overturned(x, attempts));
       if (failed.length) failures.push(...failed.map((x) => x.record));
       else if (passed) cases.push(passed.record);
-      else missing.push(label + ' ' + (best.map((x) => x.reason).join(', ') || '缺少证据'));
+      else missing.push(label + ' ' + (best.map((x) => x.reason ?? (x.failed ? '失败后只单独复验过' : overturned(x, attempts))).join(', ') || '缺少证据'));
     }
     if (failures.length) results.push({ state: 'failed', cases: failures, missing });
     else if (missing.length || !cases.length) results.push({ state: records.length ? 'open' : 'untested', cases, missing });
@@ -140,11 +175,12 @@ function judgeScene(scene, records, kinds) {
     }
   }
   return results.find((r) => r.state === 'failed' && r.cases.some((c) => c.class === 'real'))
-    ?? results.find((r) => r.state === 'passed') ?? results.find((r) => r.state === 'failed')
-    ?? results.find((r) => r.state === 'stand-in') ?? results.find((r) => r.state === 'unstated') ?? results.at(-1);
+    ?? results.findLast((r) => r.state === 'passed') ?? results.find((r) => r.state === 'failed')
+    ?? results.findLast((r) => r.state === 'stand-in') ?? results.findLast((r) => r.state === 'unstated') ?? results.at(-1);
 }
 
-export function scenarioStates(items, records, pin) {
+/** `declared`: the case IDs that a table holds for a scenario, by scenario ID. They count when the scenario names no required checks. */
+export function scenarioStates(items, records, pin, declared = new Map()) {
   const kinds = new Map(items.map((i) => [i.id, i.kind]));
   const states = new Map();
   for (const scene of items.filter((i) => i.kind === 'scenario')) {
@@ -155,7 +191,7 @@ export function scenarioStates(items, records, pin) {
     for (const r of claimed) {
       if (active.has(r.run) && !current.includes(r)) current.push({ ...r, limits: [...r.limits, 'inventory changed'] });
     }
-    const result = judgeScene(scene, current, kinds);
+    const result = judgeScene(scene, current, kinds, claimed, declared.get(scene.id));
     if (!current.length && claimed.length) {
       result.state = 'open';
       const valid = claimed.filter((r) => !r.limits.includes('unverified evidence'));
@@ -178,8 +214,8 @@ export function scenarioCounts(states) {
 }
 
 // Use rechecked records, never a saved count or the earlier report's prose.
-export function scenarioComparison(items, pin, earlier, current, changed) {
-  const before = scenarioStates(items, earlier, pin);
+export function scenarioComparison(items, pin, earlier, current, changed, declared) {
+  const before = scenarioStates(items, earlier, pin, declared);
   const paths = (rows) => JSON.stringify([...new Set(rows.map((s) => s.pathKey))].sort());
   return [...before.values()].map(({ id, state, missing }) => {
     const covers = (s) => s.covers?.includes(id);

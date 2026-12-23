@@ -1,7 +1,7 @@
 // Where the acceptance of each feature stands, worked out from the inventories and the evidence that the runs left.
 // It writes nothing. A version command of the harness is the only thing it calls.
 import fs from 'node:fs';
-import { assessed, scenarioCounts, scenarioStates, stateOf, verdictOf } from './assessment.mjs';
+import { assessed, declaredCases, scenarioCounts, scenarioStates, stateOf, verdictOf } from './assessment.mjs';
 import { operatedControls, scenarioSummary, scenarioTable } from './scenario-view.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,16 +71,18 @@ export function currentVersions(workspace, environments) {
 }
 
 
-const caseIds = (file) => { const t = readJson(file); return Array.isArray(t?.cases) ? new Set(t.cases.map((c) => c?.id)) : null; };
+export const caseIds = (file) => { const t = readJson(file); return Array.isArray(t?.cases) ? new Set(t.cases.map((c) => c?.id)) : null; };
 const inputOf = (r, role) => { const i = (r.results.receipt?.inputs ?? []).find((x) => x.role === role); return i && { file: path.resolve(path.dirname(r.file), i.path), sha256: i.sha256 }; };
 
 /**
  * The newest record of each case on each environment, over all runs of a feature. A results file counts only when its
  * verdicts follow from its evidence; an input that changed after the run is no fault of the record. An attempt that did
  * not reach the system replaces no earlier verdict. A case that its table no longer holds is left out.
+ * `sceneRecords` keeps every attempt, because a scenario needs its whole set of checks from one run: the newest record of
+ * each case can come from different runs.
  */
 function newestRecords(runs) {
-  const newest = new Map(), refused = [], pending = [];
+  const newest = new Map(), reached = [], refused = [], pending = [];
   for (const r of runs) {
     const usable = [];
     for (const x of r.results) {
@@ -104,17 +106,18 @@ function newestRecords(runs) {
       });
     });
     for (const s of attemptsOf(all).records) {
-      const key = s.pathKey;
+      const key = s.pathKey, record = { ...s, run: r.name };
+      if (s.triggered) reached.push(record);
       if (!s.triggered && [...newest.values()].some((old) => old.environment === s.environment && old.id === s.id && old.triggered)) continue;
       const old = newest.get(key);
       if (old?.status === 'failed' && s.status !== 'failed' && (s.status !== 'passed' || s.limits.length)) continue;
-      newest.set(key, { ...s, run: r.name });
+      newest.set(key, record);
     }
   }
   const all = [...newest.values()];
   const current = new Set(all.filter((s) => s.triggered && !s.limits.includes('case changed')).map((s) => s.caseKey));
   const records = all.filter((s) => !s.limits.includes('case changed') || !current.has(s.caseKey));
-  const sceneRecords = records.filter((s) => s.triggered).concat(pending).sort((a, b) => a.run.localeCompare(b.run));
+  const sceneRecords = reached.concat(pending).sort((a, b) => a.run.localeCompare(b.run));
   return { records, refused, sceneRecords };
 }
 
@@ -126,7 +129,8 @@ export function featureStatus(workspace, feature, runs = runsOf(workspace, featu
   const { records, refused, sceneRecords } = newestRecords(runs);
   const scopePin = inventory && inventoryPin(file);
   const operated = operatedControls(runs.flatMap((r) => r.results), scopePin);
-  const states = scenarioStates(inventory?.items ?? [], sceneRecords, scopePin);
+  const declared = declaredCases(runs.flatMap((r) => r.results));
+  const states = scenarioStates(inventory?.items ?? [], sceneRecords, scopePin, declared);
   const items = (inventory?.items ?? []).map((i) => states.get(i.id) ?? stateOf(i, records, operated)), planned = new Set(states.keys());
   const bases = basisCounts(inventory), based = new Set(bases.flatMap((b) => b.listed));
   // The scenario plan counts as one group; operations and controls are counted by their own source.
@@ -136,7 +140,7 @@ export function featureStatus(workspace, feature, runs = runsOf(workspace, featu
   if (rest.length) groups.push({ id: null, source: null, total: null, listed: rest.map((i) => i.id), missing: 0, items: rest });
   const tables = new Set(runs.flatMap((r) => r.results.flatMap((x) => inputOf(x, 'cases')?.file ?? []))), judged = new Set(records.map((s) => s.id));
   const neverRun = [...tables].flatMap((t) => [...(caseIds(t) ?? [])]).filter((id) => !judged.has(id));
-  return { feature, neverRun, scopePin, states, get scenarioCounts() { return scenarioCounts(this.states); }, sceneRecords, scopeItems: inventory?.items, inventory: inventory && file, inventoryProblem, planned: planned.size, planOpen: planGaps(inventory), groups, records, refused, runs, last: runs.at(-1) ?? null };
+  return { feature, neverRun, scopePin, states, get scenarioCounts() { return scenarioCounts(this.states); }, sceneRecords, declared, scopeItems: inventory?.items, inventory: inventory && file, inventoryProblem, planned: planned.size, planOpen: planGaps(inventory), groups, records, refused, runs, last: runs.at(-1) ?? null };
 }
 
 const some = (list, n = 12) => `${list.slice(0, n).join(', ')}${list.length > n ? ` and ${list.length - n} more` : ''}`;
@@ -161,6 +165,12 @@ function featureLines(f, now, workspace) {
   }
   if (f.inventory && !f.planned) open.push('no scenario plan: the inventory lists operations or controls, and does not say which conditions of the feature must hold');
   open.push(...f.planOpen);
+  // An attempt that did not arrive leaves the earlier evidence standing. It still shows that the last try came to nothing.
+  for (const i of f.groups.flatMap((g) => (g.plan ? g.items : [])).filter((x) => ['passed', 'stand-in', 'unstated'].includes(x.state))) {
+    const after = (s, run) => s.run.localeCompare(run) > 0;
+    const missed = f.sceneRecords.filter((s) => !s.triggered && ['blocked', 'unverified'].includes(s.status) && after(s, i.cases[0].run) && i.cases.some((c) => c.id === s.id) && !f.sceneRecords.some((x) => x.triggered && x.id === s.id && after(x, s.run)));
+    if (missed.length) open.push(`${i.id}: its evidence is of ${i.cases[0].run}; a later attempt did not reach the system: ${some(missed.map((s) => `${s.id} (${s.status}) in ${s.run}`))}`);
+  }
   // A failure that a verdict on another target outweighs, and a saved case that no run has judged, still show.
   const shown = new Set(f.groups.flatMap((g) => g.items.filter((i) => i.state === 'failed').flatMap((i) => i.cases)));
   const hidden = f.records.filter((s) => s.status === 'failed' && !s.limits.includes('case changed') && !shown.has(s));
@@ -194,11 +204,11 @@ function featureLines(f, now, workspace) {
 }
 
 export function applyVersions(f, now) {
-  for (const s of f.records) {
-    if (Object.entries(s.versions).some(([env, v]) => v && now[env]?.version && v !== now[env].version)) s.limits.push('version changed');
+  for (const s of new Set([...f.records, ...f.sceneRecords])) {
+    if (Object.entries(s.versions ?? {}).some(([env, v]) => v && now[env]?.version && v !== now[env].version)) s.limits.push('version changed');
   }
-  if (f.planned && f.records.some((s) => s.limits.includes('version changed'))) {
-    f.states = scenarioStates(f.scopeItems, f.sceneRecords, f.scopePin);
+  if (f.planned && f.sceneRecords.some((s) => s.limits.includes('version changed'))) {
+    f.states = scenarioStates(f.scopeItems, f.sceneRecords, f.scopePin, f.declared);
     f.groups.find((g) => g.plan).items = [...f.states.values()];
   }
   for (const g of f.groups) for (const item of g.items) {
