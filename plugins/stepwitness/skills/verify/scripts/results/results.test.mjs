@@ -508,6 +508,20 @@ test('conclusion: it goes after the title and keeps the rest of the file as it w
   for (const t of ['S1、S2 通过，S3 失败', '除 S3 外全部通过', 'S3 失败，其余全部通过', '并非所有用例都通过', '不可以上线', '修好 S3 后，可以上线', '全部通过后再发布', '通过率 80%', '所有通过的用例见附表', '是否可以上线由你定', 'Not all cases passed', 'All other cases passed', 'It is ready to ship once S3 is fixed', '```\n全部通过\n```', '均未通过', 'S1 到 S5 全部通过', '所有请求都通过网关发出', '接口均通过 RPC 调用', 'All requests pass through the gateway']) assert.deepEqual(blanketClaims(t), [], t);
 });
 
+test('conclusion: what the product lets its users publish is no go-ahead to ship, and a pass that names its part is no whole one', () => {
+  const said = (list, n) => assert.deepEqual(list.filter((t) => blanketClaims(t).length !== n), []);
+  said(['用户可以发布评论', '管理员能发布公告', '系统允许发布草稿', '用户可以发布', '作者可以直接发布文章', '可以发布 **公告**', '可以发布“公告”', '草稿可以发布到首页', '允许发布、撤回公告', '商家可以上线商品', '- 可以发布的内容见附表', 'Users are ok to release a draft'], 0);
+  said(['可以发布', '**可以发布**', '本次改动可以发布', '该版本可以正式发布', '可以发布到生产环境', '可以发布 v1.2.0', '可以发布这个版本', '验收完成可以发布', '可以上线（见附录）', '退款流程可以上线', '可以上线了', '| 结论 | 可以发布 |', '功能正常，建议发布', '没有问题，可以放心上线', 'It is ready to release now', 'Safe to deploy to production'], 1);
+  said(['读接口都通过，写接口失败', '查询类用例全部通过', '所有查询类用例均通过', '登录和支付均通过', '核心流程全部通过', '| 查询 | 全部通过 |', '所有字段与预期一致', 'All read endpoints passed, the write failed'], 0);
+  said(['用例全部通过', '接口和页面全部通过', '本次验收合格', '经过测试，34 条用例已全部通过', '测试结果显示全部通过', '| 结论 | 全部通过 |', 'All 34 test cases have passed successfully'], 1);
+  // A part with a number is false when fewer passed.
+  const counted = (t, passed) => blanketClaims(t, passed).length;
+  assert.deepEqual([counted('两条查询都通过', 1), counted('两条查询都通过', 2), counted('二条查询都通过', 1), counted('All 3 read cases passed', 2), counted('3 条写接口用例全部通过', 3)], [1, 0, 1, 1, 0]);
+  // The name of the whole report is no part of it.
+  said(['# 手续费验收\n\n手续费用例全部通过', '# 手续费：全部通过'], 1);
+  said(['# 手续费验收\n\n手续费查询用例全部通过'], 0);
+});
+
 test('close: results written by hand and a verdict edited after the run are gaps, each named', async () => {
   const w = workspace();
   runFile(w);

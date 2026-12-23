@@ -10,7 +10,7 @@ const oneLine = (t, n = 240) => { const s = String(t).replace(/\s+/g, ' ').trim(
 const list = (title, all, where) => (all.length ? [`- ${title}（${all.length}）：`, ...all.slice(0, LISTED).map((x) => `  - ${oneLine(x)}`), ...(all.length > LISTED ? [`  - 另有 ${all.length - LISTED} 项，见${where}`] : [])] : []);
 
 /**
- * What a reconciled run comes to: { state, sentence, lines }. `r` is what the close reconciled; `facts` names facts.md for
+ * What a reconciled run comes to: { state, sentence, passed, lines }. `r` is what the close reconciled; `facts` names facts.md for
  * the reader. state: 'failed' when something contradicts its expectation, else 'unverifiable' with a gap, else 'incomplete'
  * when something is not done, not reached or passed with a limit, else 'passed'.
  */
@@ -41,7 +41,7 @@ export function conclusionOf(r, facts) {
     passed: () => `要求验的 ${scenes.length || r.judged.length} ${scenes.length ? '个场景' : '条用例'}都通过：系统的答复与用例断言一致${doubt}。`,
   }[state]();
   const reached = ['operation', 'control'].filter((k) => r.cov?.[k]).map((k) => `${k === 'operation' ? '接口到达' : '控件操作'} ${r.cov[k].tested}/${r.cov[k].total}`);
-  return { state, sentence, lines: [
+  return { state, sentence, passed: Math.max(r.counts.passed, r.scenarioCounts?.passed ?? 0), lines: [
     ...(scenes.length ? [`- ${scenarioSummary(r.scenarioCounts)}`] : []),
     `- 用例共 ${r.counts.selected} 条，${Object.entries(CASES).map(([k, v]) => `${v} ${r.counts[k]}`).join('，')}${reached.length ? `；${reached.join('，')}` : ''}`,
     ...list('失败', failed, where), ...list('没有完成或没有验到', open, where), ...list('通过但证据受限', limited, where), ...list('核对缺口', gaps, where),
@@ -58,24 +58,39 @@ export const conclusionLines = (c) => ['## 结论', '', `**${c.sentence}**`, '',
 const OWN_HEADING = /^ {0,3}#{1,6}\s*(?:[\d一二三四五六七八九十]+\s*[.、)）]\s*)?(?:(?:总体|整体|最终|测试|验收|本轮|验证)的?)?(?:结论|总结|conclusions?|verdict)\s*[:：]?\s*#*\s*$/i;
 // “通过”also means "by way of", as in 所有请求都通过网关: it is a verdict only where the clause ends with it.
 const ALL_PASSED = /(?:全部|全都|所有|均|都)[^|]{0,14}?(?:通过了?(?:验证|测试|验收|校验|检查)?|符合预期|与预期一致)(?=[^\p{L}\p{N}]*$)|一切正常|零缺陷|验收(?:已经?|测试|全部)?(?:通过|合格)|\ball\b[^|]{0,40}?\bpass(?:ed|es)?\b(?!\s+(?:through|by|via|to|on|over)\b)|\beverything (?:works|pass(?:ed|es))\b/iu;
-/** A clause that names an ID speaks of a part. */
-const NAMED = /(?<![A-Za-z])[A-Za-z][A-Za-z_-]*\d/;
+// The words that a claim about the whole run is made of. A clause that holds any other word names its own part: 查询类用例全部通过.
+const WHOLE = /本次|这次|此次|本轮|这轮|当前|目前|现在|至此|最终|最后|整体|总体|综上|因此|所以|经过?|用例|场景|接口|测试|验证|验收|回归|自动化|端到端|功能|流程|业务|检查|校验|核对|项目?|结果|结论|表明|显示|说明|完成|执行|运行|全部|全都|所有|已经|而且|并且|通过|符合|预期|一致|合格|要求|需求|系统|请求|操作|控件|页面|模块|版本|改动|总共|以上|上述|一切|正常|零缺陷|我们|认为|确认|可以|[条个跑完全均都已了的也并且皆与共计各每我说即是为和及]|\b(?:all|every|everything|the|of|them|these|those|our|its?|tests?|cases?|checks?|scenarios?|operations?|interfaces?|apis?|endpoints?|suites?|steps?|runs?|ran|items?|results?|ha(?:s|ve|d)|be|been|is|are|was|were|now|we|so|and|overall|finally|in|total|successfully|pass(?:ed|es)?|works?|fine|as|expected|planned|selected|automated|functional|regression|this|verification|acceptance)\b/giu;
+const partOf = (clause) => clause.replace(WHOLE, '').replace(/[^\p{L}]/gu, '');
 const NOT_ALL = /不|未|没|无法|是否|能否|并非|除|其余|其他|其它|剩下|\bnot\b|n't\b|\bno\b|\bnever\b|\bexcept\b|\bother\b|\brest\b|\bremaining\b/i;
-const MAY_SHIP = /(?:可以?|能够?|建议|允许|准予|同意)\s*(?:直接|放心|正式|立即|按期)?\s*(?:上线|发布|发版|投产)|\b(?:ready|safe|ok|okay|good|cleared)\s+(?:to|for)\s+(?:ship|release|deploy|launch|go live|production)\b/i;
+// 发布 and "release" are also what the users of a product do. They are a go-ahead only for a release: nothing else follows as
+// the object (可以发布评论), and for 发布 what comes before is a version, the work or its acceptance (not 用户可以发布).
+const SHIP_END = String.raw`(?=(?:了|吧)?\s*(?:$|[|)）\]】}”」』’:：(（…—-]|["'](?![\p{L}\p{N}]))|\s*(?:使用|运行|上线|到?(?:生产|线上|正式|外网)|(?:这个|这一|本次|本轮|此|该|新)?(?:版本|改动|功能|需求)(?!的)|v?\d))`;
+const MAY = String.raw`(?:可以?|能够?|建议|允许|准予|同意)\s*(?:直接|放心|正式|立即|按期)?\s*`;
+const MAY_SHIP = new RegExp(String.raw`${MAY}(?:上线|发版|投产)${SHIP_END}|(?:^|\||(?:版本|功能|流程|系统|需求|改动|代码|服务|项目|应用|分支|本次|本轮|整体|总体|因此|所以|综上|目前|现在|均|都|我们?|认为|正常|(?:验证|测试|验收|检查)(?:已经?|全部)?(?:完成|完毕|通过|结束|合格)|\d)\s*(?:已经?|也|就)?)\s*[:：]?\s*${MAY}发布${SHIP_END}|\b(?:ready|safe|ok|okay|good|cleared)\s+(?:to|for)\s+(?:ship|release|deploy|launch|go live|production)\b(?!\s+(?:an?|their|his|her|your|new|orders?|drafts?)\b)`, 'iu');
 const CONDITION = /后|才|若|如果|除非|待|等|前提|之前|\bonce\b|\bafter\b|\bif\b|\buntil\b|\bbefore\b|\bunless\b/i;
 
-/** The sentences of the report's own text that claim a whole pass, as [{ line, text }]. Fenced code is left out. */
-export function blanketClaims(text) {
+// 两条查询都通过 names a part, and is false all the same when only one passed.
+const COUNTED = /(?<![\p{L}\d.])(\d+|[两二三四五六七八九十])\s*(?:条[^|]*通过了?[^\p{L}\p{N}]*$|(?:[a-z]+\s+)?(?:tests?|cases?|checks?|scenarios?)\b[^|]*\bpass)/iu;
+const countIn = (clause) => { const n = COUNTED.exec(clause)?.[1]; return n ? Number(n) || '..二三四五六七八九十'.indexOf(n.replace('两', '二')) : 0; };
+
+/** A line without its list, quote and heading marks and without emphasis. */
+const plain = (l) => l.replace(/^[\s>#+-]+/, '').replace(/\*+/g, '').trim();
+
+/** The sentences of the report's own text that claim a whole pass, or more passes than the `passed` there are, as [{ line, text }]. Fenced code is left out. */
+export function blanketClaims(text, passed = Infinity) {
   const found = [];
   let fence = null;
+  // The subject of the whole report is no part of it: 手续费用例全部通过 in a report titled 手续费验收.
+  const title = partOf(plain(text.split(/\r?\n/).find((l) => /^#\s/.test(l)) ?? '').split(/[，,]/)[0]);
+  const ofPart = (clause) => ![title, ''].includes(partOf(clause));
   text.split(/\r?\n/).forEach((l, i) => {
     const mark = /^\s*(```|~~~)/.exec(l)?.[1];
     if (mark && (!fence || fence === mark)) { fence = fence ? null : mark; return; }
     if (fence) return;
-    for (const sentence of l.split(/[。；;！!？?]|\.(?=\s|$)/)) {
+    for (const sentence of plain(l).split(/[。；;！!？?]|\.(?=\s|$)/)) {
       let before = '';
       for (const part of sentence.split(/[，,]/)) {
-        if ((ALL_PASSED.test(part) && !NAMED.test(part) && !NOT_ALL.test(part) && !CONDITION.test(part)) || (MAY_SHIP.test(part) && !NOT_ALL.test(part) && !CONDITION.test(before + part))) found.push({ line: i + 1, text: oneLine(part.replace(/^[\s>#*|-]+|[\s*|]+$/g, ''), 60) });
+        if ((ALL_PASSED.test(part) && (!ofPart(part) || countIn(part) > passed) && !NOT_ALL.test(part) && !CONDITION.test(part)) || (MAY_SHIP.test(part) && !NOT_ALL.test(part) && !CONDITION.test(before + part))) found.push({ line: i + 1, text: oneLine(part.replace(/^[\s>#*|-]+|[\s*|]+$/g, ''), 60) });
         before = part;
       }
     }
@@ -95,9 +110,9 @@ export function withConclusion(text, c) {
   const own = from < 0 ? lines : lines.map((l, i) => (i >= from && i <= to ? '' : l));
   const heading = own.findIndex((l) => OWN_HEADING.test(l));
   if (heading >= 0) throw new Error(`the report was not sealed: line ${heading + 1} opens a conclusion of its own ("${own[heading].trim()}"). The close writes the conclusion at the head from the evidence. Give your text another heading, such as what the result means and what to do next`);
-  const claims = c.state === 'passed' ? [] : blanketClaims(own.join('\n'));
+  const claims = c.state === 'passed' ? [] : blanketClaims(own.join('\n'), c.passed);
   if (claims.length) {
-    throw new Error(`the report was not sealed, because it contradicts the evidence: ${claims.map((x) => `line ${x.line} says "${x.text}"`).join('; ')}. The evidence says: ${c.sentence} Name what passed by ID or by number, or remove the sentence`);
+    throw new Error(`the report was not sealed, because it contradicts the evidence: ${claims.map((x) => `line ${x.line} says "${x.text}"`).join('; ')}. The evidence says: ${c.sentence} Name what passed by ID, by number or by its part, or remove the sentence`);
   }
   const body = from < 0 ? lines : [...lines.slice(0, from), ...lines.slice(to + 1)];
   let at = body.findIndex((l) => l.trim());

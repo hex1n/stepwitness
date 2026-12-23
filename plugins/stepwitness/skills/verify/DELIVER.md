@@ -51,8 +51,9 @@ RESULTS-FORMAT.md has the run file, the command and its output.
   opens `delivery/facts.md` at every preview.
 - The close refuses a report with a conclusion heading of its own, or with a claim
   such as "all passed" or "ready to release" that the evidence denies. Name what
-  passed by ID or by number. The tool knows a few such phrases. It does not
-  understand the text: read yours against the block.
+  passed by ID, by number or by its part ("the read cases passed"). The tool knows
+  a few such phrases, and compares a claim about a part at most by its number.
+  Read your text against the block.
 - After the final close the directory is sealed. Put later work into a new run
   directory.
 - If the tool cannot run, give the observations and the analysis you have. Name
