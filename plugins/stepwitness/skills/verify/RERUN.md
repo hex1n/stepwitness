@@ -61,13 +61,13 @@ that part, in the same run directory.
 Write it in the user's language, in at most 40 lines. Do not copy the tables of
 `comparison.md` and `delivery/facts.md`. Link them. Give:
 
-- the first line of `delivery/facts.md`, and what it means for the user
+- what the result means for the user. The close writes the conclusion itself at the
+  head: leave it out
 - what is fixed, what still fails and what fails for the first time, by cause and
   not by case, each with one evidence path
-- the business scenario counts for this repeat and the separate case counts
 - what stays untested, unlisted or tested only with stand-ins, from
   `results status`
 - the environment and its version, and the data left
 
-The reply starts with the status of the close. Then it gives the same points in a
+The reply starts with the bold sentence of that conclusion. Then it gives the same points in a
 few lines, and the path of the report.

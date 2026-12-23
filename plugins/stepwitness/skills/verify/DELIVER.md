@@ -46,10 +46,15 @@ RESULTS-FORMAT.md has the run file, the command and its output.
   If a gap stays, put it into the report as printed.
 - Before the final close, run each case that you meant to run and that has not run
   yet. State each item that stays unfinished in the report, with its reason.
-- Take the counts and the coverage in the report from `delivery/facts.md`. Do not
-  count by hand.
-- Run `close --final --report FILE` and deliver that report. The directory is then
-  sealed. Put later work into a new run directory.
+- Do not write the conclusion, the counts or the coverage. `close --final --report
+  FILE` writes them at the head of the report, from the evidence. The same block
+  opens `delivery/facts.md` at every preview.
+- The close refuses a report with a conclusion heading of its own, or with a claim
+  such as "all passed" or "ready to release" that the evidence denies. Name what
+  passed by ID or by number. The tool knows a few such phrases. It does not
+  understand the text: read yours against the block.
+- After the final close the directory is sealed. Put later work into a new run
+  directory.
 - If the tool cannot run, give the observations and the analysis you have. Name
   each part of the acceptance that you did not complete. That reply is not a
   formal delivery. Say so.
@@ -62,7 +67,8 @@ only when the user asked.
 
 | Part | Content |
 |---|---|
-| Conclusion | The observed business outcome first: what works, what fails, what stays unknown, the impact, and the next action or decision. Then the counts of `passed`, `failed`, `blocked`, `unverified` and `skipped`. Then the requested scope that stayed untested or blocked, by area, even when everything executed passed. |
+| Conclusion | Written by the close: the outcome in one sentence, the counts, what failed, what was not verified, the gaps. Leave no place for it. |
+| What it means | What works for the user and what does not, the impact, and the next action or decision. Do not repeat the counts. |
 | Run context | One or two lines: the environment and the build or source identity that ran; the selection and exclusions; any plan, expectation file or earlier report used, with its path and hash. |
 | Verdicts | One line per group of IDs that share a status and a cause: the status, the expectation source, the number of IDs, and the path of the per-ID verdicts. Add the expected and actual values where they disagree. List each normalization, including every `hidden by compare rules` line, with the source that approved it. |
 | Findings | One line per finding, numbered: the symptom, its class, where it departs, the evidence path. Tool and process problems go in the same list with category `tooling`. With more than ten findings, list only those that need a fix or a decision that changes the conclusion, and give the path of the full list. |
@@ -72,17 +78,12 @@ only when the user asked.
 
 ## Counts
 
-- With a scenario plan, use `scenarioCounts` from the final summary for
-  the business outcome. Report the current cross-run status separately
+- The conclusion counts this run. Report the current cross-run status separately
   when relevant. A repeat's comparison describes only what the repeat ran.
-- Count case statuses from the judged records. The merge already leaves out
-  coverage-only records, such as the one `reached` writes. A run with no selected
-  scenario, or with every scenario skipped, is never a successful run.
 - Group the failures by cause before you count them, and give each cause its
   number. In one comparison, 31 of 44 failures were the same difference, and the
   bare count read as 44 problems.
-- With an inventory, give tested out of total for operations and for controls. The
-  untested items go in the coverage file. The results merge sums several results
+- The untested items go in the coverage file. The results merge sums several results
   files into these counts. It counts a scenario ID twice when the ID appears in two
   files, so give each ID to one file only.
 - Preserve status tokens, IDs, commands and quoted evidence in their original
@@ -97,16 +98,11 @@ only in the report. Do not create issues on a remote tracker.
 
 ## The reply
 
-Start with the status of the final close, as the first line of `delivery/facts.md`
-gives it. If it is `unverifiable`, say so in the first sentence, and name each gap.
-A check outside the close, such as an offline recheck that passed, does not replace
-that status. One reply gave only such a check: 94 of 94 passed. Its run was
-`unverifiable`, and the user did not learn it.
+Start with the bold sentence of the conclusion, word for word. Then give its counts,
+each failure, each gap and what was not verified. A check outside the close, such as
+an offline recheck that passed, does not replace them. One reply said that 94 of 94
+passed, and its run was `unverifiable`. Another said that all 34 checks passed, and
+not that 6 of 17 operations and most scenarios had not run.
 
-With a scenario plan, the second sentence gives its count: how many scenarios there
-are, how many passed, and which were not tested. A count of cases does not replace
-it. One reply said that all 34 checks passed. It did not say that 6 of 17
-operations and most scenarios had not run.
-
-Then link the report. State every nonzero status count, each finding, each difference
-that was normalized or excluded, each blocker, and the data left.
+Then link the report. State each finding, each difference that was normalized or
+excluded, each blocker, and the data left.

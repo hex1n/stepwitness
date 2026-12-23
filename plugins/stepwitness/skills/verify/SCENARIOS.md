@@ -112,5 +112,6 @@ Each case of a run names its scenarios and the operations it exercises in
 particular call. Keep the cases separate when the distinction matters.
 
 Show the table in `delivery/facts.md` for this run. Use `results status
---feature NAME` for the feature across runs. In the reply, state first how
-many scenarios the plan has, how many passed, and which were not tested.
+--feature NAME` for the feature across runs. In the reply, state how
+many scenarios the plan has, how many passed, and which were not tested, right
+after the conclusion.

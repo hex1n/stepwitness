@@ -12,15 +12,16 @@ import { writeFacts } from './boundary.mjs';
 import { runSync } from './child.mjs';
 import { FORMAT, KINDS, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory, planGaps, scenariosOf } from './results.mjs';
 import { caseHashes, checkReceipt, checkRunId, deliveredBy, inventoryPin, sha256File, toolIdentity, uiSession, withRunLock } from './receipt.mjs';
+import { conclusionLines, conclusionOf, withConclusion } from './conclusion.mjs';
 import { changeLine, compareExpectations, expectationsOfRun } from './expectation.mjs';
 
 export const RUN_FORMAT = 'verify-run/1';
 export const DELIVERY_FORMAT = 'verify-delivery/1';
 /**
  * What a close holds a run to, counted up when it asks for something new. A sealed run is checked by what its own close
- * asked for. 2: a call to a shared target has its trace.
+ * asked for. 2: a call to a shared target has its trace. 3: the conclusion of the report comes from the close.
  */
-const STANDARD = 2;
+const STANDARD = 3;
 export const RUN_FILE = 'run.json';
 export const OUT_DIR = 'delivery';
 const LAYERS = ['page', 'interface'];
@@ -848,7 +849,7 @@ function factsText(r) {
     'verified-with-unfinished': 'what ran has evidence behind it; some of what the request called for is not done or not verified (see Unfinished)',
     unverifiable: 'at least one gap: something the request or the run calls for has no evidence behind it',
   };
-  const c = r.counts, lines = [`Run ${r.run?.id ?? '(no run file)'}: ${r.completeness} -- ${MEANS[r.completeness]}`, ''];
+  const c = r.counts, lines = [...conclusionLines(conclusionOf(r, '下面各节')), '', '## 事实', '', `Run ${r.run?.id ?? '(no run file)'}: ${r.completeness} -- ${MEANS[r.completeness]}`, ''];
   if (r.run) {
     lines.push(`- Request (${r.run.request.mode}; layers ${r.run.scope.layers.join(', ')}): ${r.run.request.text}`);
     lines.push(`- Targets: ${r.run.targets.map((t) => `${t.environment} via ${t.entry} (${t.shared ? 'shared' : 'not shared'})`).join('; ')}`);
@@ -917,11 +918,13 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     const real = fs.realpathSync(reportFile);
     if (inside(outDir, real)) throw new Error('the report cannot be a file this tool writes');
     if (!inside(dir, real)) throw new Error('the report is outside the run directory');
+    if (!/\.(?:md|markdown|txt)$/i.test(real)) throw new Error('the report is a Markdown file: the close writes its conclusion at the head; link any other form of it from there');
     if (!fs.readFileSync(real, 'utf8').trim()) throw new Error('the report is empty');
   }
 
   const r = reconcile({ dir, outDir, request, outside, sealedAt: sealed && mode === 'check' ? prior.generatedAt : null, ...(sealed && { standard: prior.standard ?? 1 }) });
   if (mode === 'check') {
+    if (sealed && (prior.standard ?? 1) < 3) r.items.push({ kind: 'judgment', topic: 'delivery', detail: 'the run was delivered before the close wrote the conclusion of the report: nothing compared what its report says with the evidence' });
     if (!sealed) r.items.push({ kind: 'gap', topic: 'delivery', detail: 'this run has no formal delivery: close --final has not sealed it' });
     else {
       const now = new Map(pin(dir, r.files).map((f) => [f.path, f.sha256]));
@@ -934,27 +937,31 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     r.gaps = r.items.filter((i) => i.kind === 'gap');
     if (r.gaps.length) r.completeness = 'unverifiable';
   }
+  const factsFile = path.join(outDir, 'facts.md'), concluded = conclusionOf(r, reportFile ? posix(path.relative(path.dirname(reportFile), factsFile)) : 'delivery/facts.md');
   const summary = {
     format: DELIVERY_FORMAT, standard: STANDARD, mode, generatedAt: new Date().toISOString(), tool: toolIdentity('results close', fileURLToPath(import.meta.url)),
     run: r.run && { id: r.run.id, request: r.run.request, scope: r.run.scope, targets: r.run.targets },
-    completeness: r.completeness, outside,
+    completeness: r.completeness, conclusion: { state: concluded.state, sentence: concluded.sentence }, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
     counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), ...(r.priorFacts && { prior: r.priorFacts }), ...(r.expectationFacts && { expectations: r.expectationFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
     ...(r.states.size && { scenarioCounts: r.scenarioCounts, scenarioVerdicts: [...r.states.values()].map(({ id, name, state, missing }) => ({ id, name, state, missing })) }),
     items: r.items, unfinished: r.unfinished,
   };
+  // The report that goes out carries what the evidence gives, or it does not go out.
+  const delivered = mode === 'final' && withConclusion(fs.readFileSync(reportFile, 'utf8'), concluded);
   const text = factsText(r), loose = looseAssertions(r);
   if (mode !== 'check') {
     fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'facts.md'), loose.length ? `${text}${[...LOOSE, ...loose].join('\n')}\n` : text);
+    fs.writeFileSync(factsFile, loose.length ? `${text}${[...LOOSE, ...loose].join('\n')}\n` : text);
     if (mode === 'final') {
+      fs.writeFileSync(reportFile, delivered);
       summary.report = { path: posix(path.relative(dir, reportFile)), sha256: sha256File(reportFile) };
       summary.files = pin(dir, walk(dir, (f) => f === outDir));
     }
     fs.writeFileSync(summaryFile, JSON.stringify(summary, null, 1) + '\n');
   }
   for (const line of text.trimEnd().split('\n')) log(line);
-  if (loose.length && mode !== 'check') log(`What the ${loose.length} case(s) outside the scenario table asserted, with the source of each value: ${posix(path.join(outDir, 'facts.md'))}, last section`);
-  if (mode === 'final') log(`delivered: ${summary.report.path}; the run directory is sealed`);
+  if (loose.length && mode !== 'check') log(`What the ${loose.length} case(s) outside the scenario table asserted, with the source of each value: ${posix(factsFile)}, last section`);
+  if (mode === 'final') log(`delivered: ${summary.report.path}, with the conclusion above at its head; the run directory is sealed`);
   return { summary, exitCode: r.gaps.length ? 1 : 0 };
 }

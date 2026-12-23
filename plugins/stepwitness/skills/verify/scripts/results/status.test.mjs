@@ -451,14 +451,15 @@ test('scenario table links planned controls to operations without borrowing anot
 });
 
 test('scenario table: the planned result, what the cases asserted and where the value came from stand side by side, and a number that no assertion holds is pointed out', async () => {
-  const fee = (id, data, over = {}) => one(id, id, over.covers ?? 'S1', { expect: { type: 'specified', from: 'document', basis: 'docs/req.md §3', value: { outcome: 'ok', data } }, ...over.case });
+  const fee = (id, data, over = {}) => one(id, id, 'S1', { covers: ['S1', 'OP-A'], expect: { type: 'specified', from: 'document', basis: 'docs/req.md §3', value: { outcome: 'ok', data } }, ...over.case });
   const go = async (expect, cases, answers, over = {}) => {
     const p = project({ inventory: plan([{ ...scene('S1', 'rule', ['R1']), expect, ...over.scene }]), cases, answers });
     put(p.adapters, { app: { command: [process.execPath, 'app.mjs'], simulated: [] }, old: { command: [process.execPath, 'app.mjs'], simulated: [] } });
+    put(path.join(p.ws, 'harness', 'HARNESS.md'), 'The app and its earlier entry. verified 2026-12-01 ([results](../runs/feat/20261201-0900/interface/results.json))\n');
     const dir = await run(p, '20261201-0900', { target: REAL }), { items } = JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8'));
     const row = (text) => text.split('\n').find((l) => l.startsWith('| S1 '));
     const inRun = row(fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8')), cells = inRun.split(' | ');
-    return { expected: cells[3], asserted: cells[4], state: cells[5], pointed: items.filter((i) => i.topic === 'assertions').map((i) => [i.kind, ...i.ids]), across: row(status(p, { feature: 'feat' }).text).split(' | ')[4] };
+    return { expected: cells[3], asserted: cells[4], state: cells[5], head: JSON.parse(fs.readFileSync(path.join(dir, 'delivery', 'summary.json'), 'utf8')).conclusion.sentence, pointed: items.filter((i) => i.topic === 'assertions').map((i) => [i.kind, ...i.ids]), across: row(status(p, { feature: 'feat' }).text).split(' | ')[4] };
   };
   // The case asserts 7 where the plan says 5, and the system wrongly answers 7: the check passes, and the row shows both.
   const wrong = await go('the fee is 5', [fee('a', { fee: 7 })], { a: { fee: 7 } });
@@ -466,8 +467,9 @@ test('scenario table: the planned result, what the cases asserted and where the 
   assert.equal(wrong.asserted, 'a：{"fee":7} ← docs/req.md §3（document）（预期里的 5 不在断言的值里，请核对）');
   assert.equal(wrong.across, wrong.asserted);
   assert.deepEqual(wrong.pointed, [['judgment', 'S1: 5 of "the fee is 5"; asserted a：{"fee":7} ← docs/req.md §3（document）']]);
+  assert.equal(wrong.head, '要求验的 1 个场景都通过：系统的答复与用例断言一致；其中 1 个场景的断言里找不到预期写的数字，先核对再采信。');
   const right = await go('the fee is 5', [fee('a', { fee: 5 })], { a: { fee: 5 } });
-  assert.deepEqual([right.asserted, right.pointed], ['a：{"fee":5} ← docs/req.md §3（document）', []]);
+  assert.deepEqual([right.asserted, right.pointed, right.head], ['a：{"fee":5} ← docs/req.md §3（document）', [], '要求验的 1 个场景都通过：系统的答复与用例断言一致。']);
   // A long value is cut, and says so; the number is looked for in the whole of it.
   const rows = Array.from({ length: 80 }, (_, i) => ({ row: `r${i}` })).concat({ fee: 5 }), long = await go('the fee is 5', [fee('a', rows)], { a: rows });
   assert.match(long.asserted, /^a：\[\{"row":"r0"\}.*……（共 \d+ 字，全文见 interface\/evidence\/a-[0-9a-f]{16}\.json） ← docs/);

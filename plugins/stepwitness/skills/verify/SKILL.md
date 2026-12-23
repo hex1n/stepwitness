@@ -191,6 +191,7 @@ Follow this launch's application log and report confirmed startup failure at onc
 Run every intended case still pending. State deliberate omissions and pending
 authorizations with reasons. Close client sessions. Run `results close --preview`,
 address gaps, finish the report, then run `results close --final --report FILE`.
+It writes the conclusion at the head of the report. Open the reply with it.
 Report business results separately from delivery completeness. If close cannot
 run, give the observations, analysis and unfinished work without claiming formal
 delivery.

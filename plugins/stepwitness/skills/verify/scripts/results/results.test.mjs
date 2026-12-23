@@ -10,6 +10,7 @@ import { holds, seeded } from '../testing/random.mjs';
 import { countStatuses, coverage, hiddenTotals, loadInventory, mergeFiles, reachedResults, readActions, summaryLines, writeReached, FORMAT } from './results.mjs';
 import { openRun } from '../interface-check/core.mjs';
 import { runCheck } from '../capture-check/core.mjs';
+import { blanketClaims, withConclusion } from './conclusion.mjs';
 import { closePlan, closeRun } from './close.mjs';
 import { pinPlan } from '../plan-check/pin.mjs';
 import { parseCloseArgs } from './cli.mjs';
@@ -427,7 +428,8 @@ test('close: blocked scenarios are unfinished work beside full reach, and a run 
   assert.deepEqual([l.counts.blocked, l.completeness, l.unfinished], [1, 'verified-with-unfinished', ['TWO: blocked -- app two: dial timeout', 'operation OP1: not reached', 'operation OP2: not reached']]);
   // OP2 has a case that was selected and blocked; OP1 has none in this pass. A case that a --grep left out still counts as declared.
   const facts = fs.readFileSync(path.join(lone.run, 'delivery', 'facts.md'), 'utf8');
-  assert.match(facts, /^Run feat\/20261214-0100: verified-with-unfinished -- what ran has evidence behind it; some of what the request called for is not done/);
+  assert.match(facts, /^## 结论\n\n\*\*没有发现失败，但没有验全：3 项没有完成或没有验到。\*\*/);
+  assert.match(facts, /^Run feat\/20261214-0100: verified-with-unfinished -- what ran has evidence behind it; some of what the request called for is not done/m);
   assert.match(facts, /^  - OP1: not reached; cases judged 0\/0 \(no case covers it\)$/m);
   const skipped = workspace();
   runFile(skipped);
@@ -436,6 +438,74 @@ test('close: blocked scenarios are unfinished work beside full reach, and a run 
   run.finish(loadInventory(skipped.inv));
   close(skipped);
   assert.match(fs.readFileSync(path.join(skipped.run, 'delivery', 'facts.md'), 'utf8'), /^  - OP2: not reached; cases judged 0\/0 \(a case covers it and did not run\)$/m);
+});
+
+const BAD = { outcome: 'ok', data: { n: 2 }, raw: 'n=2' };
+const sealedAt = (w) => JSON.parse(fs.readFileSync(path.join(w.run, 'delivery', 'summary.json'), 'utf8'));
+
+test('close: a report that claims a whole pass over a failure is not sealed; the conclusion at the head comes from the evidence', async () => {
+  const w = workspace();
+  runFile(w);
+  await attempt(w, 'interface', { one: BAD, two: OK });
+  const seal = (text) => close(w, { mode: 'final', report: report(w, text) }), said = () => fs.readFileSync(path.join(w.run, 'report.md'), 'utf8');
+  for (const text of ['全部通过，可以上线。\n', '# 验收\n\n两条查询都通过。\n', '# Report\n\nAll 2 cases passed.\n']) {
+    assert.throws(() => seal(text), /was not sealed, because it contradicts the evidence: line \d says ".*The evidence says: 有失败：1 条用例与预期不符。/s, text);
+    assert.equal(said(), text);
+  }
+  assert.throws(() => seal('# 验收\n\n## 1. 结论\n\nONE 失败。\n'), /line 3 opens a conclusion of its own \("## 1\. 结论"\)/);
+  assert.equal(fs.existsSync(path.join(w.run, 'delivery', 'summary.json')), false);
+  assert.throws(() => close(w, { mode: 'final', report: write(w.run, 'report.html', {}) }), /the report is a Markdown file/);
+  fs.rmSync(path.join(w.run, 'report.html'));
+  // A block that somebody wrote or changed gives way to the one from the evidence.
+  const forged = '# 验收\n\n<!-- stepwitness:conclusion 由 results close 写入，改动会被覆盖 -->\n## 结论\n\n**都通过。**\n<!-- /stepwitness:conclusion -->\n\n## 说明\n\nTWO 通过；ONE 多收了 1。\n';
+  const done = seal(forged), text = said();
+  assert.equal(done.exitCode, 0);
+  assert.match(text, /^# 验收\n\n<!-- stepwitness:conclusion .*-->\n## 结论\n\n\*\*有失败：1 条用例与预期不符。\*\*\n\n- 用例共 2 条，通过 1，失败 1，受阻 0，未验证 0，跳过 0；接口到达 2\/2\n- 失败（1）：\n  - 用例 one：ONE：\{"n":1\} ← contract，实际 n 为 2\n/);
+  assert.match(text, /<!-- \/stepwitness:conclusion -->\n\n## 说明\n\nTWO 通过；ONE 多收了 1。\n$/);
+  assert.ok(!text.includes('都通过。'));
+  assert.deepEqual([sealedAt(w).conclusion, close(w, { mode: 'check' }).exitCode], [{ state: 'failed', sentence: '有失败：1 条用例与预期不符。' }, 0]);
+  // The page of facts opens with the same conclusion.
+  assert.ok(fs.readFileSync(path.join(w.run, 'delivery', 'facts.md'), 'utf8').startsWith('## 结论\n\n**有失败：1 条用例与预期不符。**\n'));
+  // A delivery of an earlier version: its report was compared with nothing, and the check says so.
+  const file = path.join(w.run, 'delivery', 'summary.json');
+  write(path.dirname(file), 'summary.json', { ...sealedAt(w), standard: undefined });
+  const older = close(w, { mode: 'check' });
+  assert.equal(older.exitCode, 0);
+  assert.ok(older.summary.items.some((i) => i.kind === 'judgment' && /delivered before the close wrote the conclusion of the report/.test(i.detail)));
+});
+
+test('close: the conclusion follows the facts: a gap, work left over, a pass with a limit and a whole pass each read differently', async () => {
+  const real = { targets: [{ environment: 'local stub', entry: 'rpc', shared: false, simulated: [] }] };
+  const at = async (outputs, over = real, touch = () => {}) => { const w = workspace(); runFile(w, over); await attempt(w, 'interface', outputs); touch(w); return w; };
+  const claim = '# 报告\n\n全部通过，可以上线。\n', states = {};
+  for (const [name, w] of Object.entries({
+    passed: await at({ one: OK, two: OK }),
+    left: await at({ one: OK }),
+    limited: await at({ one: OK, two: OK }, { targets: [{ ...real.targets[0], simulated: ['login'] }] }),
+    gap: await at({ one: OK, two: OK }, real, (w) => fs.rmSync(path.join(w.ws, 'harness'), { recursive: true })),
+  })) {
+    const { state, sentence } = close(w).summary.conclusion;
+    states[name] = [state, sentence];
+    if (name === 'passed') assert.equal(close(w, { mode: 'final', report: report(w, claim) }).exitCode, 0);
+    else assert.throws(() => close(w, { mode: 'final', report: report(w, claim) }), /contradicts the evidence/, name);
+  }
+  assert.deepEqual(states, {
+    passed: ['passed', '要求验的 2 条用例都通过：系统的答复与用例断言一致。'],
+    left: ['incomplete', '没有发现失败，但没有验全：1 项没有完成或没有验到。'],
+    limited: ['incomplete', '没有发现失败，但没有验全：2 条通过的用例证据受限。'],
+    gap: ['unverifiable', '无法核实：有 1 处核对缺口，没有证据支撑的部分不能当作通过。'],
+  });
+});
+
+test('conclusion: it goes after the title and keeps the rest of the file as it was; a claim is a whole one, not one about a part', () => {
+  const c = { state: 'failed', sentence: 's', lines: ['- l'] }, crlf = withConclusion('\uFEFF# T\r\n\r\ntext\r\n', c);
+  assert.match(crlf, /^# T\r\n\r\n<!--[^\n]*-->\r\n## 结论\r\n\r\n\*\*s\*\*\r\n\r\n- l\r\n<!--[^\n]*-->\r\n\r\ntext\r\n$/);
+  assert.equal(withConclusion(crlf, c), crlf);
+  assert.match(withConclusion('---\ntitle: x\n---\n\n# T\ntext\n', c), /^---\ntitle: x\n---\n\n# T\n\n<!--/);
+  assert.match(withConclusion('text\n', c), /^<!--[^]*-->\n\ntext\n$/);
+  assert.throws(() => withConclusion(crlf.replace(/<!-- \/stepwitness:conclusion -->/, ''), c), /only one of the two marks/);
+  for (const t of ['全部通过', '- **所有 34 条用例均通过**', '均已通过', '| 结果 | 全部验证通过 |', '> 本轮验收通过', '修好了。可以上线', '建议直接上线', 'Everything passed.', 'All checks passed', 'It is ready to ship', 'S1 失败，全部通过']) assert.equal(blanketClaims(t).length, 1, t);
+  for (const t of ['S1、S2 通过，S3 失败', '除 S3 外全部通过', 'S3 失败，其余全部通过', '并非所有用例都通过', '不可以上线', '修好 S3 后，可以上线', '全部通过后再发布', '通过率 80%', '所有通过的用例见附表', '是否可以上线由你定', 'Not all cases passed', 'All other cases passed', 'It is ready to ship once S3 is fixed', '```\n全部通过\n```', '均未通过']) assert.deepEqual(blanketClaims(t), [], t);
 });
 
 test('close: results written by hand and a verdict edited after the run are gaps, each named', async () => {

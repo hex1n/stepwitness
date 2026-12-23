@@ -89,10 +89,12 @@ export function assertionText(list) {
   }).join('；');
 }
 
+export const verdictLabel = (verdict) => labels[verdict.state] + (verdict.missing.length ? `（${verdict.missing.join('、')}）` : '');
+
 function statusText(scene, verdict) {
   if (scene.expect.includes('NEEDS-DECISION')) return '预期待定';
   if (!verdict) return '计划';
-  return labels[verdict.state] + (verdict.missing.length ? `（${verdict.missing.join('、')}）` : '');
+  return verdictLabel(verdict);
 }
 
 function asserts(scene, verdict, records) {

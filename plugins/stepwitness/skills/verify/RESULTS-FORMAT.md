@@ -619,8 +619,18 @@ The three modes reconcile the run directory in the same way:
 | Mode | Writes | Use |
 |---|---|---|
 | `--preview` | `delivery/summary.json`, `delivery/facts.md` | At any time during the run. |
-| `--final` | The same, with the report and every file of the directory pinned by hash | Once, with the report, which lies in the run directory. The directory is then sealed and takes no further close. |
+| `--final` | The same, the conclusion at the head of the report, and a hash of the report and of every file of the directory | Once, with the report, a Markdown file in the run directory. The directory is then sealed and takes no further close. |
 | `--check` | Nothing | Anyone, later: reconciles again and names each file that changed, went missing or was added since the delivery. A directory that was never sealed has no formal delivery. An input the run read from outside its directory, such as the case table, may change with later work: that is listed for the report to state, since the verdicts stand on the pinned evidence. |
+
+The conclusion comes from the same judgement as the facts, and opens `facts.md` too.
+It is `failed` when a scenario or a case contradicts its expectation, else
+`unverifiable` with any gap, else `incomplete` when something is not done, not
+reached or passed with a limit, else `passed`. In the report it stands after the
+title, between two `stepwitness:conclusion` marks. The close writes that block again
+each time. It seals nothing and exits 2 when the rest of the report has a conclusion
+heading of its own, or claims a whole pass or a release that the conclusion denies.
+It finds such a claim by a few phrases and cannot read the text.
+`summary.json` holds `conclusion` as `state` and `sentence`.
 
 `standard` in the summary counts up when the close asks for something new. `--check`
 holds a sealed run to the standard that its own close had, and lists what a later
