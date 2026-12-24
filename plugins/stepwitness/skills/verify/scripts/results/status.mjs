@@ -7,8 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAdapters } from '../interface-check/core.mjs';
 import { runSync } from './child.mjs';
-import { attemptsOf, loadResults, loadRun, OUT_DIR, posix, walk } from './close.mjs';
-import { deliveredBy, inventoryPin, sha256File } from './receipt.mjs';
+import { attemptsOf, loadResults, loadRun, OUT_DIR, posix, walk, withoutLinkProblems } from './close.mjs';
+import { deliveredBy, scopePinOf, sha256File } from './receipt.mjs';
 import { basisCounts, loadInventory, planGaps } from './results.mjs';
 
 export const VERSIONS_FILE = path.join('harness', 'versions.json');
@@ -128,8 +128,8 @@ export function featureStatus(workspace, feature, runs = runsOf(workspace, featu
   const file = path.join(workspace, 'scenarios', feature, 'inventory.json');
   let inventory = null, inventoryProblem = null;
   if (fs.existsSync(file)) { try { inventory = loadInventory(file); } catch (e) { inventoryProblem = e.message; } }
-  const { records, refused, sceneRecords } = newestRecords(runs);
-  const scopePin = inventory && inventoryPin(file);
+  const scopePin = inventory && scopePinOf(file);
+  const { records, refused, sceneRecords } = newestRecords(runs.map((r) => ({ ...r, results: withoutLinkProblems(r.results, scopePin) })));
   const operated = operatedControls(runs.flatMap((r) => r.results), scopePin);
   const declared = declaredCases(runs.flatMap((r) => r.results));
   const states = scenarioStates(inventory?.items ?? [], sceneRecords, scopePin, declared);
@@ -161,6 +161,7 @@ function featureLines(f, now, workspace) {
     if (g.missing && !g.numbers) open.push(`${g.id}: ${g.missing} of ${g.total} not listed; get the full list from the source or from the user`);
     if (n('untested')) open.push(`not tested: ${some(of('untested').map((i) => i.id))}`);
     if (n('failed')) open.push(`failed: ${some(of('failed').map((i) => `${i.id} (${some(i.cases.filter((c) => c.status === 'failed').map((c) => `${c.id} on ${c.environment}`), 4)})`))}`);
+    if (n('unlinked')) open.push(`cases passed, and nothing says which check proves the scenario. Name it in requiredChecks; the evidence stays valid when nothing else in the inventory changes: ${some(of('unlinked').map((i) => i.id))}`);
     if (n('open')) open.push(`not verified: ${some(of('open').map((i) => i.id))}`);
     if (n('stand-in')) open.push(`passed only with stand-ins for ${some([...new Set(of('stand-in').flatMap((i) => i.cases.flatMap((c) => c.simulated)))])}: ${some(of('stand-in').map((i) => i.id))}`);
     if (n('unstated')) open.push(`passed only on ${some([...new Set(of('unstated').flatMap((i) => i.cases.map((c) => c.environment)))])}, where run.json does not say which dependencies were stand-ins: ${some(of('unstated').map((i) => i.id))}`);

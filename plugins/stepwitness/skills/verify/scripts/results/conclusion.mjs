@@ -25,26 +25,30 @@ export function conclusionOf(r, facts) {
   // A pass that rests on a stand-in, on the code itself or on an empty comparison is not the pass that was asked for.
   const limited = r.judged.filter((s) => s.status === 'passed' && (s.limits.length || s.class !== 'real')).map((s) => `用例 ${s.id}：${[...s.limits, ...(s.class === 'real' ? [] : [s.class])].join('、')}`);
   // A case that left its scenario open is named with that scenario, once.
-  const lacking = scenes.filter((x) => !['passed', 'failed'].includes(x.verdict.state));
+  const lacking = scenes.filter((x) => !['passed', 'failed', 'unlinked'].includes(x.verdict.state));
+  const waiting = scenes.filter((x) => x.verdict.state === 'unlinked').map(({ scene, verdict }) => `${name(scene)}：${verdict.missing.join('、')}`);
+  // An attempt that broke off is not counted once the case ran to its end. A reader still sees that it took more than one.
+  const resumed = r.retried.filter((x) => x.brokeOff).map((x) => `用例 ${x.id}：${x.attempts.map((a) => `${a.file} ${CASES[a.status]}`).join('，')}`);
   const told = [...scenes.map(({ scene }) => `scenario ${scene.id}:`), ...r.judged.filter((s) => lacking.some(({ scene }) => s.covers?.includes(scene.id))).map((s) => `${s.id}: ${s.status}`)];
   const open = [...lacking.map(({ scene, verdict }) => `${name(scene)}：${verdictLabel(verdict)}`), ...r.unfinished.filter((u) => !told.some((t) => u.startsWith(t)))];
   const gaps = r.gaps.map((g) => `${g.topic}: ${g.detail}${g.ids ? ` -- ${g.ids.slice(0, 3).join('; ')}${g.ids.length > 3 ? '……' : ''}` : ''}`);
   const numbers = scenes.flatMap(({ scene, verdict }) => { const n = missingNumbers(scene, verdict); return n.length ? [`${name(scene)}：预期里的 ${n.join('、')} 不在断言的值里`] : []; });
   const doubt = numbers.length ? `；其中 ${numbers.length} 个场景的断言里找不到预期写的数字，先核对再采信` : '';
   const wrong = [...(failedScenes.length ? [`${failedScenes.length} 个场景`] : []), ...(failedCases.length ? [`${failedCases.length} 条用例`] : [])].join('和');
-  const rest = [...(gaps.length ? [`有 ${gaps.length} 处核对缺口，没有证据支撑的部分不能当作通过`] : []), ...(open.length ? [`${open.length} 项没有完成或没有验到`] : [])];
-  const state = failed.length ? 'failed' : gaps.length ? 'unverifiable' : open.length || limited.length ? 'incomplete' : 'passed';
+  const link = waiting.length ? [`${waiting.length} 个场景的用例通过，待写明由哪条检查证明`] : [];
+  const rest = [...(gaps.length ? [`有 ${gaps.length} 处核对缺口，没有证据支撑的部分不能当作通过`] : []), ...(open.length ? [`${open.length} 项没有完成或没有验到`] : []), ...link];
+  const state = failed.length ? 'failed' : gaps.length ? 'unverifiable' : open.length || limited.length || waiting.length ? 'incomplete' : 'passed';
   const sentence = {
     failed: () => `有失败：${wrong}与预期不符${rest.length ? `；另外${rest.join('，')}` : ''}。`,
     unverifiable: () => `无法核实：${rest.join('，')}。`,
-    incomplete: () => `没有发现失败，但没有验全：${[...(open.length ? [`${open.length} 项没有完成或没有验到`] : []), ...(limited.length ? [`${limited.length} 条通过的用例证据受限`] : [])].join('，')}${doubt}。`,
+    incomplete: () => `没有发现失败，但没有验全：${[...(open.length ? [`${open.length} 项没有完成或没有验到`] : []), ...link, ...(limited.length ? [`${limited.length} 条通过的用例证据受限`] : [])].join('，')}${doubt}。`,
     passed: () => `要求验的 ${scenes.length || r.judged.length} ${scenes.length ? '个场景' : '条用例'}都通过：系统的答复与用例断言一致${doubt}。`,
   }[state]();
   const reached = ['operation', 'control'].filter((k) => r.cov?.[k]).map((k) => `${k === 'operation' ? '接口到达' : '控件操作'} ${r.cov[k].tested}/${r.cov[k].total}`);
   return { state, sentence, passed: Math.max(r.counts.passed, r.scenarioCounts?.passed ?? 0), lines: [
     ...(scenes.length ? [`- ${scenarioSummary(r.scenarioCounts)}`] : []),
     `- 用例共 ${r.counts.selected} 条，${Object.entries(CASES).map(([k, v]) => `${v} ${r.counts[k]}`).join('，')}${reached.length ? `；${reached.join('，')}` : ''}`,
-    ...list('失败', failed, where), ...list('没有完成或没有验到', open, where), ...list('通过但证据受限', limited, where), ...list('核对缺口', gaps, where),
+    ...list('失败', failed, where), ...list('没有完成或没有验到', open, where), ...list('用例通过，待写明由哪条检查证明', waiting, where), ...list('通过但证据受限', limited, where), ...list('补跑后才有结论', resumed, where), ...list('核对缺口', gaps, where),
     ...list('预期和断言可能不是一个意思，请核对', numbers, where),
     `- 每个用例断言了什么、出处是什么，见${where}。断言写得对不对，工具不判断。`,
   ] };

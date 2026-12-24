@@ -108,13 +108,21 @@ of the checks. The plan names any outcome with no binding, even when the
 check list is empty or absent. Such a gap or a pending decision prevents
 a pass. An observed failure of a required check remains a failure. Keep
 the outcome IDs stable. Reordering outcomes or checks preserves evidence.
-Changing a result or its binding requires fresh evidence.
+Changing a result or its binding requires fresh evidence. Naming the checks
+of a scenario that named none keeps its evidence, as long as the scenario is
+otherwise the same.
 
 All required checks need evidence from one run that still matches the scenario.
 A failed required check fails the scenario. Missing or blocked checks leave
 it open. A simulated dependency limits the result even when every check
 passed. A case shared by several scenarios needs explicit links before
-its verdict can count for any of them. Older plans without `outcomes` keep
+its verdict can count for any of them. Until then a scenario whose cases all
+passed is `unlinked`: name the check in `requiredChecks`, and no new run is
+needed. An attempt of that run or a later one that failed or broke off keeps
+the scenario `open`, whatever path it took. So does an earlier failure until
+the same path passes. When a case of the scenario alone had
+failed or broken off before the link was named, the scenario stays open until
+its whole set of cases passes in one run. Older plans without `outcomes` keep
 their existing case and check pairs. Without either list, a scenario needs
 every case whose `covers` names it in a case table that the runs read, and each
 case ID on record for it. A run of some of these cases leaves the scenario open
@@ -123,8 +131,8 @@ then. `status` counts those that the table holds now. Declare the checks before
 selecting part of a plan. Use the same ID for a diagnostic retry.
 
 For a scenario plan, `summary.json` gives the business results first in
-`scenarioCounts`: `total`, `passed`, `failed`, `stand-in`, `unstated`, `open`
-and `untested`. Each scenario belongs to one group. `scenarioVerdicts` lists
+`scenarioCounts`: `total`, `passed`, `failed`, `stand-in`, `unstated`,
+`unlinked`, `open` and `untested`. Each scenario belongs to one group. `scenarioVerdicts` lists
 its ID, name, state and missing evidence. A missing receipt for a recorded
 step leaves the outcome open. Keep the raw case `counts` and item `coverage`
 separate. Several checks can support one scenario.
@@ -180,8 +188,14 @@ checks, cited sources and clauses, controls and operations. Include calls
 linked through a control and items named by the case. A scenario citing
 only a basis depends on all its clauses. Moving items, changing `first`
 or relabeling a control or an operation with a stable call leaves the
-evidence usable. An older receipt with only a file hash needs an unchanged
-file. The close still checks that all results used the same inventory.
+evidence usable. So does adding `requiredChecks` to a scenario that had none.
+An older receipt with only a file hash needs an unchanged file, or one that
+differs only by added `requiredChecks`: the tool takes them out and compares
+the hash. Add the links alone, without another edit or a new layout, or the
+old hash proves nothing. When some scenarios had links at the time of such a
+run, a link added later leaves its evidence to verify. The close still checks
+that all results used the same inventory. It lists results from before the
+links for the report to state, and each row says that the link came later.
 
 ## Status and rerun
 
@@ -739,7 +753,7 @@ nothing judged cannot.
 | `surface` | Only when a counted pass has a check flagged as judging little or nothing. Each check is listed with its flags, the rules that matched nothing and the paths no rule compared, for the report to state; the flags come from the second judgment of the evidence. |
 | `plan` | The plan, its `resolve` output, its base and its check record are the pinned versions. A check is on record. A check by the author, a revision after the check, a list plan and each held ID are listed for the delivery to state. With `plan` in the run file: each selected ID is an ID of the plan and has a record or a reason in `notRun`, not both. A held ID did not run. |
 | `evidence` | Each results file has a receipt. An interface-check file is judged again from its evidence. A capture-check file is judged again from its capture and rules. A file of another tool is held to its receipt. |
-| `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. |
+| `failures`, `attempts` | Each failure has its evidence file. A scenario ID in several results files is one scenario: the first attempt that reached the system is counted, every attempt is listed, and a later pass never replaces a failure. An attempt that broke off with no failed check gives way to a later one that reached a verdict, when both receipts pin the same target, adapter file, script or case and other inputs, and the later one made the same calls with the same input and expected the same where the first had judged. A run sealed before this rule is checked without it. |
 | `page` | Only when the run file names the page layer. The inventory holds controls. Each control is operated by an action record, or left alone with a reason. A control that only a list names is a gap. So is a control whose action does not count, or that has no action, when no `skipped` reason is on record. Requests that the write gate stopped are listed for the report to state. An exploration is on record with its anomaly list. If it used less than three quarters of its timebox and controls are left, it has a reason in `endedEarly`. |
 | `scope` | The results files that pin an inventory pin the same version of it. The inventory is present, or the reason for none. Reach per operation comes from the calls, see "Inventory". `perOperation` gives reach and the cases judged out of the cases that cover it. |
 | `repeatable checks` | The case tables the run read lie outside the run directory. The scenario code of the features that the run used holds no ID and no time of a run of this workspace. A comment may name one. The check reads code files, not case tables. It is not made again for a sealed run. |

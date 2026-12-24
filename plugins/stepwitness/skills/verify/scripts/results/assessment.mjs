@@ -1,5 +1,5 @@
 import { outcomeGaps, reaches } from './results.mjs';
-import { matchesItem } from './receipt.mjs';
+import { itemMatch, matchesItem } from './receipt.mjs';
 
 // An explicit entry declaration (even []) overrides only that entry's target.
 export function dependenciesOf(record, header, run) {
@@ -115,7 +115,10 @@ function proofFor(s, scene, names, kinds) {
   if (s.limits.includes('inventory changed')) return { reason: '清单已变更，待复核' };
   if (!reaches(s, scene)) return { reason: s.status === 'passed' ? '未触达' : s.status };
   if (!names && s.covers.some((id) => !kinds.has(id) || (id !== scene.id && kinds.get(id) === 'scenario'))) {
-    return { reason: '缺少检查关联' };
+    // Only the link is missing when the whole case passed without a limit. Any other end of the case is named beside it.
+    if (s.status === 'passed' && !s.limits.length && !s.mixed) return { unlinked: true, reason: '缺少检查关联' + ({ real: '', 'stand-in': '，仅替身', unstated: '，依赖未声明' })[s.class] };
+    const fell = s.status === 'failed' && !s.mixed && !s.limits.includes('case changed');
+    return { ...(fell && { fell }), reason: '缺少检查关联' + (s.status === 'failed' ? '，用例失败' : '') };
   }
   const checks = names?.map((name) => s.checks?.filter((c) => c.name === name) ?? []);
   if (checks?.some((list) => list.length > 1)) return { reason: '检查重名' };
@@ -152,7 +155,7 @@ function overturned({ record }, attempts) {
   const later = attempts.filter((x) => isLater(x.record, record)), same = later.filter((x) => x.record.pathKey === record.pathKey);
   const failed = same.findLast((x) => x.failed);
   if (failed) return `在 ${failed.record.run} 失败过`;
-  if (same.at(-1)?.reason) return `在 ${same.at(-1).record.run} 未得出结论（${same.at(-1).reason}）`;
+  if (same.at(-1)?.reason && !same.at(-1).unlinked) return `在 ${same.at(-1).record.run} 未得出结论（${same.at(-1).reason}）`;
   for (const [env, version] of Object.entries(record.versions ?? {})) {
     const newest = later.findLast((x) => x.record.versions?.[env])?.record;
     if (version && newest && newest.versions[env] !== version) return `${env} 在 ${newest.run} 已是另一版本`;
@@ -187,7 +190,7 @@ function judgeScene(scene, records, kinds, claimed, declared = []) {
   if (!byRun.size) byRun.set(null, new Map());
   const results = [];
   for (const group of byRun.values()) {
-    const cases = [], missing = [], failures = [];
+    const cases = [], missing = [], failures = [], unlinked = [];
     for (const [id, names] of required) {
       const options = group.get(id) ?? [];
       const label = names ? names.map((name) => id + '/' + name).join(', ') : id;
@@ -196,9 +199,18 @@ function judgeScene(scene, records, kinds, claimed, declared = []) {
       const proofs = best.filter((x) => !x.reason && !x.failed), passed = proofs.find((x) => !overturned(x, attempts));
       if (failed.length) failures.push(...failed.map((x) => x.record));
       else if (passed) cases.push(passed.record);
-      else missing.push(label + ' ' + (best.map((x) => x.reason ?? (x.failed ? '失败后只单独复验过' : overturned(x, attempts))).join(', ') || '缺少证据'));
+      else {
+        // Every attempt of this case in the run that arrived has to have passed, and so has each later one, on whatever path. An
+        // earlier failure against the scenario as it stands holds until the same path passes. A link would settle none of these.
+        const settledBy = (x) => x.unlinked || (!x.record.triggered && !x.record.limits.includes('unverified evidence'));
+        const waiting = options.every(settledBy) && best.find((x) => x.unlinked && !overturned(x, attempts) && !attempts.some((l) => l.record.id === id && ((isLater(l.record, x.record) && (l.failed || (l.reason && !l.unlinked)))
+          || (l.fell && records.includes(l.record) && !attempts.some((n) => n.unlinked && n.record.pathKey === l.record.pathKey && isLater(n.record, l.record))))));
+        if (waiting) unlinked.push(waiting.record);
+        missing.push(label + ' ' + (waiting ? waiting.reason : [...new Set(best.map((x) => (x.unlinked ? '另有尝试没有通过' : x.reason ?? (x.failed ? '失败后只单独复验过' : overturned(x, attempts)))))].join(', ') || '缺少证据'));
+      }
     }
     if (failures.length) results.push({ state: 'failed', cases: failures, missing });
+    else if (unlinked.length && unlinked.length === missing.length) results.push({ state: 'unlinked', cases: [...cases, ...unlinked], missing });
     else if (missing.length || !cases.length) results.push({ state: records.length ? 'open' : 'untested', cases, missing });
     else {
       const state = cases.some((s) => s.class === 'stand-in') ? 'stand-in' : cases.some((s) => s.class === 'unstated') ? 'unstated' : 'passed';
@@ -207,7 +219,8 @@ function judgeScene(scene, records, kinds, claimed, declared = []) {
   }
   return results.find((r) => r.state === 'failed' && r.cases.some((c) => c.class === 'real'))
     ?? results.findLast((r) => r.state === 'passed') ?? results.find((r) => r.state === 'failed')
-    ?? results.findLast((r) => r.state === 'stand-in') ?? results.findLast((r) => r.state === 'unstated') ?? results.at(-1);
+    ?? results.findLast((r) => r.state === 'stand-in') ?? results.findLast((r) => r.state === 'unstated')
+    ?? results.findLast((r) => r.state === 'unlinked') ?? results.at(-1);
 }
 
 /** `declared`: the case IDs that a table holds for a scenario, by scenario ID. They count when the scenario names no required checks. */
@@ -223,6 +236,19 @@ export function scenarioStates(items, records, pin, declared = new Map()) {
       if (active.has(r.run) && !current.includes(r)) current.push({ ...r, limits: [...r.limits, 'inventory changed'] });
     }
     const result = judgeScene(scene, current, kinds, claimed, declared.get(scene.id));
+    // Evidence from before the scenario named its checks still counts. A choice of checks made afterwards cannot leave out a
+    // failure or a break of a case that is this scenario's alone. An ID that the inventory does not hold shares nothing.
+    const linked = new Set(current.filter((r) => itemMatch(pin, r.pinnedInventory, scene.id, r.covers) === 'linked'));
+    if (['passed', 'stand-in', 'unstated'].includes(result.state) && result.cases.some((r) => linked.has(r))) {
+      const { requiredChecks, ...bare } = scene, known = new Map(claimed.map((r) => [r, { ...r, covers: r.covers.filter((id) => kinds.has(id)) }]));
+      const then = judgeScene(bare, [...linked].map((r) => known.get(r)), kinds, [...known.values()], declared.get(scene.id));
+      // A complete pass beside the break already carried the scenario, and still does. A later pass of
+      // the broken case alone does not: the whole set has to pass in one run.
+      const broke = then.state !== 'open' ? [] : [...linked].filter((r) => r.status === 'blocked' && r.triggered && !r.covers.some((id) => id !== scene.id && kinds.get(id) === 'scenario'));
+      const [bad, what] = then.state === 'failed' ? [then.cases, '失败过'] : [broke, '中途断掉'];
+      if (bad.length) Object.assign(result, { state: 'open', missing: [`${[...new Set(bad.map((r) => r.id))].join('、')} 在写明检查关联之前${what}，需重新运行`] });
+      else result.lateLinks = true;
+    }
     if (!current.length && claimed.length) {
       result.state = 'open';
       const valid = claimed.filter((r) => !r.limits.includes('unverified evidence'));
@@ -239,7 +265,7 @@ export function scenarioStates(items, records, pin, declared = new Map()) {
 
 // Raw case counts are separate: a case can cover several scenarios, or only one step.
 export function scenarioCounts(states) {
-  const counts = { total: states.size, passed: 0, failed: 0, 'stand-in': 0, unstated: 0, open: 0, untested: 0 };
+  const counts = { total: states.size, passed: 0, failed: 0, 'stand-in': 0, unstated: 0, unlinked: 0, open: 0, untested: 0 };
   for (const { state } of states.values()) counts[state]++;
   return counts;
 }
@@ -255,7 +281,7 @@ export function scenarioComparison(items, pin, earlier, current, changed, declar
       || now.some((s) => was.some((x) => x.id === s.id) && !was.some((x) => x.pathKey === s.pathKey))
       || was.some((s) => now.some((x) => x.id === s.id) && !now.some((x) => x.pathKey === s.pathKey));
   };
-  return [...before.values()].map(({ id, state, missing }) => {
+  return [...before.values()].map(({ id, state, missing, lateLinks }) => {
     const covers = (s) => s.covers?.includes(id);
     const a = earlier.filter(covers), b = current.filter(covers);
     let reason;
@@ -267,6 +293,6 @@ export function scenarioComparison(items, pin, earlier, current, changed, declar
     const other = [...new Set(a.filter((s) => s.limits.includes('case changed') || edited.has(s.id) || b.some((x) => x.siteKey === s.siteKey && caseEdited(s, x))).map((s) => s.id))];
     if (other.length) reason = `用例或预期已变更：${other.join('、')}，新判定可能来自检查本身`;
     else if (otherPath(a, b)) reason = '用例、入口或依赖不同';
-    return { id, state, missing, ...(reason && { reason }) };
+    return { id, state, missing, ...(lateLinks && { lateLinks }), ...(reason && { reason }) };
   });
 }

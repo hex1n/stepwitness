@@ -24,11 +24,18 @@ const ordered = (value) => JSON.stringify(value, (_, v) => !v || typeof v !== 'o
   : Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]])));
 const hashOf = (v) => crypto.createHash('sha256').update(ordered(v)).digest('hex');
 
+const sha256Text = (text) => crypto.createHash('sha256').update(text).digest('hex');
+
 export function inventoryPin(file) {
-  const bytes = fs.readFileSync(file);
-  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-  const { items = [], basis = [] } = JSON.parse(bytes);
-  if (!items.some((i) => i.kind === 'scenario')) return { sha256 };
+  const bytes = fs.readFileSync(file), sha256 = sha256Text(bytes), inventory = JSON.parse(bytes), itemHashes = itemHashesOf(inventory);
+  return { sha256, ...(itemHashes && { itemHashes, withoutLinks: hashOf(bareOf(inventory)) }) };
+}
+
+/** An inventory whose scenarios name no checks: without the lists, or with `empty` ones where a list stood. */
+const bareOf = (inventory, empty = false) => ({ ...inventory, items: inventory.items.map(({ requiredChecks, ...item }) => (empty && requiredChecks ? { ...item, requiredChecks: [] } : item)) });
+
+function itemHashesOf({ items = [], basis = [] }) {
+  if (!items.some((i) => i.kind === 'scenario')) return null;
   const sources = new Map(basis.map((b) => [b.id, b]));
   const clauses = new Map(basis.flatMap((b) => (b.clauses ?? []).map((c) => [c.id, [b.id, b.source, c]])));
   const hashes = new Map();
@@ -49,20 +56,74 @@ export function inventoryPin(file) {
         (cited ?? []).map(ordered).sort(), links.sort().map((id) => hashes.get(id))]) });
     }
   }
-  return { sha256, itemHashes: Object.fromEntries(hashes) };
+  return Object.fromEntries(hashes);
 }
 
-export function matchesItem(pin, previous, id, covers = []) {
-  if (!pin || !previous?.sha256) return false;
-  if (previous.sha256 === pin.sha256) return true;
-  const same = (key) => {
-    const a = previous.itemHashes?.[key], b = pin.itemHashes?.[key];
-    return !!a?.hash && a.hash === b?.hash;
-  };
-  // Include links inferred from a case, but never borrow a removed scene's calls.
-  return same(id) && covers.every((key) => same(key) ||
-    (previous.itemHashes?.[key]?.kind === 'scenario' && pin.itemHashes?.[key]?.kind === 'scenario'));
+/** The text of an inventory without its `requiredChecks` members, each with the comma that joined it, or with `empty` lists; every other character stays. */
+function textWithoutLinks(text, empty) {
+  const tokens = [...text.matchAll(/"(?:[^"\\]|\\.)*"|[[\]{}:,]/g)].map((m) => ({ at: m.index, end: m.index + m[0].length, t: m[0] }));
+  let out = '', from = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].t !== '"requiredChecks"' || tokens[i + 1]?.t !== ':' || tokens[i + 2]?.t !== '[') continue;
+    let last = i + 2;
+    for (let depth = 0; last < tokens.length; last++) {
+      if ('[{'.includes(tokens[last].t)) depth++;
+      else if (']}'.includes(tokens[last].t) && --depth === 0) break;
+    }
+    if (empty) { out += text.slice(from, tokens[i + 2].at) + '[]'; from = tokens[last].end; i = last; continue; }
+    const first = tokens[i - 1]?.t === ',', next = tokens[last + 1];
+    out += text.slice(from, first ? tokens[i - 1].at : tokens[i].at);
+    from = tokens[last].end;
+    if (!first && next?.t === ',') from = next.end + /^\s*/.exec(text.slice(next.end))[0].length;
+    i = last;
+  }
+  return out + text.slice(from);
 }
+
+/**
+ * The pin of an inventory as it stands now, to hold earlier evidence against. When scenarios name their checks, `linkless`
+ * is the same inventory without these links: its item hashes, and the hash of the file as it was before the first link came
+ * in, for a receipt that holds no other. A hash that agrees proves that nothing else changed. The file before can have had the
+ * layout of this one, or one that a serializer writes, and an empty list of checks where a list stands now.
+ */
+export function scopePinOf(file) {
+  const pin = inventoryPin(file), text = fs.readFileSync(file, 'utf8'), inventory = JSON.parse(text);
+  if (!pin.itemHashes || !inventory.items.some((i) => i.requiredChecks?.length)) return pin;
+  const bare = [false, true].map((empty) => bareOf(inventory, empty));
+  const layouts = bare.flatMap((b) => [0, 1, 2, 4, '\t'].flatMap((indent) => ['', '\n'].map((end) => JSON.stringify(b, null, indent) + end)));
+  const texts = [textWithoutLinks(text, false), textWithoutLinks(text, true), ...layouts].flatMap((t) => { const lf = t.replace(/\r\n/g, '\n'); return [t, lf, lf.replace(/\n/g, '\r\n')]; });
+  return { ...pin, linkless: { files: new Set(texts.map(sha256Text)), itemHashes: bare.map(itemHashesOf) } };
+}
+
+/** Whether an earlier inventory file is the current one before its scenarios named their checks, and nothing else differs. */
+export function onlyLinksAdded(pin, previous) {
+  if (!previous?.sha256 || !pin?.linkless || previous.sha256 === pin.sha256) return false;
+  if (pin.linkless.files.has(previous.sha256)) return true;
+  // A receipt that hashes the inventory without its links also shows which links it had: each is still there, unchanged.
+  return !!previous.withoutLinks && previous.withoutLinks === pin.withoutLinks && Object.keys(pin.itemHashes).every((id) => relation(pin, previous, id));
+}
+
+/** An item by its hash: 'same', 'linked' when only its first checks were named since, or null. */
+function relation(pin, previous, id) {
+  const then = previous.itemHashes?.[id]?.hash;
+  return !then ? null : then === pin.itemHashes?.[id]?.hash ? 'same' : pin.linkless?.itemHashes.some((h) => h[id]?.hash === then) ? 'linked' : null;
+}
+
+/**
+ * How an item of an earlier inventory relates to the current one: 'same', 'linked' when it only had not named its checks
+ * yet, or null when it differs. `covers` are the items named by the case that gave the evidence.
+ */
+export function itemMatch(pin, previous, id, covers = []) {
+  if (!pin || !previous?.sha256) return null;
+  if (previous.sha256 === pin.sha256) return 'same';
+  if (pin.linkless?.files.has(previous.sha256)) return pin.linkless.itemHashes.some((h) => h[id]?.hash === pin.itemHashes[id]?.hash) ? 'same' : 'linked';
+  // Include links inferred from a case, but never borrow a removed scene's calls.
+  if (!onlyLinksAdded(pin, previous) && !covers.every((key) => key === id || relation(pin, previous, key) === 'same' ||
+    (previous.itemHashes?.[key]?.kind === 'scenario' && pin.itemHashes?.[key]?.kind === 'scenario'))) return null;
+  return relation(pin, previous, id);
+}
+
+export const matchesItem = (...args) => itemMatch(...args) !== null;
 
 /** Pin a file by content: its path from `baseDir` with forward slashes, and its SHA-256. `extra` keys (role, id) come first. */
 export function pinFile(file, baseDir, extra = {}) {

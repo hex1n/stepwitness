@@ -519,7 +519,7 @@ test('scenario table keeps limited evidence, shared cases and pending decisions 
   const dir = await run(p, '20261201-1120', { target: { ...TEST, simulated: ['login'] } });
   const current = () => status(p, { feature: 'feat' }).text;
   assert.match(current(), /^\| S1 .*不适用.*OP-A.*未证实.*仅替身通过/m);
-  assert.match(current(), /^\| S2 .*未关联.*OP-A.*未证实.*未验证.*both/m);
+  assert.match(current(), /^\| S2 .*未关联.*OP-A.*未证实.*用例通过待关联.*both/m);
   assert.match(current(), /^\| S3 .*预期待定/m);
   inventory.items = inventory.items.filter((i) => i.id !== 'S2');
   put(p.inventory, inventory);
@@ -731,12 +731,12 @@ test('scenario verdicts: delivery, status and rerun count outcomes separately fr
   p.answer({ a: 1, b: 1 });
   const next = await rerun({ workspace: p.root, feature: 'feat', text: 'repeat', now: new Date(2026, 11, 2), log: quiet });
   const summary = JSON.parse(read(next.run, 'delivery/summary.json')), current = status(p, { feature: 'feat' });
-  const expected = { total: 2, passed: 1, failed: 0, 'stand-in': 0, unstated: 0, open: 0, untested: 1 };
+  const expected = { total: 2, passed: 1, failed: 0, 'stand-in': 0, unstated: 0, unlinked: 0, open: 0, untested: 1 };
   assert.deepEqual(summary.scenarioCounts, expected);
   assert.deepEqual(current.feature.scenarioCounts, expected);
   assert.equal(summary.counts.passed, 2);
   const compared = read(next.run, 'comparison.md'), facts = read(next.run, 'delivery/facts.md');
-  for (const text of [facts, current.text, compared]) assert.match(text, /业务场景共 2 项，通过 1，失败 0，仅替身通过 0，依赖未声明 0，未验证 0，未执行 1/);
+  for (const text of [facts, current.text, compared]) assert.match(text, /业务场景共 2 项，通过 1，失败 0，仅替身通过 0，依赖未声明 0，用例通过待关联 0，未验证 0，未执行 1/);
   assert.match(facts, /^- Cases .*selected 2: passed 2/m);
   assert.match(compared, /^\| JOB .*\| 失败 \| 通过 \|/m);
   assert.match(compared, /^\| LATER .*\| 未执行 \| 未执行 \|/m);
@@ -1310,4 +1310,290 @@ test('affected rerun: it selects what status shows as not passed, also when a ru
   const r = await go();
   assert.deepEqual(r.calls, ['a', 'b']);
   assert.deepEqual(status(p).states, { S1: 'passed', S2: 'passed', 'OP-A': 'untested' });
+});
+
+// Links between a scenario and the checks that prove it, and an attempt that broke off.
+
+/** Run one script case `pair` in runs/feat/{name}: it calls each of `calls` and checks each answer as c1, c2 ... against 1. */
+async function pair(p, name, { covers, calls = ['a'], answers = {}, out = 'interface', simulated = [], adapters = p.adapters, script = 'v1', input = {}, pins = [], as = 'pair', value = {}, prior } = {}) {
+  const id = `feat/${name}`, dir = path.join(p.ws, 'runs', id);
+  put(path.join(dir, 'run.json'), { format: 'verify-run/1', id, request: { text: 'verify', mode: 'run' },
+    scope: { layers: ['interface'], inventory: '../../../scenarios/feat/inventory.json' }, targets: [REAL], ...(prior && { prior: { run: `../${prior}`, intent: 'repeat' } }) });
+  readOnly(dir, ['a', 'b'].map((o) => ['test', 'app', o]));
+  const app = { simulated, fn: async ({ operation }) => (answers[operation] === 'down' ? { outcome: 'unavailable', reason: 'no connection' } : { outcome: 'ok', data: answers[operation] ?? 1, raw: '1' }) };
+  const runner = openRun({ runId: id, outDir: path.join(dir, out), target: 'test', log: quiet, adapters: { app },
+    inputs: [{ role: 'inventory', path: p.inventory }, ...(adapters ? [{ role: 'adapters', path: adapters }] : []),
+      ...(script ? [{ role: 'script', path: put(path.join(p.ws, 'scenarios', 'feat', `${script}.mjs`), `// ${script}`) }] : []), ...pins] });
+  await runner.scenario({ id: as, title: as, kind: 'read', covers }, async (s) => {
+    for (const [i, o] of calls.entries()) s.check(`c${i + 1}`, await s.call('app', o, input), { type: 'specified', from: 'document', basis: 'contract', value: { outcome: 'ok', data: value[o] ?? 1 } });
+  });
+  runner.finish(loadInventory(p.inventory));
+  return dir;
+}
+const link = (s, ...checks) => { s.requiredChecks = checks.map((check) => ({ case: 'pair', check })); };
+const preview = (dir) => closeRun({ run: dir, mode: 'preview', log: quiet }).summary;
+/** Leave only the hash of the whole inventory in a receipt, as 0.15.0 wrote it. */
+const asOldReceipt = (dir) => { const f = path.join(dir, 'interface', 'results.json'), d = JSON.parse(fs.readFileSync(f)); delete d.receipt.inputs.find((i) => i.role === 'inventory').itemHashes; put(f, d); };
+
+test('links: a passed case that several scenarios share leaves them waiting for the link, apart from what is not verified, and no report can call that a pass', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]), p = project({ inventory, cases: [], answers: {} });
+  put(path.join(p.ws, 'harness', 'HARNESS.md'), 'verified 2026-12-01 [proof](../runs/feat/20261201-0900/interface/results.json)');
+  const dir = await pair(p, '20261201-0900', { covers: ['S1', 'S2', 'OP-A'] });
+  const now = status(p, { feature: 'feat' });
+  assert.deepEqual([now.states.S1, now.states.S2], ['unlinked', 'unlinked']);
+  assert.match(now.text, /用例通过待关联 2，未验证 0/);
+  assert.match(now.text, /^\| S1 .*用例通过待关联（pair 缺少检查关联）/m);
+  assert.match(now.text, /^- .*requiredChecks.*S1, S2/m);
+  const summary = preview(dir);
+  assert.deepEqual([summary.scenarioCounts.unlinked, summary.scenarioCounts.passed, summary.scenarioCounts.open], [2, 0, 0]);
+  assert.deepEqual([summary.completeness, summary.conclusion.state], ['verified-with-unfinished', 'incomplete']);
+  assert.match(summary.conclusion.sentence, /2 个场景的用例通过，待写明由哪条检查证明/);
+  assert.throws(() => closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n\n全部通过。\n'), log: quiet }), /contradicts the evidence/);
+});
+
+test('links: a shared case that failed is not waiting for a link only, and one on a stand-in says so', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]), p = project({ inventory, cases: [], answers: {} });
+  await pair(p, '20261201-0900', { covers: ['S1', 'S2'], answers: { a: 2 } });
+  assert.deepEqual([status(p).states.S1, status(p).states.S2], ['open', 'open']);
+  const q = project({ inventory, cases: [], answers: {} });
+  await pair(q, '20261201-0900', { covers: ['S1', 'S2'], simulated: ['login'] });
+  assert.match(status(q, { feature: 'feat' }).text, /^\| S1 .*用例通过待关联（pair 缺少检查关联，仅替身）/m);
+});
+
+test('links: a shared case that ran again alone takes nothing from the run that holds every case', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]);
+  const p = project({ inventory, answers: { a: 1, b: 1 }, cases: [one('both', 'a', 'S1', { covers: ['S1', 'S2'] }), one('own', 'b', 'S1')] });
+  await run(p, '20261201-0900');
+  assert.equal(status(p).states.S1, 'unlinked');
+  await run(p, '20261202-0900', { grep: '^both$' });
+  assert.equal(status(p).states.S1, 'unlinked');
+});
+
+test('links: naming the checks keeps the evidence, with a receipt that hashes each item and with one that hashes the file', async () => {
+  for (const old of [false, true]) {
+    const s1 = scene('S1', 'flow', ['R1']), s2 = scene('S2', 'rule', ['R1']), s3 = scene('S3', 'state', ['R1']), inventory = plan([s1, s2, s3]), p = project({ inventory, cases: [], answers: {} });
+    // One item per line, as a person keeps it: no serializer writes this.
+    const lines = (inv) => `{ "basis": ${JSON.stringify(inv.basis)},\n  "notApplicable": ${JSON.stringify(inv.notApplicable)},\n  "items": [\n${inv.items.map((i) => `    ${JSON.stringify(i)}`).join(',\n')}\n  ] }\n`;
+    put(p.inventory, lines(inventory));
+    const dir = await pair(p, '20261201-0900', { covers: ['S1', 'S2', 'S3', 'OP-A'], calls: ['a', 'b'] });
+    if (old) asOldReceipt(dir);
+    link(s1, 'c1');
+    link(s2, 'c1', 'c2');
+    put(p.inventory, lines(inventory));
+    assert.deepEqual([status(p).states.S1, status(p).states.S2, status(p).states.S3], ['passed', 'passed', 'unlinked'], `old receipt: ${old}`);
+    // The run goes on in its directory: that the links came later is stated, and is no gap in the evidence.
+    const summary = preview(dir);
+    assert.deepEqual([summary.scenarioCounts.passed, summary.items.filter((i) => i.kind === 'gap' && i.topic === 'evidence')], [2, []]);
+    assert.ok(summary.items.some((i) => i.kind === 'judgment' && i.topic === 'evidence' && /links/.test(i.detail)));
+    // Another edit beside the links: the file hash proves nothing any more, the item hashes still tell which item it was.
+    s1.expect = 'a is 3';
+    put(p.inventory, lines(inventory));
+    assert.deepEqual([status(p).states.S1, status(p).states.S2], ['open', old ? 'open' : 'passed']);
+    assert.ok(preview(dir).items.some((i) => i.kind === 'gap' && i.topic === 'evidence'));
+  }
+});
+
+test('links: a script that rewrites the inventory with the links keeps old evidence when the file was in a usual layout before', async () => {
+  const s1 = scene('S1', 'flow', ['R1']), s2 = scene('S2', 'rule', ['R1']), inventory = plan([s1, s2]), p = project({ inventory, cases: [], answers: {} });
+  put(p.inventory, JSON.stringify(inventory, null, 2).replace(/\n/g, '\r\n'));
+  asOldReceipt(await pair(p, '20261201-0900', { covers: ['S1', 'S2'] }));
+  link(s1, 'c1');
+  put(p.inventory, JSON.stringify(inventory, null, 2) + '\n');
+  assert.deepEqual([status(p).states.S1, status(p).states.S2], ['passed', 'unlinked']);
+});
+
+test('links: a changed or removed link needs fresh evidence, and a new one cannot turn an earlier failure into a pass', async () => {
+  const s1 = scene('S1', 'flow', ['R1']), s2 = scene('S2', 'rule', ['R1']), inventory = plan([s1, s2]), p = project({ inventory, cases: [], answers: {} });
+  link(s1, 'c1');
+  put(p.inventory, inventory);
+  await pair(p, '20261201-0900', { covers: ['S1'], calls: ['a', 'b'] });
+  assert.equal(status(p).states.S1, 'passed');
+  link(s1, 'c2');
+  put(p.inventory, inventory);
+  assert.equal(status(p).states.S1, 'open');
+  delete s1.requiredChecks;
+  put(p.inventory, inventory);
+  assert.equal(status(p).states.S1, 'open');
+
+  // The case of S2 alone failed in c2. Naming c1 afterwards leaves S2 open until it runs again.
+  const q = project({ inventory, cases: [], answers: {} });
+  await pair(q, '20261201-0900', { covers: ['S2'], calls: ['a', 'b'], answers: { b: 2 } });
+  assert.equal(status(q).states.S2, 'failed');
+  link(s2, 'c1');
+  put(q.inventory, inventory);
+  assert.equal(status(q).states.S2, 'open');
+  assert.match(status(q, { feature: 'feat' }).text, /^\| S2 .*未验证（.*pair.*失败/m);
+  await pair(q, '20261202-0900', { covers: ['S2'], calls: ['a', 'b'], answers: { b: 2 } });
+  assert.equal(status(q).states.S2, 'passed');
+});
+
+test('attempts: one that broke off gives way to the same case run to its end on the same path, and stays listed', async () => {
+  const s1 = scene('S1', 'flow', ['R1']), inventory = plan([s1]), covers = ['S1', 'OP-A'], calls = ['a', 'b'];
+  for (const [answers, wanted, state] of [[{}, [1, 1, 0, 0], 'passed'], [{ b: 2 }, [1, 0, 1, 0], 'failed']]) {
+    const p = project({ inventory, cases: [], answers: {} }), name = '20261201-0900';
+    await pair(p, name, { covers, calls, answers: { b: 'down' } });
+    const dir = await pair(p, name, { covers, calls, answers, out: 'retry' }), summary = preview(dir), c = summary.counts;
+    assert.deepEqual([c.selected, c.passed, c.failed, c.blocked], wanted);
+    assert.deepEqual(summary.retried.map((r) => [r.id, r.counted, r.attempts.map((a) => a.status)]), [['pair', 'retry/results.json', ['blocked', state]]]);
+    assert.equal(status(p).states.S1, state);
+    assert.match(fs.readFileSync(path.join(dir, 'delivery', 'facts.md'), 'utf8'), /补跑后才有结论（1）：\n {2}- 用例 pair：interface\/results\.json 受阻/);
+  }
+});
+
+test('attempts: one that broke off stands when it had failed a check, or when the later one ran from another or an unpinned adapter file or script, took another path or broke off too', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1'])]), name = '20261201-0900', down = { b: 'down' };
+  const again = async (first, second) => {
+    const p = project({ inventory, cases: [], answers: {} }), common = { covers: ['S1'], calls: ['a', 'b'] };
+    await pair(p, name, { ...common, answers: down, ...(typeof first === 'function' ? first(p) : first) });
+    const { counts } = preview(await pair(p, name, { ...common, out: 'retry', ...second(p) }));
+    return [counts.passed, counts.failed, counts.blocked];
+  };
+  assert.deepEqual(await again({ answers: { a: 2, b: 'down' } }, () => ({})), [1, 1, 0]);
+  assert.deepEqual(await again({}, (p) => ({ adapters: put(path.join(p.ws, 'harness', 'mock.json'), { app: { command: ['mock'] } }) })), [1, 0, 1]);
+  assert.deepEqual(await again({ adapters: null }, () => ({ adapters: null })), [1, 0, 1]);
+  assert.deepEqual(await again({}, () => ({ script: 'v2' })), [1, 0, 1]);
+  assert.deepEqual(await again({ script: null }, () => ({ script: null })), [1, 0, 1]);
+  // The same script on another record, or judged by another file of expected values, is another check.
+  assert.deepEqual(await again({ input: { id: 1 } }, () => ({ input: { id: 2 } })), [1, 0, 1]);
+  const expected = (v) => (p) => ({ pins: [{ role: 'expectations', path: put(path.join(p.ws, 'scenarios', 'feat', `expected-${v}.json`), { v }) }] });
+  assert.deepEqual(await again(expected(1), expected(2)), [1, 0, 1]);
+  // So is one that expects another value where the first had judged, or that makes a repeated call once.
+  assert.deepEqual(await again({}, () => ({ answers: { a: 2 }, value: { a: 2 } })), [1, 0, 1]);
+  assert.deepEqual(await again({ calls: ['a', 'a', 'b'] }, () => ({})), [1, 0, 1]);
+  assert.deepEqual(await again({}, () => ({ calls: ['b'] })), [1, 0, 1]);
+  assert.deepEqual(await again({}, () => ({ answers: down })), [0, 0, 1]);
+});
+
+test('links: a shared case that also failed or broke off, in the run or in a later one, is not waiting for a link only', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]), covers = ['S1', 'S2'];
+  const after = async (...runs) => {
+    const p = project({ inventory, cases: [], answers: {} });
+    for (const [name, over] of runs) await pair(p, name, { covers, ...over });
+    return status(p).states.S1;
+  };
+  // The later attempt takes another path each time: fewer or more calls, or another script.
+  assert.equal(await after(['20261201-0900', { answers: { a: 2 } }], ['20261201-0900', { calls: ['a', 'b'], out: 'retry' }]), 'open');
+  assert.equal(await after(['20261201-0900', { calls: ['a', 'b'], answers: { b: 'down' } }], ['20261201-0900', { calls: ['a', 'b'], script: 'v2', out: 'retry' }]), 'open');
+  assert.equal(await after(['20261201-0900', { calls: ['a', 'b'] }], ['20261202-0900', { answers: { a: 2 } }]), 'open');
+  assert.equal(await after(['20261201-0900', { calls: ['a', 'b'] }], ['20261202-0900', { calls: ['a', 'b'], answers: { b: 'down' } }]), 'open');
+  // A failure stands until the same path passes; a pass on another path or on a stand-in does not settle it.
+  assert.equal(await after(['20261201-0900', { answers: { a: 2 } }], ['20261202-0900', { calls: ['a', 'b'] }]), 'open');
+  assert.equal(await after(['20261201-0900', { answers: { a: 2 } }], ['20261202-0900', { simulated: ['login'] }]), 'open');
+  // An attempt that never arrived takes nothing away, and a later pass on the same path settles an earlier run.
+  assert.equal(await after(['20261201-0900', { answers: { a: 'down' } }], ['20261201-0900', { out: 'retry' }]), 'unlinked');
+  assert.equal(await after(['20261201-0900', { answers: { a: 2 } }], ['20261202-0900', {}]), 'unlinked');
+});
+
+test('links: a link chosen afterwards cannot leave out a failure or a break of a case whose other covered ID does not exist', async () => {
+  for (const [covers, answers, old] of [[['S1', 'GONE'], { b: 2 }, true], [['S1', 'GONE'], { b: 2 }, false], [['S1'], { b: 'down' }, false]]) {
+    const s1 = scene('S1', 'flow', ['R1']), inventory = plan([s1]), p = project({ inventory, cases: [], answers: {} });
+    const dir = await pair(p, '20261201-0900', { covers, calls: ['a', 'b'], answers });
+    if (old) asOldReceipt(dir);
+    link(s1, 'c1');
+    put(p.inventory, inventory);
+    assert.equal(status(p).states.S1, 'open', JSON.stringify([covers, answers, old]));
+  }
+});
+
+test('links: links added in stages, or into an empty list, keep the evidence, and the row says that they came later', async () => {
+  const s1 = scene('S1', 'flow', ['R1']), s2 = scene('S2', 'rule', ['R1']), s3 = { ...scene('S3', 'state', ['R1']), outcomes: [{ id: 'O', text: 'done' }], requiredChecks: [] }, inventory = plan([s1, s2, s3]), p = project({ inventory, cases: [], answers: {} });
+  link(s1, 'c1');
+  put(p.inventory, inventory);
+  const dir = await pair(p, '20261201-0900', { covers: ['S1', 'S2', 'S3'] });
+  link(s2, 'c1');
+  s3.requiredChecks = [{ case: 'pair', check: 'c1', outcome: 'O' }];
+  put(p.inventory, JSON.stringify(inventory, null, 2));
+  const now = status(p, { feature: 'feat' });
+  assert.deepEqual([now.states.S1, now.states.S2, now.states.S3], ['passed', 'passed', 'passed']);
+  assert.match(now.text, /^\| S1 .*\| 通过 \|/m);
+  assert.match(now.text, /^\| S2 .*\| 通过（检查关联在运行后补写） \|/m);
+  const evidence = () => preview(dir).items.filter((i) => i.topic === 'evidence' && i.kind !== 'verified').map((i) => i.kind);
+  assert.deepEqual(evidence(), ['judgment']);
+  // Changing the link that the run had is no added link.
+  link(s1, 'c2');
+  put(p.inventory, inventory);
+  assert.deepEqual([status(p).states.S1, status(p).states.S2], ['open', 'passed']);
+  assert.ok(evidence().includes('gap'));
+});
+
+test('attempts: a delivery sealed under the earlier rule is checked by that rule', async () => {
+  const inventory = plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]), p = project({ inventory, cases: [], answers: {} }), name = '20261201-0900', common = { covers: ['S1', 'S2'], calls: ['a', 'b'] };
+  await pair(p, name, { ...common, answers: { b: 'down' } });
+  const dir = await pair(p, name, { ...common, out: 'retry' });
+  closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
+  const check = () => { const { counts, scenarioCounts } = closeRun({ run: dir, mode: 'check', log: quiet }).summary; return [counts.selected, counts.blocked, scenarioCounts.unlinked, scenarioCounts.open]; };
+  assert.deepEqual(check(), [1, 0, 2, 0]);
+  const file = path.join(dir, 'delivery', 'summary.json');
+  put(file, { ...JSON.parse(fs.readFileSync(file)), standard: 4 });
+  assert.deepEqual(check(), [2, 1, 0, 2]);
+});
+
+test('links: a link chosen afterwards leaves out no other case that broke off, and a break after a complete pass takes nothing away', async () => {
+  const s1 = scene('S1', 'flow', ['R1']), bare = plan([s1]), linked = plan([{ ...s1, requiredChecks: [{ case: 'pair', check: 'c1' }] }]), common = { covers: ['S1'], calls: ['a', 'b'] };
+  const p = project({ inventory: bare, cases: [], answers: {} });
+  await pair(p, '20261201-0900', common);
+  await pair(p, '20261201-0900', { ...common, as: 'other', out: 'other', answers: { b: 'down' } });
+  assert.equal(status(p).states.S1, 'open');
+  put(p.inventory, linked);
+  assert.equal(status(p).states.S1, 'open');
+
+  const q = project({ inventory: bare, cases: [], answers: {} });
+  await pair(q, '20261201-0900', common);
+  await pair(q, '20261202-0900', { ...common, answers: { b: 'down' } });
+  assert.equal(status(q).states.S1, 'passed');
+  put(q.inventory, linked);
+  assert.equal(status(q).states.S1, 'passed');
+});
+
+test('attempts: a sealed run that continues another is checked by its own rule for both runs', async () => {
+  const p = project({ inventory: plan([scene('S1', 'flow', ['R1']), scene('S2', 'rule', ['R1'])]), cases: [], answers: {} }), common = { covers: ['S1', 'S2'], calls: ['a', 'b'] };
+  const deliver = (dir) => closeRun({ run: dir, mode: 'final', report: put(path.join(dir, 'report.md'), '# Report\n'), log: quiet });
+  await pair(p, '20261201-0900', { ...common, answers: { b: 'down' } });
+  deliver(await pair(p, '20261201-0900', { ...common, out: 'retry' }));
+  const dir = await pair(p, '20261202-0900', { ...common, prior: '20261201-0900' });
+  deliver(dir);
+  const check = () => { const { prior, unfinished } = closeRun({ run: dir, mode: 'check', log: quiet }).summary; return [prior.scenarios.map((s) => s.state), unfinished.some((u) => u.startsWith('pair: blocked in the prior run'))]; };
+  assert.deepEqual(check(), [['unlinked', 'unlinked'], false]);
+  const file = path.join(dir, 'delivery', 'summary.json');
+  put(file, { ...JSON.parse(fs.readFileSync(file)), standard: 4 });
+  assert.deepEqual(check(), [['open', 'open'], true]);
+});
+
+test('links: a break holds a later link back until one run passes the whole set; an attempt that never arrived or a failure against an earlier text does not', async () => {
+  const s1 = scene('S1', 'flow', ['R1']), s2 = scene('S2', 'rule', ['R1']), bare = plan([s1, s2]), linked = plan([{ ...s1, requiredChecks: [{ case: 'pair', check: 'c1' }] }, s2]);
+  const other = { covers: ['S1'], calls: ['a', 'b'], as: 'other', out: 'other' }, down = { b: 'down' };
+  const afterLink = async (...runs) => {
+    const p = project({ inventory: bare, cases: [], answers: {} });
+    for (const [name, over] of runs) await pair(p, name, { covers: ['S1'], ...over });
+    put(p.inventory, linked);
+    return status(p).states.S1;
+  };
+  const day1 = '20261201-0900', day2 = '20261202-0900';
+  // The case that broke off passes alone later, whole or without the step that it never got to: no run has the whole set.
+  assert.equal(await afterLink([day1, {}], [day1, { ...other, answers: down }], [day2, other]), 'open');
+  assert.equal(await afterLink([day1, {}], [day1, { ...other, answers: down }], [day2, { ...other, calls: ['a'] }]), 'open');
+  assert.equal(await afterLink([day1, {}], [day1, { ...other, answers: down }], [day2, {}], [day2, other]), 'passed');
+  assert.equal(await afterLink([day1, {}], [day1, { ...other, answers: { a: 'down' } }]), 'passed');
+  assert.equal(await afterLink([day1, { covers: ['S1', 'S2'] }], [day1, other], [day2, { ...other, answers: down }]), 'passed');
+
+  const edited = plan([s1, s2]), p = project({ inventory: edited, cases: [], answers: {} });
+  await pair(p, day1, { covers: ['S1', 'S2'], answers: { a: 2 } });
+  edited.items = edited.items.map((i) => (i.id === 'S1' ? { ...i, expect: 'a is one' } : i));
+  put(p.inventory, edited);
+  await pair(p, day2, { covers: ['S1', 'S2'], calls: ['a', 'b'] });
+  assert.deepEqual([status(p).states.S1, status(p).states.S2], ['unlinked', 'open']);
+});
+
+test('attempts: damaged evidence of an attempt that broke off is a gap and never ends the close', async () => {
+  for (const damaged of ['{}', 'null', '{"calls":[null],"checks":[]}', 'no json']) {
+    const p = project({ inventory: plan([scene('S1', 'flow', ['R1'])]), cases: [], answers: {} }), name = '20261201-0900', common = { covers: ['S1'], calls: ['a', 'b'] };
+    const dir = await pair(p, name, { ...common, answers: { b: 'down' } });
+    await pair(p, name, { ...common, out: 'retry' });
+    const [record] = JSON.parse(fs.readFileSync(path.join(dir, 'interface', 'results.json'))).scenarios, file = path.join(dir, 'interface', record.evidence);
+    assert.ok(fs.existsSync(file));
+    put(file, damaged);
+    const summary = preview(dir);
+    assert.deepEqual([summary.counts.selected, summary.counts.blocked], [2, 1], damaged);
+    assert.ok(summary.items.some((i) => i.kind === 'gap' && i.topic === 'evidence'), damaged);
+  }
 });

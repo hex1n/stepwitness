@@ -5,7 +5,8 @@ import { matchesItem } from './receipt.mjs';
 import { callsOf, outcomeLinks, reaches, readActions, scenariosOf } from './results.mjs';
 
 export const cell = (t) => String(t ?? '').replace(/\s+/g, ' ').replace(/\|/g, '\\|');
-const labels = { passed: '通过', failed: '失败', 'stand-in': '仅替身通过', unstated: '依赖未声明', open: '未验证', untested: '未执行' };
+const LATE = '检查关联在运行后补写';
+const labels = { passed: '通过', failed: '失败', 'stand-in': '仅替身通过', unstated: '依赖未声明', unlinked: '用例通过待关联', open: '未验证', untested: '未执行' };
 const title = (item) => item.id === item.name ? item.id : `${item.id} ${item.name}`;
 const join = (names, declared) => names.join('、') || (declared?.length === 0 ? '不适用' : '未关联');
 
@@ -28,6 +29,7 @@ export function comparisonTable(summary) {
       if (before) limits.push('上轮（' + before + '）');
       if (now) limits.push('本轮（' + now + '）');
     }
+    if (old?.lateLinks || s.lateLinks) limits.push(LATE);
     lines.push('| ' + [title(s), labels[old?.state] ?? '不可比', labels[s.state], limits.join('。') || '—'].map(cell).join(' | ') + ' |');
   }
   return [...lines, '', '## 用例比较', ''];
@@ -89,7 +91,10 @@ export function assertionText(list) {
   }).join('；');
 }
 
-export const verdictLabel = (verdict) => labels[verdict.state] + (verdict.missing.length ? `（${verdict.missing.join('、')}）` : '');
+export const verdictLabel = (verdict) => {
+  const notes = [...verdict.missing, ...(verdict.lateLinks ? [LATE] : [])];
+  return labels[verdict.state] + (notes.length ? `（${notes.join('、')}）` : '');
+};
 
 function statusText(scene, verdict) {
   if (scene.expect.includes('NEEDS-DECISION')) return '预期待定';

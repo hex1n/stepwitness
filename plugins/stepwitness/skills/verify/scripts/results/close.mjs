@@ -11,7 +11,7 @@ import { checkPlanReceipt } from '../plan-check/pin.mjs';
 import { writeFacts } from './boundary.mjs';
 import { runSync } from './child.mjs';
 import { FORMAT, KINDS, STATUSES, basisCounts, countStatuses, coverage, hiddenTotals, loadInventory, planGaps, scenariosOf } from './results.mjs';
-import { caseHashes, checkReceipt, checkRunId, deliveredBy, inventoryPin, sha256File, toolIdentity, uiSession, withRunLock } from './receipt.mjs';
+import { caseHashes, checkReceipt, checkRunId, deliveredBy, onlyLinksAdded, scopePinOf, sha256File, toolIdentity, uiSession, withRunLock } from './receipt.mjs';
 import { conclusionLines, conclusionOf, withConclusion } from './conclusion.mjs';
 import { changeLine, compareExpectations, editedScenarios, expectationsOfRun, madeBy, readLine } from './expectation.mjs';
 
@@ -20,9 +20,10 @@ export const DELIVERY_FORMAT = 'verify-delivery/1';
 /**
  * What a close holds a run to, counted up when it asks for something new. A sealed run is checked by what its own close
  * asked for. 2: a call to a shared target has its trace. 3: the conclusion of the report comes from the close.
- * 4: a creation that the system accepted has its record registered.
+ * 4: a creation that the system accepted has its record registered. 5: an attempt that broke off gives way to the one that
+ * finished it, and a scenario that only lacks a link is counted apart.
  */
-const STANDARD = 4;
+const STANDARD = 5;
 export const RUN_FILE = 'run.json';
 export const OUT_DIR = 'delivery';
 const LAYERS = ['page', 'interface'];
@@ -135,7 +136,7 @@ export function loadResults(dir, files, runId) {
     const rel = posix(path.relative(dir, file));
     const pinnedInventory = results.receipt?.inputs?.find((i) => i.role === 'inventory');
     const records = (results.scenarios ?? []).map((s) => ({
-      ...s, pinnedInventory, file: rel, startedAt: results.run?.startedAt ?? '',
+      ...s, pinnedInventory, file: rel, startedAt: results.run?.startedAt ?? '', source: sourceOf(results, s.id), evidenceFile: s.evidence && path.resolve(path.dirname(file), s.evidence),
       ...(entriesById?.has(s.id) && { entries: entriesById.get(s.id) }),
     }));
     const expectations = expectationsOfRun(dir, records);
@@ -149,15 +150,31 @@ export function loadResults(dir, files, runId) {
   });
 }
 
+/**
+ * What an attempt of a case ran from: the target, the adapter file, the script or the text of the case, and each other file
+ * that it read but the inventory, as its receipt pins them. null when the receipt leaves one of these out: then nothing shows that two attempts ran the same case.
+ */
+function sourceOf(results, id) {
+  const inputs = results.receipt?.inputs ?? [], has = (role) => inputs.some((i) => i.role === role);
+  return has('adapters') && (has('script') || has('cases'))
+    ? JSON.stringify([results.run?.target, ...inputs.filter((i) => i.role !== 'inventory').map((i) => `${i.role} ${i.cases?.[id] ?? i.sha256}`).sort()]) : null;
+}
+
+/** Results files whose inventory only got links between scenarios and checks since then, without the problem of that change. */
+export const withoutLinkProblems = (results, scopePin) => results.map((r) => {
+  const links = onlyLinksAdded(scopePin, r.pinnedInventory) ? r.problems.filter((p) => p.code === 'input-changed' && p.path === r.pinnedInventory.path) : [];
+  return links.length ? { ...r, linksAdded: true, problems: r.problems.filter((p) => !links.includes(p)) } : r;
+});
+
 /** The counted records of a run directory, read without judging anything again: for runs that are only compared with. */
-function recordsOf(dir, files) {
+function recordsOf(dir, files, rule) {
   const all = files.filter((f) => /results\.json$/i.test(path.basename(f))).flatMap((file) => {
     let results;
     try { results = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
     if (results?.format !== FORMAT || results.run?.merged) return [];
-    return (results.scenarios ?? []).map((s) => ({ ...s, file: posix(path.relative(dir, file)), startedAt: results.run?.startedAt ?? '' }));
+    return (results.scenarios ?? []).map((s) => ({ ...s, file: posix(path.relative(dir, file)), startedAt: results.run?.startedAt ?? '', source: sourceOf(results, s.id), evidenceFile: s.evidence && path.resolve(path.dirname(file), s.evidence) }));
   });
-  return attemptsOf(all).records.filter((s) => !s.coverageOnly);
+  return attemptsOf(all, rule).records.filter((s) => !s.coverageOnly);
 }
 
 /** What differs in a delivered run directory from the files its final close pinned: empty when it is as delivered. */
@@ -406,30 +423,60 @@ function harnessClaims(file, workspace) {
 }
 
 /**
+ * The attempt that finished what `s` broke off, or undefined. `s` reached the system and stopped before a verdict, with no
+ * check failed. The later one judged the same case from the same source. It made each call that `s` had made, as often and with
+ * the same input, and each check that `s` had judged expected the same there.
+ */
+function finishedBy(s, ordered) {
+  if (!s.triggered || s.status !== 'blocked' || !s.source || s.checks?.some((c) => c.status === 'failed')) return undefined;
+  const stepsOf = (x) => {
+    // Evidence that cannot be read shows no steps. The evidence check reports it.
+    let kept;
+    try { kept = JSON.parse(fs.readFileSync(x.evidenceFile, 'utf8')); } catch { return null; }
+    if (![kept?.calls, kept?.checks].every((l) => Array.isArray(l) && l.every((v) => v && typeof v === 'object'))) return null;
+    return [...(x.called ?? []).map((c) => ['called', c.target, c.adapter, c.operation, c.simulated]),
+      ...kept.calls.map((c) => ['sent', c.target, c.adapter, c.operation, c.input]),
+      ...kept.checks.map((c) => ['check', c.name, c.kind, c.source, c.basis, c.expected, c.compare])].map((v) => JSON.stringify(v));
+  };
+  const steps = stepsOf(s);
+  if (!steps) return undefined;
+  const repeats = (x) => {
+    const left = stepsOf(x) ?? [];
+    return steps.every((v) => { const i = left.indexOf(v); if (i >= 0) left.splice(i, 1); return i >= 0; });
+  };
+  return ordered.slice(ordered.indexOf(s) + 1).find((x) => x.id === s.id && x.layer === s.layer && x.source === s.source && x.file !== s.file
+    && x.triggered && ['passed', 'failed'].includes(x.status) && repeats(x));
+}
+
+/**
  * One record per scenario ID out of all the attempts the results files hold: the first attempt that reached the
  * system, or the first attempt when none did. A later attempt is a diagnosis: it is listed and never replaces a verdict.
- * The same ID twice in one file is no retry; it is reported.
+ * An attempt that broke off gave no verdict, so the one that finished it is counted, and both are listed.
+ * The same ID twice in one file is no retry; it is reported. `resumed: false` counts as a delivery before standard 5 did,
+ * where an attempt that broke off was counted too.
  */
-export function attemptsOf(all) {
+export function attemptsOf(all, { resumed = true } = {}) {
   const byId = new Map(), repeated = new Set(), reached = new Map(), seen = new Set();
-  for (const s of all) if (s.triggered) {
+  const ordered = [...all].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const finished = new Map(!resumed ? [] : ordered.flatMap((s) => { const x = finishedBy(s, ordered); return x ? [[s, x]] : []; }));
+  for (const s of all) if (s.triggered && !finished.has(s)) {
     if (!reached.has(s.id)) reached.set(s.id, new Set());
     reached.get(s.id).add(s.pathKey);
   }
-  for (const s of [...all].sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
+  for (const s of ordered) {
     const pair = JSON.stringify([s.file, s.id]);
     if (seen.has(pair)) repeated.add(`${s.id} in ${s.file}`);
     seen.add(pair);
-    const key = reached.get(s.id)?.size > 1 ? s.pathKey : s.id;
+    const key = reached.get(s.id)?.size > 1 ? (finished.get(s) ?? s).pathKey : s.id;
     if (!byId.has(key)) byId.set(key, []);
     byId.get(key).push(s);
   }
   const records = [], retried = [];
   for (const list of byId.values()) {
     const { id } = list[0];
-    const counted = list.find((s) => s.triggered) ?? list[0];
+    const counted = list.find((s) => s.triggered && !finished.has(s)) ?? list[0], brokeOff = list.filter((s) => finished.has(s)).length;
     records.push(counted);
-    if (list.length > 1) retried.push({ id, counted: counted.file, attempts: list.map((s) => ({ file: s.file, status: s.status, ...(s.category && { category: s.category }), triggered: !!s.triggered })) });
+    if (list.length > 1) retried.push({ id, counted: counted.file, ...(brokeOff && { brokeOff }), attempts: list.map((s) => ({ file: s.file, status: s.status, ...(s.category && { category: s.category }), triggered: !!s.triggered })) });
   }
   return { records, retried, repeated: [...repeated] };
 }
@@ -459,8 +506,13 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
   else if (place?.nested) add('gap', 'workspace', `the workspace is ${place.nested}; it belongs at the root of the repository as .stepwitness, where the next session looks for the harness and the scenarios`);
 
   const files = walk(dir, (f) => f === outDir);
-  const runs = loadResults(dir, files, run?.id);
-  const { records, retried, repeated } = attemptsOf(runs.flatMap((r) => assessed(r, run)));
+  const inventoryFile = run?.scope.inventory !== undefined ? path.resolve(dir, run.scope.inventory) : null;
+  // Read once for all that follows. A file that cannot be used is reported with the scope below.
+  let inventory, scopePin, inventoryFault = null;
+  if (inventoryFile) try { inventory = loadInventory(inventoryFile); scopePin = scopePinOf(inventoryFile); } catch (e) { inventoryFault = e; }
+  const runs = withoutLinkProblems(loadResults(dir, files, run?.id), scopePin);
+  const rule = { resumed: standard >= 5 };
+  const { records, retried, repeated } = attemptsOf(runs.flatMap((r) => assessed(r, run)), rule);
   const judged = records.filter((s) => !s.coverageOnly);
 
   // The caller's copy of the request, when one is given: the run must be the answer to it.
@@ -489,6 +541,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
 
   // What stands behind the verdicts.
   for (const r of runs) {
+    if (r.linksAdded) add('judgment', 'evidence', `${r.rel}: the inventory got links between scenarios and checks after this ran, and nothing else in it changed: the evidence stands, and each link was chosen with the results in view`);
     // A delivered run read files kept outside its directory, such as the case table. Later work may change them; what the
     // run judged stays in its pinned evidence, so a later change there is stated, not a gap of the delivered run.
     if (sealedAt) {
@@ -513,11 +566,8 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
   for (const r of retried) add('judgment', 'attempts', `${r.id} was attempted ${r.attempts.length} times; counted: ${r.counted}`, r.attempts.map((a) => `${a.status}${a.category ? ` (${a.category})` : ''} in ${a.file}`));
 
   // Scope and coverage.
-  let inventory, inventoryFile;
-  if (run?.scope.inventory !== undefined) {
-    inventoryFile = path.resolve(dir, run.scope.inventory);
-    try { inventory = loadInventory(inventoryFile); } catch (e) { add('gap', 'scope', `the inventory ${run.scope.inventory} cannot be used: ${e.code ?? e.message}`); }
-  } else if (run) {
+  if (inventoryFault) add('gap', 'scope', `the inventory ${run.scope.inventory} cannot be used: ${inventoryFault.code ?? inventoryFault.message}`);
+  else if (run && !inventoryFile) {
     if (isText(run.scope.noInventory)) add('judgment', 'scope', `no inventory: ${run.scope.noInventory}; the totals count only what the scenarios declare`);
     else add('gap', 'scope', 'no inventory is on record, and no reason for running without one; the totals count only what the scenarios declare');
   }
@@ -536,7 +586,8 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
   const versions = new Map();
   for (const r of runs) {
     const pin = (r.results.receipt?.inputs ?? []).find((i) => i.role === 'inventory');
-    if (pin) versions.set(pin.sha256, [...(versions.get(pin.sha256) ?? []), `${r.rel}${r.results.run?.inventoryItems !== undefined ? ` (${r.results.run.inventoryItems} items)` : ''}`]);
+    const version = onlyLinksAdded(scopePin, pin) ? scopePin.sha256 : pin?.sha256;
+    if (pin) versions.set(version, [...(versions.get(version) ?? []), `${r.rel}${r.results.run?.inventoryItems !== undefined ? ` (${r.results.run.inventoryItems} items)` : ''}`]);
   }
   if (versions.size > 1) add('gap', 'scope', 'the results files read different versions of the inventory; judge and count against the final one', [...versions.values()].map((v) => v.join(', ')));
 
@@ -657,8 +708,9 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
 
   // A run after a delivered report: the earlier run is delivered and unchanged, what it left open is carried, and an
   // earlier verdict changes only by a record of this run.
-  const scopePin = inventory && inventoryPin(inventoryFile);
   const states = scenarioStates(inventory?.items ?? [], judged, scopePin, declaredCases(runs, { asRun: true }));
+  const asDelivered = (list) => { if (standard < 5) for (const s of list) if (s.state === 'unlinked') s.state = 'open'; return list; };
+  asDelivered([...states.values()]);
   const priorUnfinished = [];
   let priorFacts = null;
   if (run?.prior) {
@@ -687,8 +739,8 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
       if (dropped.length) add('gap', 'prior', 'the prior run left this open (a record not removed, or an attempt with no known outcome), and prior.obligations does not carry it', dropped);
       else if (owed.length) add('verified', 'prior', `the ${owed.length} open data obligation(s) of the prior run are carried: ${owed.join(', ')}`);
       // Earlier verdicts: one that this run judged again is stated beside its earlier status; the others stand as they were.
-      const priorRuns = loadResults(priorDir, priorFiles, then.run?.id);
-      const earlier = attemptsOf(priorRuns.flatMap((r) => assessed(r, then.run))).records.filter((s) => !s.coverageOnly);
+      const priorRuns = withoutLinkProblems(loadResults(priorDir, priorFiles, then.run?.id), scopePin);
+      const earlier = attemptsOf(priorRuns.flatMap((r) => assessed(r, then.run)), rule).records.filter((s) => !s.coverageOnly);
       const againBy = judgedAgain(earlier, judged), why = new Map((p.notJudged ?? []).map((x) => [x.id, x.reason]));
       const owedAgain = earlier.filter((s) => p.intent === 'repeat' || s.status !== 'passed');
       const edited = editedScenarios({ dir, id: run.id, records: judged }, { dir: priorDir, id: then.run?.id, records: earlier });
@@ -696,7 +748,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
       if (again.length) add('judgment', 'prior', 'judged again in this run, by this run\'s own record; the report gives the new status beside the earlier one', again);
       priorUnfinished.push(...owedAgain.filter((s) => !againBy.get(s)).map((s) => `${s.id}: ${s.status} in the prior run, not judged in this run${why.has(s.id) ? ` -- ${why.get(s.id)}` : ''}`));
       priorFacts = { run: then.run?.id ?? p.run, intent: p.intent, judgedAgain: again.length, standing: priorUnfinished.length };
-      if (states.size) priorFacts.scenarios = scenarioComparison(inventory.items, scopePin, earlier, judged, differs.length > 0, declaredCases(priorRuns, { asRun: true }), edited);
+      if (states.size) priorFacts.scenarios = asDelivered(scenarioComparison(inventory.items, scopePin, earlier, judged, differs.length > 0, declaredCases(priorRuns, { asRun: true }), edited));
     }
     if (p.intent === 'fix') {
       const lacks = !p.fix ? ['loaded', 'reached'] : ['loaded', 'reached'].filter((k) => !fs.existsSync(path.resolve(dir, p.fix[k])));
@@ -736,7 +788,7 @@ function reconcile({ dir, outDir, request, outside, sealedAt = null, standard = 
       if (run?.expectationChanges?.length) add('judgment', 'expectations', 'expectationChanges lists changes, and no delivered run is there to compare them with', run.expectationChanges.map((x) => `${x.id} / ${x.check}`));
     } else {
       const thenFiles = base.files ?? walk(base.dir, (f) => f === path.join(base.dir, OUT_DIR));
-      const thenExp = expectationsOfRun(base.dir, recordsOf(base.dir, thenFiles));
+      const thenExp = expectationsOfRun(base.dir, recordsOf(base.dir, thenFiles, rule));
       const cmp = compareExpectations(nowExp, thenExp, run?.expectationChanges ?? [], { now: madeBy(dir, run?.id), then: madeBy(base.dir, base.id) });
       const where = `delivered run ${base.id} (${base.generatedAt})`;
       if (cmp.unexplained.length) add('gap', 'expectations', `the expectation of ${cmp.unexplained.length} check(s) differs from ${where}, and run.json expectationChanges gives no reason: record each change with its reason, or restore the expectation${cmp.unexplained.some((x) => x.what.includes('value') && x.to?.kind === 'value' && !x.to.reads) ? '. A value that the script takes afresh from an earlier answer of its run needs no entry once it goes in with s.read (INTERFACE-CHECK.md)' : ''}`, cmp.unexplained.map(changeLine));
@@ -959,7 +1011,7 @@ function closeDirectory({ run: input, mode = 'preview', report, request, outside
     completeness: r.completeness, conclusion: { state: concluded.state, sentence: concluded.sentence }, outside,
     results: r.runs.map((x) => ({ path: x.rel, layers: x.layers, tool: x.tool, runId: x.results.receipt?.runId ?? null, target: x.results.run?.target ?? null, judgedAgain: x.rechecked, problems: x.problems })),
     counts: r.counts, passedBySource: r.bySource, ...(r.planFacts && { plan: r.planFacts }), ...(r.writes && { writes: r.writes }), ...(r.priorFacts && { prior: r.priorFacts }), ...(r.expectationFacts && { expectations: r.expectationFacts }), coverage: r.cov, perOperation: r.perOperation, entries: r.used, retried: r.retried, hidden: r.hidden,
-    ...(r.states.size && { scenarioCounts: r.scenarioCounts, scenarioVerdicts: [...r.states.values()].map(({ id, name, state, missing }) => ({ id, name, state, missing })) }),
+    ...(r.states.size && { scenarioCounts: r.scenarioCounts, scenarioVerdicts: [...r.states.values()].map(({ id, name, state, missing, lateLinks }) => ({ id, name, state, missing, ...(lateLinks && { lateLinks }) })) }),
     items: r.items, unfinished: r.unfinished,
   };
   // The report that goes out carries what the evidence gives, or it does not go out.
