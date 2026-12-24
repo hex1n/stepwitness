@@ -161,8 +161,10 @@ test('repeat: one that is killed midway leaves on its ledger what went out and w
   await first(p, undefined, { effects: facts('local', false, over) });
   p.behave({ kill: 'create-two' });
   const dead = spawnSync(process.execPath, [path.join(import.meta.dirname, 'cli.mjs'), 'rerun', '--workspace', p.root, '--feature', 'feat', '--text', 'again'], { encoding: 'utf8' });
-  assert.equal(dead.signal, 'SIGKILL');
+  // Windows has no signals: a killed process ends with code 1 there, as a repeat with a gap does. Only one that ran to its end wrote comparison.md.
+  assert.deepEqual([dead.signal, dead.status], process.platform === 'win32' ? [null, 1] : ['SIGKILL', null]);
   const dir = p.dir(fs.readdirSync(p.dir('.')).sort().at(-1));
+  assert.equal(fs.existsSync(path.join(dir, 'comparison.md')), false);
   for (const until = Date.now() + 5000; p.orders().length < 2 && Date.now() < until;) await new Promise((go) => setTimeout(go, 20));
   const [known, lost] = p.orders();
   p.behave({});

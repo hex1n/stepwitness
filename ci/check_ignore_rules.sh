@@ -114,7 +114,7 @@ check "outside a work tree: rev-parse --is-inside-work-tree fails" \
 # 8. The exclude path is absolute from a subdirectory and shared by linked worktrees
 R=$WORK/paths; new_repo "$R"; mkdir -p "$R/a/b"
 check "exclude path from a subdirectory is absolute" \
-  bash -c '[[ $(git -C "$1/a/b" rev-parse --path-format=absolute --git-path info/exclude) == /* ]]' _ "$R"
+  bash -c 'p=$(git -C "$1/a/b" rev-parse --path-format=absolute --git-path info/exclude); [[ $p == /* || $p == [A-Za-z]:/* ]]' _ "$R"
 git -C "$R" worktree add -q "$WORK/paths-wt" -b wt
 echo x > "$WORK/paths-wt/out.md"
 echo /out.md >> "$(exclude_file "$WORK/paths-wt")"
