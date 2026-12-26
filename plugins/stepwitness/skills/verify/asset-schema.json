@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "E2E asset metadata",
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$" },
+    "links": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "rule": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*\\.[A-Za-z0-9][A-Za-z0-9_-]*$" }
+  },
+  "oneOf": [
+    {
+      "title": "Project",
+      "type": "object",
+      "required": ["source", "module"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "module": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "Scenario",
+      "type": "object",
+      "required": ["projects", "requirements"],
+      "properties": {
+        "projects": { "$ref": "#/$defs/links", "minItems": 1 },
+        "requirements": { "$ref": "#/$defs/links" },
+        "rules": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/rule" } },
+        "shared": { "$ref": "#/$defs/links" }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

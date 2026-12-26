@@ -17,46 +17,5 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Markdown links and anchors
-        run: python3 ci/check_links.py
-      - name: Skill routing (only SKILL.md links to other files; no ./ or ../ targets)
-        run: python3 ci/check_skill_routing.py
-      - name: Skill wording (rules stated for every kind of requirement)
-        run: python3 ci/check_skill_wording.py
-      - name: Plugin manifests
-        run: python3 ci/check_manifests.py
-      - name: User-interface tools hold nothing of one project
-        run: python3 ci/check_ui_generic.py
-      - name: Ignore-rule regression
-        run: bash ci/check_ignore_rules.sh
-      - name: Interface-check runner tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/interface-check/core.test.mjs
-      - name: Plan-check tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/plan-check/core.test.mjs
-      - name: Results format and merge tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/results.test.mjs
-      - name: Feature status and rerun tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/status.test.mjs
-      - name: Repeats that write tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/results/rerun.test.mjs
-      - name: Capture-check tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/capture-check/core.test.mjs
-      # The browser tests fail here instead of skipping: scripts/testing/browser.mjs reads CI.
-      - name: Playwright and its Chromium for the browser tests
-        if: ${{ !cancelled() }}
-        run: npm install --global playwright@1.63.0 && playwright install --with-deps chromium
-      - name: User-interface session tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/ui/host.test.mjs
-      - name: WeChat driver tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/ui/wechat.test.mjs
-      - name: Message callback adapter tests
-        if: ${{ !cancelled() }}
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./ci/github-annotations.mjs --test-reporter-destination=stdout plugins/stepwitness/skills/verify/scripts/interface-check/adapters/wechat-callback.test.mjs
+      - name: Check plugin, documentation and replay
+        run: bash ci/run-all.sh

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Verify"
+  short_description: "Run and replay cross-project business acceptance tests"

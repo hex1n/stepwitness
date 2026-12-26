@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Run branch plan, result line or resource bindings",
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*\\.[A-Za-z0-9][A-Za-z0-9_-]*$"
+    },
+    "entry": {
+      "enum": [ "WEB", "SERVICE", "COMBINED", "WORKER", "ISOLATED" ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "facts": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "type": ["boolean", "number", "string"], "minLength": 1 }
+    },
+    "branch": {
+      "type": "object",
+      "required": [ "key", "entry", "check" ],
+      "properties": {
+        "key": { "$ref": "#/$defs/key" },
+        "entry": { "$ref": "#/$defs/entry" },
+        "check": { "$ref": "#/$defs/text" },
+        "given": { "$ref": "#/$defs/facts" },
+        "expect": { "$ref": "#/$defs/facts" },
+        "reason": { "$ref": "#/$defs/text" },
+        "splitFrom": { "$ref": "#/$defs/key" },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/key" }, "uniqueItems": true },
+        "needs": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true },
+        "after": { "type": "array", "items": { "$ref": "#/$defs/key" }, "uniqueItems": true },
+        "journey": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "required": [ "key", "status" ],
+      "anyOf": [
+        { "required": ["evidence"] },
+        { "properties": { "status": { "const": "BLOCKED" } },
+          "anyOf": [{ "required": ["tried"] }, { "required": ["limit"] }] }
+      ],
+      "properties": {
+        "key": { "$ref": "#/$defs/key" },
+        "status": {
+          "enum": [ "PASS", "FAIL", "BLOCKED", "INCONCLUSIVE", "NOT_RUN" ]
+        },
+        "evidence": { "$ref": "#/$defs/text" },
+        "observed": { "$ref": "#/$defs/facts" },
+        "actual": { "$ref": "#/$defs/entry" },
+        "ui": { "$ref": "#/$defs/text" },
+        "flow": { "$ref": "#/$defs/text" },
+        "blockedBy": { "$ref": "#/$defs/text" },
+        "resume": { "$ref": "#/$defs/text" },
+        "cause": { "enum": [ "IDENTITY", "AUTHORITY", "DATA", "ENVIRONMENT", "DEPENDENCY", "TOOL", "OBSERVATION", "CONTRACT" ] },
+        "tried": { "$ref": "#/$defs/text" },
+        "limit": { "$ref": "#/$defs/text" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "bindings": { "type": "object", "additionalProperties": { "$ref": "#/$defs/binding" } }
+      },
+      "additionalProperties": false
+    },
+    "binding": {
+      "type": "object",
+      "required": [ "state", "detail" ],
+      "properties": {
+        "state": {
+          "enum": [ "READY", "MISSING", "UNKNOWN", "RELEASED" ]
+        },
+        "detail": { "$ref": "#/$defs/text" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/branch" }
+    },
+    { "$ref": "#/$defs/result" },
+    {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/binding" }
+    }
+  ]
+}
