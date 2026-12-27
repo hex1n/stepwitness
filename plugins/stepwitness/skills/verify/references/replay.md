@@ -31,30 +31,30 @@ Resolve ambiguity before writes. Reconcile pending effects even on runs omitted 
 
 ## Check only material differences
 
-Read current requirements and project guidance first. For requirement replay, [identify distinguishing cases](scenarios.md)
-before opening old plans and results. For an exact replay, restore the original conditions and report uncovered changes separately.
+Restore checks and [methods](assets.md#reuse-verified-methods) without prior scratch files. Check current rules,
+working changes, interfaces, consumers, prior failures and omissions against the recorded basis.
 
-Match obligations, actors, entries and state transitions. Check changed rules against the effective source.
-An implementation or locator change alone cannot revise the expected result. Recover [verified operations](assets.md#reuse-verified-methods)
-and their order from successful runs, even if a recent attempt skipped them.
+- Keep valid checks. Adapt changed calls and locators. Verify changed expectations against authoritative sources. Flag unexplained divergence.
+- For changed requirements [revise affected paths](scenarios.md), add missing cases and unlink superseded rules
+  and scenarios from current scope only. Preserve other requirements' links and frozen history.
+- For exact replay keep original conditions and report later requirements separately.
 
-For multiple paths [review the plan](branches.md). Use `start --review --from BASE --env ENV` for matching membership,
-or select the current requirement when membership changed. An exact unchanged run can use `start --from BASE --env ENV`.
-Keep historical snapshots intact. [Recheck blockers](execution.md) with current roles, routes and authority.
+Widen analysis where impact is unclear. Once scope, methods and authority are clear, run the full selection.
+Rebind roles, environment and data. [Recheck blockers](execution.md). Add probes when they can settle an
+open obligation, distinguish a cause or change the next decision.
+
+For compatible plans [review](branches.md) with `start --review --from BASE --env ENV`.
+If membership changed or a key or handoff retired, select the current requirement afresh and compare with BASE.
+Exact unchanged runs can use `start --from BASE --env ENV`.
 
 ## Compare results
 
-Run `node ASSETS compare --from BASE --to NEW` before releasing scarce setup and again at close.
-Inspect `branches.replay` for previously decisive keys. `open` lists missing or unresolved keys. Retry available paths
-or explain the exact loss.
+Before releasing scarce state, inspect `node ASSETS compare --from BASE --to NEW`. Repeat at close if results changed.
+`branches.replay.open` lists missing or unresolved prior decisions. Retry available paths or explain the loss.
+Check changed definitions in `review` against source, entry, conditions and corrections. `repeated` includes failures.
 
-`review` lists changed definitions with fresh decisions. Check equivalence against source,
-entry, conditions and corrections before crediting them. `repeated` counts new decisions on unchanged branches, including failures.
-
-Compare original obligations and histories before counting branches. Match splits and merges by evidence.
-Report new, omitted and changed checks separately. An omission or substitute entry cannot resolve a prior gap.
-Compare identities, setup, actual reuse and elapsed time, separating planning, approval and environment delays.
-Distinguish reuse, adaptation, rediscovery and skipped work. A smaller scope cannot establish a speedup.
+Separate changed expectations, additions and retirements across splits and merges. Never close a gap through a substitute entry.
+Report actual reuse and elapsed time once. Separate adaptation, calls, approvals and waits. Account for scope changes.
 
 ## Resume selected branches
 

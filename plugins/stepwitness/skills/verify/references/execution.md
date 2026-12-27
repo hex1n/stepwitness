@@ -15,17 +15,15 @@ Apply current authority. Group unresolved approvals by target, impact and recove
 
 ## Choose the next executable action
 
-Choose the next check from the current state. Could a broken rule still produce this observation?
-Change one relevant condition while holding the others fixed. Verify the state before judging its effect.
-A missing sample blocks only checks that require it. Try authorized alternatives.
+Use compatible operations in causal order. Recreate prerequisites from current returns in a fresh run directory.
+Repair only the broken step and recheck dependent observations. A missing sample blocks only checks that need it.
+Could a broken rule still produce this observation? Vary one relevant fact and verify it at use.
 
-Group compatible actions by actor and entry to reuse builds and connections. Overlap independent reads and setup when safe.
-Confirm controls before using scarce data. Recheck mutable facts at each write.
-Serialize writes unless testing their order. Reconcile uncertain effects before retrying.
+Group compatible actions by actor and entry. Overlap safe independent reads. Verify controls before scarce setup.
+Recheck mutable facts at each write. Serialize writes unless testing their order. Reconcile uncertain effects before retrying.
 
-Record observations as the state changes. Before reset or cleanup, check which remaining claims need
-this object or interaction. [Compare prior coverage](replay.md#compare-results) while it can still be recovered.
-Respect release deadlines and report lost checks.
+Record each group while its evidence is available. Before reset or cleanup [compare coverage](replay.md#compare-results)
+and finish observations needing the current history. Respect release deadlines and report gaps.
 
 ## Move one subject through the path
 

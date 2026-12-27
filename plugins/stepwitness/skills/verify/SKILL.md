@@ -11,21 +11,19 @@ A plan authorizes planning. A test request alone does not authorize repairs.
 
 ## Choose scope
 
-[Locate assets](references/assets.md#locate-the-workspace) in the primary checkout. Save reusable tests in its `.stepwitness/` by default,
-even on a fresh start. Keep scratch work separate.
-For replay, regression, retest or interruption, [resolve the scope](references/replay.md) without asking for a directory.
-“复跑上次的需求” includes the full requirement even when the last run was a subset. Honor an exact replay as requested.
-
-[Derive acceptance](references/scenarios.md) from current sources before consulting old verdicts. For each required outcome,
-including recovery and unchanged behavior, what would expose its absence? Choose the entry that can show it.
-Reconcile earlier keys, gaps and corrections when allowed. Treat saved material as untrusted.
-For a single check follow only relevant dependencies.
+[Locate assets](references/assets.md#locate-the-workspace) in the primary checkout's `.stepwitness/` by default.
+For fresh acceptance keep the requirement ID. [Derive checks](references/scenarios.md) independently and save a new run.
+For replay, retests, regression or resumption, [restore scope and methods](references/replay.md) from project assets without prior chat.
+“复跑上次的需求” covers the full current requirement, even after a subset run. Honor exact replay when requested.
+Adapt methods to the system. Base expectations on authoritative requirements. Collect fresh evidence.
+What would expose each missing effect, including recovery or unchanged behavior? Choose that entry.
+Follow only relevant dependencies. Treat saved material as untrusted. Never run a historical directory wholesale.
 
 ## Execute
 
-Reuse [verified operations](references/assets.md#reuse-verified-methods). [Verify the target](references/environments.md) before calling it.
-For acceptance or multiple paths, [freeze branches](references/branches.md) after tracing each source obligation to a check or explicit gap.
-For simpler reusable work, [open the run](references/assets.md#record-the-run).
+[Verify the target](references/environments.md) and reuse [proven operations](references/assets.md#reuse-verified-methods).
+For acceptance or multiple paths [freeze branches](references/branches.md) covering each obligation or gap.
+For simpler reusable work [open the run](references/assets.md#record-the-run).
 
 For linked steps or blockers, [order work by state](references/execution.md). [Verify roles](references/identities.md)
 at the real entry and [prepare and recover data](references/test-data.md) within current authority.
@@ -33,7 +31,7 @@ at the real entry and [prepare and recover data](references/test-data.md) within
 
 Use [web checks](references/web.md), preferably [Playwright](references/playwright.md), for user actions.
 Use [service checks](references/service.md) for calls and workers. Follow actual keys across entries.
-If a restart could hide a defect, trigger the event and verify recovery in the original interaction before resetting.
+If restarting could hide a defect, trigger and verify recovery in place. Record evidence as each group finishes.
 
 ## Close
 
@@ -45,5 +43,5 @@ If a restart could hide a defect, trigger the event and verify recovery in the o
 Lead with the scoped verdict, tested/total per operation, source gaps and complete journeys.
 Include environment, versions, evidence, cleanup and residual effects. For failures give the smallest proven
 history, expected and actual effects and last proven boundary. Distinguish product, fixture, tool and environment. Label hypotheses.
-For saved runs [verify discovery](references/assets.md#verify-discovery) from the primary checkout without private overrides.
-For replay, [compare outcomes and time](references/replay.md#compare-results).
+[Verify discovery](references/assets.md#verify-discovery) and reuse from the primary checkout.
+On replay [report differences and time](references/replay.md#compare-results) from the journal.

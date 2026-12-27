@@ -9,8 +9,7 @@ ASSETS is the absolute path to scripts/assets.mjs.
 Before reusing a plan, identify what it would miss. Review each actor, entry, handoff and [source obligation](scenarios.md#challenge-the-design).
 Include blocked checks. Keep comparable keys and journeys. Explain entry corrections and sources in `reason`.
 
-For additional independent checks, assign new keys and cite the original key in `splitFrom`.
-Keep the old comparison denominator even when branches split.
+Give new checks distinct keys. Use `splitFrom` for subdivisions. Compare against the old scope and report current coverage separately.
 
 ```json
 [
@@ -64,9 +63,9 @@ Include sanitized observations, scope and lifetime. Update the context before re
 {"authorSession":{"state":"READY","detail":"Author verified in team A"},"sameTeam":{"state":"MISSING","detail":"Only an outside reviewer available"}}
 ```
 
-After each action or coherent group, submit a fresh JSON array with `node ASSETS record --from NEW --input BATCH.json`.
-Use one writer. The helper validates the batch before appending to branches.jsonl, adding sequence numbers and binding snapshots.
-Never regenerate earlier rows from a status table. After interruption inspect the journal and [reconcile effects](replay.md#resume) before repeating work.
+Use one writer. After checking each completed group, run `node ASSETS record --from NEW --input BATCH.json`.
+Batch verified decisions only. Never prefill PASS or infer it from readiness, file existence or lack of errors.
+After interruption read the journal and [reconcile effects](replay.md#resume). Never reconstruct rows from totals.
 
 ```json
 [
@@ -90,15 +89,11 @@ Use `"reviewed":true` in plan.json for this format. Leave historical runs untouc
 
 ## Audit
 
-Before writing results, run `node ASSETS coverage --from NEW`. Reconcile each source outcome with actual evidence,
-including skipped variants, early releases and retries in place versus restarts. Correct while open.
-First failure persists, otherwise the latest attempt counts.
+Before saving results run `node ASSETS coverage --from NEW`. Check source obligations, early releases,
+skipped variants and in-place recovery against evidence. Fix gaps while open. First failure persists, else latest attempt wins.
+Use computed verdicts in results/ID.md and verify them. Precedence is FAIL, BLOCKED, INCONCLUSIVE, NOT_RUN, PASS.
+Preserve closed records. Link and reconcile corrections before reuse.
 
-Use the computed scenario verdict in results/ID.md. Precedence is FAIL, BLOCKED, INCONCLUSIVE, NOT_RUN, then PASS.
-Keep gaps visible even on failure. After closure preserve the journal and link any correction with its evidence
-in the report. Reconcile it on replay before trusting stored totals.
-
-Report source obligations, completed journeys and branch verdicts separately. For branches show planned, decisive
-(PASS plus FAIL), blocked, inconclusive and unattempted totals. Missing rows count as NOT_RUN.
-`measured` counts decisive structured checks. Give rates only for known, nonzero denominators.
-Verify each [recovery condition](replay.md#resume-selected-branches) against the affected paths before reporting its reach.
+Summarize the journal once. Separate obligations, journeys and branches. Show planned, decisive (PASS plus FAIL),
+blocked, inconclusive and unattempted totals. Missing rows count as NOT_RUN. `measured` counts decisive structured checks.
+Give rates only for known, nonzero denominators. Verify [recovery conditions](replay.md#resume-selected-branches).
