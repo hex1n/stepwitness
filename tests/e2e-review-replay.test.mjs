@@ -120,3 +120,44 @@ test("reviewed plans retain valid service tests, mixed dependencies and authoriz
   assert.equal(call(["coverage","--from",next.run]).branches.attempts,0);
   assert(!fs.existsSync(join(next.output,"context.json")));
 });
+
+test("a reviewed run stays open through a pause and seals its journal independently of reports", t => {
+  const {call,freeze,write}=fixture(t);
+  const {run,output}=call(["start","--review","--requirement","R","--env","test"]);
+  freeze(run,plan);
+  const finish = error => call(["finish","--from",run],error);
+  const append = (rows,error) => call(["record","--from",run,"--input",write(join(output,"batch.json"), rows)],error);
+  const results = join(output,"results");
+  const journal = join(output,"branches.jsonl");
+  const read = file => fs.readFileSync(file,"utf8");
+  const view = () => call(["coverage","--from",run]);
+  write(join(output,"effects.md"),"OPEN\nCheck delivery");
+  write(join(output,"context.json"),{clerk:ready,buyer:{state:"MISSING", detail:"Awaiting approval"}});
+  append([records[0],records[1],{...records[2],cause:"AUTHORITY",limit:"Awaiting approval"}]);
+  write(join(output,"run.md"),"Interim report. One decision pending.");
+  finish(/unrecorded/i);
+  assert.deepEqual(view().results,{F:null,S:null});
+  write(join(output,"context.json"),{clerk:ready,buyer:ready});
+  const host={key:"F.host",status:"FAIL",actual:"ISOLATED",evidence:"Failure visible"};
+  append([{key:"S.claim",status:"PASS",actual:"COMBINED",ui:"Order received",flow:"x",evidence:"Matching delivery"},
+    host,{...host,status:"PASS",evidence:"Retry succeeded"}]);
+  const frozen=read(journal);
+  const expected={F:"FAIL",S:"PASS"};
+  assert.deepEqual(finish().results,expected);
+  assert.deepEqual(view().results,expected);
+  assert.deepEqual(call(["pending"]).runs,[run]);
+  fs.renameSync(results,join(output,"saved"));
+  append([host],/sealed/i);
+  assert.equal(read(journal),frozen);
+  assert.deepEqual(finish().results,expected);
+  for (const name of ["F.md","S.md"]) assert.equal(read(join(results,name)),read(join(output,"saved",name)));
+  write(join(results,"S.md"),"FAIL");
+  finish(/conflict/i);
+  assert.equal(read(join(results,"S.md")),"FAIL");
+  write(join(results,"S.md"),read(join(output,"saved/S.md")));
+  fs.appendFileSync(journal,"\n");
+  for (const cmd of ["history","coverage","resume","finish"]) call([cmd,"--from",run],/seal/i);
+  write(journal,frozen);
+  fs.appendFileSync(join(output,"branch-plan.json"),"\n");
+  call(["coverage","--from",run],/seal/i);
+});

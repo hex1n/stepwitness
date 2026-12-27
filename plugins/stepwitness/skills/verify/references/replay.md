@@ -39,11 +39,11 @@ working changes, interfaces, consumers, prior failures and omissions against the
   and scenarios from current scope only. Preserve other requirements' links and frozen history.
 - For exact replay keep original conditions and report later requirements separately.
 
-Widen analysis where impact is unclear. Once scope, methods and authority are clear, run the full selection.
-Rebind roles, environment and data. [Recheck blockers](execution.md). Add probes when they can settle an
-open obligation, distinguish a cause or change the next decision.
+Rebind roles, environment and data. [Recheck blockers](execution.md). Rebuild only changed or missing inputs.
+Share setup and readbacks only within the same actor and unchanged state. Widen analysis for uncertain impact.
+Execute the full selection with fresh evidence. Collect what current checks and recovery require, independent of old attachments.
 
-For compatible plans [review](branches.md) with `start --review --from BASE --env ENV`.
+For compatible plans [review](branches.md) with `start --review --from BASE --env ENV`. Freeze the supplied draft.json directly if unchanged.
 If membership changed or a key or handoff retired, select the current requirement afresh and compare with BASE.
 Exact unchanged runs can use `start --from BASE --env ENV`.
 
@@ -54,7 +54,7 @@ Before releasing scarce state, inspect `node ASSETS compare --from BASE --to NEW
 Check changed definitions in `review` against source, entry, conditions and corrections. `repeated` includes failures.
 
 Separate changed expectations, additions and retirements across splits and merges. Never close a gap through a substitute entry.
-Report actual reuse and elapsed time once. Separate adaptation, calls, approvals and waits. Account for scope changes.
+Report actual reuse, scope changes, elapsed time and the slowest observed step. Separate waits and count overlapping time once.
 
 ## Resume selected branches
 
@@ -67,10 +67,11 @@ Both use recorded bindings and predecessors only. Inspect any missing relationsh
 
 For cross-scenario dependencies keep full membership and follow the returned order. Do not omit a prerequisite through a status filter.
 
-These are read-only selections. Inspect outstanding operations first, then use a fresh run for new attempts.
+For a pause in the same task, check pending effects and [resume](#resume) the open run (`sealed: false`).
+For a replay or new evidence after sealing, start a linked run. With legacy records inspect the original close state.
 
 Recheck active bindings, environment, versions and prior effects. Repeat invalidated setup and necessary causal predecessors.
-Keep untargeted cases explicitly unattempted. Never inherit an old pass or count setup as another resolved target.
+In a new run mark untargeted cases unattempted. Never inherit an old pass or count setup as another resolved target.
 Report changed, added and omitted checks separately.
 
 ## Resume

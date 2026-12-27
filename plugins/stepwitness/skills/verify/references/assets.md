@@ -40,9 +40,10 @@ Never put a credential-bearing URL on the command line.
 
 ## First use
 
-Reuse the matching workspace. Match a requirement by its qualified reference or unique source and scope.
-Keep its ID across edits and independent runs. Dates and test revisions belong to runs.
-Create an ID for a new requirement only. Resolve competing matches before linking. Titles alone can collide.
+Match the qualified reference or source and scope using filenames, titles and source lines in requirements/.
+Reuse the ID across edits and independent runs. Only a distinct requirement gets a new ID.
+Resolve duplicates by authoritative links. If still ambiguous, continue independent design and clarify before binding.
+Preserve old snapshots. Never merge by title or create a session-specific replacement.
 Replay never initializes a store. For new tests `node ASSETS init` creates a missing local store with `*` in its `.gitignore`.
 Verify Git ignores local assets. Sanitize evidence. Bind the primary root module in `projects/`, e.g. under `.stepwitness/main/`.
 Without Node use file tools for the same lookup, checks and snapshots. Use unique run IDs and JSON plans.
@@ -64,7 +65,7 @@ Describe how to acquire roles, prepare data and restore it. Keep live values out
 Use the module's local test profile. Check the instance tag on the status response.
 ```
 
-`requirements/R8.md` records the authoritative source, applicable revision, related requirements and unresolved decisions.
+Start `requirements/R8.md` with a title and stable source reference including scope. Record revision, links and open decisions below.
 For acceptance, give each independently testable rule a stable local ID. Under `## Rules` write one line per rule.
 Keep conditions, independent expectations and source anchors together. Retain IDs for unchanged obligations.
 
@@ -92,11 +93,10 @@ and verified cleanup. Keep generated IDs and observations in the run.
 
 Search by operation and observer in project tools, `shared/` and verified runs, in that order.
 `find` and `start` list top-level shared file digests in `methods`. Check dependencies, effects and authority.
-Keep simple steps inline. Link costly sequences from scenarios to a stable tool or `shared/`.
-Include setup, browser actions, handoffs, checks and recovery. Pin the version used and note adaptations in the run.
-Pass current clients, data and file paths. Describe how to obtain them through authorized providers.
-Exclude fixed cache paths, captured credentials and old runtime IDs. Derive expectations from rules and fresh baselines,
-including every valid concurrent outcome. Reuse checks only when they evaluate new observations.
+Keep simple steps inline. Link costly operations from scenarios to project tools or `shared/` while inputs are known.
+Preserve relative dependencies and a way to rebuild without prior scratch or caches, including evidence collection and recovery.
+Bind clients, data and paths through authorized providers each run. Keep credentials and runtime IDs out of methods.
+Pin versions and adaptations in the run. Check new observations against rules and fresh baselines, allowing valid concurrent outcomes.
 
 ## Check coverage
 
@@ -127,15 +127,15 @@ In `run.md` give the baseline, versions, assumptions and shared probes once. Kee
 Use `evidence/` for sanitized observations. Time preparation, execution and close separately. Note approvals, waits,
 launches, retries and scarce resource use. Use timestamps or measured intervals. Mark unknowns and avoid double counting.
 
-After [audit](branches.md#audit), write each `results/ID.md` once with the verdict alone on line one.
-Link distinguishing inputs, expected and actual effects, attempts, gaps and cleanup counts. Preserve previous results.
+Link inputs, expected and actual effects, attempts, gaps and cleanup counts in run.md. Use [audit and finish](branches.md#audit)
+for reviewed runs. Otherwise write each results/ID.md once at close with the verdict alone on line one.
 A one-off check without reuse or recovery needs can stay inline.
 
 ## Verify discovery
 
 Use `last` and `find` with the next session's defaults. Match run, requirement and environment, allowing for concurrency.
-Could a clean checkout with the store and authorized tools repeat the steps without prior scratch files or login caches?
-Trace the actual inputs, including browser state. Repair hidden dependencies or report the gap.
+Trace inputs from the checkout, store and authorized providers, including browser state. Repair hidden dependencies
+or name the missing input. Claim independent reuse only after execution without prior scratch or login caches.
 
 ## Track recovery
 

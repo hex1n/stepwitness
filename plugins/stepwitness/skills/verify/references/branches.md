@@ -89,10 +89,13 @@ Use `"reviewed":true` in plan.json for this format. Leave historical runs untouc
 
 ## Audit
 
-Before saving results run `node ASSETS coverage --from NEW`. Check source obligations, early releases,
-skipped variants and in-place recovery against evidence. Fix gaps while open. First failure persists, else latest attempt wins.
-Use computed verdicts in results/ID.md and verify them. Precedence is FAIL, BLOCKED, INCONCLUSIVE, NOT_RUN, PASS.
-Preserve closed records. Link and reconcile corrections before reuse.
+Check `node ASSETS coverage --from NEW` against obligations, early releases, skipped variants and recovery.
+Record each gap explicitly. First failure persists, else latest attempt wins. Precedence is FAIL, BLOCKED, INCONCLUSIVE, NOT_RUN, PASS.
+
+With `finish:true` in plan.json use one writer. Keep recording through pauses. Once work ends, including at an explicit limit,
+run `node ASSETS finish --from NEW`. It seals the plans and journal before generating results/. Repeat to restore missing summaries.
+Never move files to reopen a run. Without finish support write computed verdicts once at close. Verify results, keep outstanding
+effects open and link later evidence through a new run.
 
 Summarize the journal once. Separate obligations, journeys and branches. Show planned, decisive (PASS plus FAIL),
 blocked, inconclusive and unattempted totals. Missing rows count as NOT_RUN. `measured` counts decisive structured checks.

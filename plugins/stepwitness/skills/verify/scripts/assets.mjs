@@ -146,6 +146,40 @@ function resolveWorkspace() {
   return best[0];
 }
 
+// The receipt commits a single writer's run. Reports can be regenerated after interruption.
+function sealDigest(base) {
+  const hash = createHash("sha256");
+  for (const name of ["plan.json", "branch-plan.json", "branches.jsonl"]) {
+    hash.update(createHash("sha256").update(fs.readFileSync(child(base, name))).digest());
+  }
+  return hash.digest("hex");
+}
+
+function publish(file, content) {
+  const tmp = file + "." + randomUUID();
+  fs.writeFileSync(tmp, content, { flag: "wx" });
+  fs.renameSync(tmp, file);
+}
+
+function finish(dir, run, report) {
+  const { base, plan } = runInfo(dir, run);
+  requireThat(plan.finish, "Only new reviewed runs support finish.");
+  requireThat(!report.unrecorded.length, "Unrecorded branches: " + report.unrecorded.join(", "));
+  const receipt = child(base, "seal.sha256");
+  const results = child(base, "results");
+  const summaries = new Map();
+  for (const [key, verdict] of Object.entries(report.scenarios)) {
+    const file = child(results, id(key) + ".md");
+    const text = verdict + "\n\n[Attempts](../branches.jsonl) | [Run](../run.md)\n";
+    if (fs.existsSync(file)) requireThat(read(file) === text, "Report conflict: " + file);
+    else summaries.set(file, text);
+  }
+  if (!fs.existsSync(receipt)) publish(receipt, sealDigest(base) + "\n");
+  fs.mkdirSync(results, { recursive: true });
+  for (const [file, text] of summaries) publish(file, text);
+  return previous(dir, run);
+}
+
 function runInfo(dir, run) {
   const base = child(child(dir, "runs"), id(run));
   const plan = JSON.parse(read(child(base, "plan.json")));
@@ -157,6 +191,10 @@ function runInfo(dir, run) {
 
 function branchData(dir, run, filter = {}, input, batch) {
   const { base, plan: scope } = runInfo(dir, run);
+  const receipt = child(base, "seal.sha256");
+  const sealed = fs.existsSync(receipt);
+  if (sealed) requireThat(scope.finish && read(receipt).trim() === sealDigest(base), "Seal mismatch: " + run);
+  requireThat(!sealed || !(batch || input), "Run sealed. Start a linked run for new evidence.");
   const file = child(base, "branch-plan.json");
   if (!input && !fs.existsSync(file)) {
     requireThat(!fs.existsSync(child(base, "branches.jsonl")), "Branch results without a frozen plan");
@@ -170,7 +208,7 @@ function branchData(dir, run, filter = {}, input, batch) {
   });
   const rows = JSON.parse(read(input || file));
   const plan = validatePlan(rows, scenarios);
-  if (scope.reviewed && scope.from) {
+  if (scope.reviewed && scope.from && !sealed) {
     const source = child(child(child(dir, "runs"), id(scope.from)), "branch-plan.json");
     if (fs.existsSync(source)) checkRevision(plan, JSON.parse(read(source)), scope.scenarios);
   }
@@ -196,19 +234,21 @@ function branchData(dir, run, filter = {}, input, batch) {
   const suffix = batch ? appendBatch(plan, prior, bindings, JSON.parse(read(batch)), observe) : "";
   const report = inspect(plan, prior + suffix, bindings, { ...filter, reviewed: scope.reviewed });
   if (batch) fs.appendFileSync(log, suffix);
-  return { plan, report };
+  return { plan, report, sealed: scope.finish ? sealed : undefined };
 }
 
 function previous(dir, run) {
   const { base, plan } = runInfo(dir, run);
+  const branches = branchData(dir, run);
+  const sealed = branches?.sealed;
   const results = {};
   for (const key of plan.scenarios) {
     const file = child(child(base, "results"), id(key) + ".md");
     const result = fs.existsSync(file) ? read(file).split(/\r?\n/, 1)[0].trim() : null;
     requireThat(result === null || statuses.includes(result), "Invalid outcome: " + file);
+    requireThat(!plan.finish || sealed || result === null, "Unsealed report. Use run.md for progress and finish to close.");
     results[key] = result;
   }
-  const branches = branchData(dir, run);
   if (branches) {
     for (const [name, verdict] of Object.entries(branches.report.scenarios)) {
       requireThat(!results[name] || results[name] === verdict, "Branch verdict mismatch " + name + ", expected " + verdict);
@@ -220,17 +260,21 @@ function previous(dir, run) {
   if (outcomes.some(s => ["PASS", "FAIL", "INCONCLUSIVE"].includes(s))) {
     progress = verdicts.includes(null) || outcomes.includes("NOT_RUN") ? "partial" : "complete";
   }
-  return { run, progress, project: plan.project, requirement: plan.requirement, environment: plan.environment,
+  return { run, progress, sealed, project: plan.project, requirement: plan.requirement, environment: plan.environment,
     from: plan.from, scenarios: plan.scenarios, results };
+}
+
+function matchesProject(base, plan, key) {
+  return plan.project ? plan.project === key : files(child(base, "definitions"), "projects").has(key);
 }
 
 function lastRun(dir, key) {
   const runs = child(dir, "runs");
   let last;
   for (const name of directories(runs).reverse()) {
+    const { base, plan } = runInfo(dir, name);
+    if (!matchesProject(base, plan, key)) continue;
     const prior = previous(dir, name);
-    const frozen = child(child(runs, name), "definitions");
-    if (prior.project ? prior.project !== key : !files(frozen, "projects").has(key)) continue;
     const { run, environment, progress } = prior;
     const requirementIds = frozenRequirements(dir, prior);
     last ??= { ...prior, requirementIds, activity: null };
@@ -256,7 +300,7 @@ function requirementScope(dir, key, requirement, environment, scenarios) {
   for (const run of directories(child(dir, "runs")).reverse()) {
     const { base, plan } = runInfo(dir, run);
     if (plan.environment !== environment) continue;
-    if (plan.project ? plan.project !== key : !files(child(base, "definitions"), "projects").has(key)) continue;
+    if (!matchesProject(base, plan, key)) continue;
     const ids = frozenRequirements(dir, { ...plan, run });
     if (!ids.includes(requirement)) continue;
     if (ids.length > 1) {
@@ -330,8 +374,8 @@ function compareRuns(before, after) {
 
 function main() {
   requireThat(positionals.length === 1 &&
-    ["identity", "init", "find", "start", "history", "last", "coverage", "pending", "compare", "plan", "record", "blockers", "resume"].includes(command),
-    "Use identity, init, find, start, history, last, coverage, pending, compare, plan, record, blockers or resume. See references/assets.md.");
+    ["identity", "init", "find", "start", "history", "last", "coverage", "pending", "compare", "plan", "record", "finish", "blockers", "resume"].includes(command),
+    "Use identity, init, find, start, history, last, coverage, pending, compare, plan, record, finish, blockers or resume. See references/assets.md.");
   for (const [key, value] of Object.entries(opts)) {
     if (key === "review") continue;
     requireThat([value].flat().every(item => item.trim()), "Empty --" + key);
@@ -354,16 +398,17 @@ function main() {
     "Choose either the workspace or a repository identity.");
   const { dir, key } = resolveWorkspace();
   const workspace = path.basename(dir);
-  if (["plan", "record", "blockers", "resume"].includes(command)) {
+  if (["plan", "record", "finish", "blockers", "resume"].includes(command)) {
     requireThat(opts.from && !opts.project && !opts.requirement && !opts.scenario && !opts.env &&
       (!opts.status || command === "resume" && statuses.includes(opts.status)), "Use " + command + " --from RUN_ID.");
     const state = branchData(dir, opts.from, { status: opts.status, entry: opts.entry, need: opts.need },
       command === "plan" ? opts.input : undefined, command === "record" ? opts.input : undefined);
     requireThat(state, "No branch plan. Preserve legacy history and plan branches in a new run.");
     const { plan, report } = state;
+    if (command === "finish") return finish(dir, opts.from, report);
     if (command === "record") return { run: opts.from, attempts: report.attempts, totals: report.totals, releasedEarly: report.releasedEarly };
     if (command === "plan") return { run: opts.from, branches: [...plan.values()] };
-    if (command === "resume") return { run: opts.from, ...report.resume, pending: pendingEffects(dir) };
+    if (command === "resume") return { run: opts.from, sealed: state.sealed, ...report.resume, pending: pendingEffects(dir) };
     return { run: opts.from, blockers: report.blockers, causes: report.causes, releasedEarly: report.releasedEarly, unrecorded: report.unrecorded };
   }
   if (command === "pending" || command === "compare") {
@@ -460,7 +505,7 @@ function main() {
     const branches = historical && branchData(dir, opts.from, {
       scenarios: new Set(scenarios.map(s => s.id)), requirement: opts.requirement,
     })?.report;
-    return { workspace, from: opts.from, requirements, results, branches };
+    return { workspace, from: opts.from, sealed: historical?.sealed, requirements, results, branches };
   }
   const selection = { workspace, dir, project: key, scenarios, methods: sharedMethods(dir) };
   if (command === "find") {
@@ -487,7 +532,10 @@ function main() {
   if (reuse) fs.writeFileSync(path.join(output, opts.review ? "draft.json" : "branch-plan.json"), JSON.stringify(reuse, null, 2) + "\n", { flag: "wx" });
   const plan = { project: key, requirement, environment: opts.env, from: opts.from, scenarios: scenarios.map(s => s.id) };
   if (selection.methods) plan.methods = selection.methods;
-  if (opts.review || (opts.from && runInfo(dir, opts.from).plan.reviewed)) plan.reviewed = true;
+  if (opts.review || (opts.from && runInfo(dir, opts.from).plan.reviewed)) {
+    plan.reviewed = true;
+    plan.finish = true;
+  }
   fs.writeFileSync(path.join(output, "plan.json"), JSON.stringify(plan, null, 2) + "\n", { flag: "wx" });
   return { ...selection, run, output };
 }
